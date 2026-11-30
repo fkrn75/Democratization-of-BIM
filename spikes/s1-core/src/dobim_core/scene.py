@@ -125,6 +125,9 @@ def _el_parts(g, v, cfg, kind, e):
     elif kind == "beam":   # 구조 보(W2 열다섯 번째 PR): 선과 절단 채움
         lines.extend(g.q(D.beam_lines, v, e))
         fills.extend(g.q(D.beam_fills, v, e))
+    elif kind == "foundation":   # 구조 기초(W2 스물아홉 번째 PR): 선(평면 숨은선 파선)과 절단 채움
+        lines.extend(g.q(D.found_lines, v, e))
+        fills.extend(g.q(D.found_fills, v, e))
     elif kind == "foreign":
         lines.extend(g.q(D.foreign_lines, v, e))
         fills.extend(g.q(D.foreign_fills, v, e))   # 외래 절단면 채움(외래 IFC 2차, view_fills 와 같은 질의)
@@ -242,7 +245,7 @@ def view_scene(g, v):
     if cfg[0] != "site":
         scopes = (("wall", D.scope_walls), ("fam", D.scope_fams), ("slab", D.scope_slabs), ("stair", D.scope_stairs),
                   ("railing", D.scope_railings), ("elevator", D.scope_elevators), ("roof", D.scope_roofs),
-                  ("solid", D.scope_solids), ("curtwall", D.scope_curtains), ("beam", D.scope_beams), ("foreign", D.scope_foreign), ("space", D.scope_spaces), ("fspace", D.scope_foreign_spaces))
+                  ("solid", D.scope_solids), ("curtwall", D.scope_curtains), ("beam", D.scope_beams), ("foundation", D.scope_found), ("foreign", D.scope_foreign), ("space", D.scope_spaces), ("fspace", D.scope_foreign_spaces))
         for kind, fn in scopes:
             if kind in ("space", "fspace") and cfg[0] != "plan":
                 continue

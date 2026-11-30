@@ -175,7 +175,7 @@ def _solid_intent(p) -> dict:
 def _parse_intent(kind: str, text: str) -> dict:
     """DoBIM_Intent 텍스트를 현재 코어 스키마로 해석한다. 못 하면 ValueError. 숫자는 float 로 맞춘다(저작 행과 같은 모양)."""
     d = json.loads(text)
-    extra = {"level": (), "wall": ("level", "joins"), "door": ("host",), "slab": ("level",), "stair": ("level",), "space": ("level",), "railing": ("level",), "elevator": ("level",), "roof": ("level",), "site": (), "solid": ("level",), "curtwall": ("level",), "stackwall": ("level",), "beam": ("level",), "beamsys": ("level",), "truss": ("level",)}[kind]
+    extra = {"level": (), "wall": ("level", "joins"), "door": ("host",), "slab": ("level",), "stair": ("level",), "space": ("level",), "railing": ("level",), "elevator": ("level",), "roof": ("level",), "site": (), "solid": ("level",), "curtwall": ("level",), "stackwall": ("level",), "beam": ("level",), "beamsys": ("level",), "truss": ("level",), "foundation": ("level",)}[kind]
     if not isinstance(d, dict) or set(d) != {"kind", "params", "family_id", *extra} or d["kind"] != kind or d["family_id"] != FAMILY[kind]:
         raise ValueError("의도 모양이 현재 스키마와 다르다")
     p = d["params"]
@@ -259,6 +259,11 @@ def _parse_intent(kind: str, text: str) -> dict:
         why = K.row_params_error("truss", out)
         if why:
             raise ValueError(f"트러스가 올바르지 않다({why})")
+    elif kind == "foundation":   # 구조 기초(W2 스물아홉 번째 PR): 숫자를 float 로 맞춘 뒤 코어 행 검사(호스트·유형 참조는 아래 의존 검사가 본다)
+        out = _curtwall_intent(p)
+        why = K.row_params_error("foundation", out)
+        if why:
+            raise ValueError(f"기초가 올바르지 않다({why})")
     elif kind == "curtwall":   # 커튼월(W2 ARC-22): 숫자를 float 로 맞춘 뒤 코어 행 검사
         out = _curtwall_intent(p)
         why = K.row_params_error("curtwall", out)
@@ -549,7 +554,7 @@ def _parse_intent(kind: str, text: str) -> dict:
         if not isinstance(lv, str) or not _ID.match(lv) or not isinstance(joins, list) or not all(isinstance(j, str) and _ID.match(j) for j in joins):
             raise ValueError("레벨·조인 참조가 올바르지 않다")
         res["level"], res["joins"] = lv, sorted(set(joins))
-    elif kind in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "stackwall", "beam", "beamsys", "truss"):
+    elif kind in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation"):
         if not isinstance(d["level"], str) or not _ID.match(d["level"]):
             raise ValueError("레벨 참조가 올바르지 않다")
         res["level"] = d["level"]
@@ -638,6 +643,22 @@ def _restore_beam_types(rows: dict, rels: set, plan: "ImportPlan") -> None:
             r["params"] = {k: v for k, v in r["params"].items() if k != "btype"}
             r.pop("spec_hash", None)
             plan.warnings.append(f"{g}: 보 유형 {str(tid)[:22]} 정의를 되살리지 못해 보에서 유형을 뗐다(단면은 남는다)")
+
+
+def _restore_foundation_types(rows: dict, rels: set, plan: "ImportPlan") -> None:
+    """기초 유형(W2 스물아홉 번째 PR): 저작 기초의 params.ftype 이 되살린 기초 유형 정의를 가리키면 타입 관계(of_type)를 잇고, 아니면 유형만 뗀다(치수는 기초에 남는다:
+    foundation.set detach_type 과 같다). 호스트 참조는 의존 검사(후보 고정점)가 이미 확인했다."""
+    for g in sorted(rows):
+        r = rows[g]
+        tid = r["params"].get("ftype") if r["kind"] == "foundation" and isinstance(r.get("params"), dict) else None
+        if tid is None:
+            continue
+        if rows.get(tid, {}).get("kind") == "fndtype":
+            rels.add(("of_type", g, tid))
+        else:
+            r["params"] = {k: v for k, v in r["params"].items() if k != "ftype"}
+            r.pop("spec_hash", None)
+            plan.warnings.append(f"{g}: 기초 유형 {str(tid)[:22]} 정의를 되살리지 못해 기초에서 유형을 뗐다(치수는 남는다)")
 
 
 def _finst_dependency_error(g: str, it: dict, cand: dict, cls_of: dict) -> str | None:
@@ -919,7 +940,7 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
             else:
                 ok[eid] = parsed[eid]
     # 벽 유형(W2 일곱 번째 PR, ARC-11)·지붕 유형(W2 여덟 번째 PR): 유형 이름은 유일하다(walltype·rooftype.create 의 규칙). 겹치면 어느 쪽이 원본인지 알 수 없다
-    for tk, what in (("walltype", "벽 유형"), ("rooftype", "지붕 유형"), ("railtype", "난간 유형"), ("beamtype", "보 유형")):
+    for tk, what in (("walltype", "벽 유형"), ("rooftype", "지붕 유형"), ("railtype", "난간 유형"), ("beamtype", "보 유형"), ("fndtype", "기초 유형")):
         tkeys: dict = {}
         for eid in sorted(e for e, d in parsed.items() if d["kind"] == tk):
             tkeys.setdefault(parsed[eid]["params"]["name"], []).append(eid)
@@ -1052,6 +1073,8 @@ def plan_import(data: bytes) -> ImportPlan:
             kind = "beamsys"
         if claimed == "truss" and p.is_a() == "IfcElementAssembly":   # 트러스(W2 스물다섯 번째 PR): 보 시스템과 같다
             kind = "truss"
+        if claimed == "foundation" and p.is_a() == "IfcFooting":   # 구조 기초(W2 스물아홉 번째 PR): IfcFooting 은 의도가 밝힌 종류를 따른다(의도 없는 IfcFooting 은 외래)
+            kind = "foundation"
         if claimed == "beam" and p.is_a() == "IfcMember":   # 가새(W2 스물네 번째 PR): IfcMember 로 나간 보(brace). 클래스·표식은 아래에서 맞춰 본다
             kind = "beam"
         if is_type and kind != "ftype":
@@ -1067,7 +1090,7 @@ def plan_import(data: bytes) -> ImportPlan:
                 cls_of[p.GlobalId] = p.is_a()
             else:
                 cand[p.GlobalId] = _parse_intent(kind, text)
-                if kind in ("solid", "beam"):
+                if kind in ("solid", "beam", "foundation"):
                     cls_of[p.GlobalId] = p.is_a()
         except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError) as ex:   # 넘침(OverflowError)도 해석 실패다
             plan.warnings.append(f"{p.GlobalId}: DoBIM_Intent 를 해석할 수 없어 외래로 둔다({str(ex)[:80]})")
@@ -1102,6 +1125,13 @@ def plan_import(data: bytes) -> ImportPlan:
                     bad = "레벨 참조가 없다"
                 elif any(cand.get(b, {}).get("kind") != "beam" or cand[b]["params"].get("truss") != g or cand[b]["level"] != it["level"] for b in it["params"]["children"]):
                     bad = "자식 부재가 없거나 이 트러스에 속하지 않는다"
+            elif it["kind"] == "foundation":   # 구조 기초(W2 스물아홉 번째 PR): 레벨과 호스트(기둥 패밀리 인스턴스·벽)가 후보여야 한다
+                if cand.get(it["level"], {}).get("kind") != "level":
+                    bad = "레벨 참조가 없다"
+                elif cls_of.get(g) != "IfcFooting":
+                    bad = f"IFC 클래스({cls_of.get(g)})가 IfcFooting 과 다르다"
+                elif "host" in it["params"] and cand.get(it["params"]["host"], {}).get("kind") != ("wall" if it["params"]["form"] == "strip" else "finst"):
+                    bad = "호스트(기둥·벽)가 없다"
             elif it["kind"] in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "beam"):
                 if cand.get(it["level"], {}).get("kind") != "level":
                     bad = "레벨 참조가 없다"
@@ -1135,12 +1165,12 @@ def plan_import(data: bytes) -> ImportPlan:
         if it["kind"] in ("ftype", "finst"):
             rows[g] = {"kind": it["kind"], "ifc_class": cls_of[g], "origin": "authored", "family_id": it["family_id"], "params": it["params"]}
         else:
-            cls = K.SO.SOLID_CATEGORIES[it["params"]["category"]][0] if it["kind"] == "solid" else {"level": "IfcBuildingStorey", "wall": "IfcWall", "door": "IfcDoor", "slab": "IfcSlab", "stair": "IfcStair", "space": "IfcSpace", "railing": "IfcRailing", "elevator": "IfcTransportElement", "roof": "IfcRoof", "site": "IfcSite", "curtwall": "IfcCurtainWall", "stackwall": "IfcWall", "beam": "IfcMember" if it["params"].get("brace") else "IfcBeam", "beamsys": "IfcElementAssembly", "truss": "IfcElementAssembly"}[it["kind"]]
+            cls = K.SO.SOLID_CATEGORIES[it["params"]["category"]][0] if it["kind"] == "solid" else {"level": "IfcBuildingStorey", "wall": "IfcWall", "door": "IfcDoor", "slab": "IfcSlab", "stair": "IfcStair", "space": "IfcSpace", "railing": "IfcRailing", "elevator": "IfcTransportElement", "roof": "IfcRoof", "site": "IfcSite", "curtwall": "IfcCurtainWall", "stackwall": "IfcWall", "beam": "IfcMember" if it["params"].get("brace") else "IfcBeam", "beamsys": "IfcElementAssembly", "truss": "IfcElementAssembly", "foundation": "IfcFooting"}[it["kind"]]
             rows[g] = {"kind": it["kind"], "ifc_class": cls, "origin": "authored", "family_id": FAMILY[it["kind"]], "params": it["params"]}
         if it["kind"] == "wall":
             rels.add(("on_level", g, it["level"]))
             rels.update(("joins", min(g, j), max(g, j)) for j in it["joins"])
-        elif it["kind"] in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "stackwall", "beam", "beamsys", "truss"):
+        elif it["kind"] in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation"):
             rels.add(("on_level", g, it["level"]))
         elif it["kind"] == "door":
             rels.add(("hosts", it["host"], g))
@@ -1250,6 +1280,7 @@ def plan_import(data: bytes) -> ImportPlan:
     _restore_roof_types(rows, rels, plan)   # 지붕 유형(W2 여덟 번째 PR)
     _restore_rail_types(rows, rels, plan)   # 난간 유형(W2 열세 번째 PR)
     _restore_beam_types(rows, rels, plan)   # 보 유형(W2 열다섯 번째 PR)
+    _restore_foundation_types(rows, rels, plan)   # 기초 유형(W2 스물아홉 번째 PR)
     # 5) 공간 소속(on_level): 외래·분리 요소도 층에 담긴 관계를 남긴다(레벨 삭제 검사와 element.query level 필터가 쓴다)
     for p in prods:
         g = p.GlobalId

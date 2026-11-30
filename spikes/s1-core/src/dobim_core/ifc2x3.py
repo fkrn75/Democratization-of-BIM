@@ -129,11 +129,23 @@ def _profile_sets_to_material(work, losses) -> None:
             work.remove(pr)
 
 
+def _drop_footing_types(work, losses) -> None:
+    """IFC4 의 IfcFootingType(기초 유형, W2 스물아홉 번째 PR)은 IFC2x3 에 없다(IfcFooting 의 PredefinedType PAD_FOOTING·STRIP_FOOTING 은 IFC2x3 에도 있다).
+    유형과 그 유형 지정 관계(IfcRelDefinesByType)를 빼고 손실로 알린다: 기초 자체와 PredefinedType 은 그대로 남는다."""
+    for t in list(work.by_type("IfcFootingType")):
+        for r in list(work.get_inverse(t)):
+            if r.is_a("IfcRelDefinesByType"):
+                work.remove(r)
+        losses.add("IfcFootingType", "IFC2x3 에 없는 클래스(유형과 유형 지정 관계를 뺀다)")
+        work.remove(t)
+
+
 def to_ifc2x3(src: ifcopenshell.file, version: str = "0", stamp: int = 0) -> tuple[ifcopenshell.file, list]:
     """IFC4 파일 -> (IFC2x3 파일, 손실 목록). src 는 바꾸지 않는다(문자열로 복사해 작업한다)."""
     work = ifcopenshell.file.from_string(src.to_string())
     losses = _Losses()
     _profile_sets_to_material(work, losses)
+    _drop_footing_types(work, losses)
     oh = _owner_history(work, version, stamp)
     for e in work.by_type("IfcRoot"):
         if e.OwnerHistory is None:

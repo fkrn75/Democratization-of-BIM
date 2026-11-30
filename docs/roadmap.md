@@ -417,3 +417,4 @@ MVP가 덮는 범위는 02문서 23개 기능 중 10개를 소형 건물 수준�
 | G1 | S1·S11·S2·S3·S10 후(약 10주) | 코어가 믿을 만한가. 실패 항목이 2개 이상이면 범위 축소, 또는 후보 도구 기여로 전환 |
 | G2 | S4~S9 후(약 15주) | 인월 재추정. 1단계 착수 여부. 판정: 1단계 착수 확정(2026-11-15). [g2-gate.md](g2-gate.md) |
 | G3 | 2a 후 | 실사용자 반응으로 GUI 투자 판단 |
+- W2 스물아홉 번째 PR(2026-11-30): STR-05 구조 기초(STR-04 기초 슬래브 포함). 독립 기초(foundation.isolated.create: 호스트 기둥 밑·기둥 밑면 = 기초 윗면·기둥 좌표계 편심, host 없이 점·레벨도)·줄 기초(foundation.strip.create: 벽 밑, 벽 길이·위치·곡선·조인 모서리를 따라가고 끝 연장·벽 중심 기준 편심)·기초 유형(fndtype.*: 형식·폭·길이·두께·재료, IfcFootingType)·foundation.set·move·list. 기초 행에 자리를 적지 않고 호스트(기둥 인스턴스·벽)에서 매번 읽어 호스트를 바꾸는 모든 명령을 따라간다(복사·회전·대칭은 호스트와 함께 고르면 기초도, 벽 삭제는 줄 기초도 같이, 기둥 삭제는 독립 기초가 그 자리에 굳음, wall.split 은 줄 기초도 나눔). 기초 슬래브는 slab.use=foundation(IfcSlab BASESLAB). 평면 숨은선(파선)·단면 채움·입면·가림, 일람표 범주 foundations·태그·간섭 검토(호스트 접합 제외), IFC IfcFooting PAD_FOOTING·STRIP_FOOTING(IFC4·IFC2X3, IfcFootingType 은 IFC4 만)·가져오기 왕복. 기초를 쓰지 않은 프로젝트는 기준 도면 183 파일 바이트 같음. 상세 baseline.md 88절.

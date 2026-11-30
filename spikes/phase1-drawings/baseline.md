@@ -3667,3 +3667,77 @@ Revit 의 간섭 검토(Interference Check)는 두 범주 묶음(예: 구조 보
 | 슬래브 대 벽 | 8.0초 | 40,128 | 0 |
 
   벽 21,120개의 모든 쌍은 223,016,640 쌍인데 넓은 단계는 61,420쌍만 후보로 올렸다(격자 해시: 요소 수에 거의 선형). 시간에는 요소 형상 만들기와 응답(첫 쪽·limit 5) 만들기가 들어 있다. 이 합성 모델은 조인하지 않은 벽 끝이 서로 겹치는 곳이 많아 간섭 쌍이 많다.
+
+## 88. W2 스물아홉 번째 PR: 구조 기초 STR-05 — 독립 기초·줄 기초·기초 슬래브 (2026-11-30, 브랜치 phase2/w2-struct-foundation)
+
+Revit 은 구조 기초를 전용 요소로 둔다: 독립 기초(Isolated Foundation: 기둥 밑에 놓이고 기둥을 따라간다), 줄 기초(Wall Foundation: 벽 밑을 따라가며 벽 길이·위치·곡선이 바뀌면 같이 바뀐다), 기초 슬래브(Foundation Slab, 매트 기초). 요구 원본은 revit-feature-gap.md 의 STR-05(독립·줄 기초)와 STR-04(기초 슬래브). 시험은 `tests/test_w2_struct_foundation.py`(함수 28개, 합성 좌표).
+
+### 88.1 기존 규약 조사
+- 이전 동작(재현 시험 test_2_이전에는_솔리드_footing_만…): 코어에 기초 명령이 없었다(레지스트리에 foundation 계열 0). 기초는 일반 솔리드 범주 footing(IfcFooting, PredefinedType 없음, 일람표 범주 generic)으로 형상만 놓을 수 있었고, 기둥·벽을 옮겨도 따라가지 않았다. 슬래브에는 구조 용도 구분이 없었다(use 는 roof 뿐).
+- 호스트 추종의 기존 방식: 벽에 놓인 문·창은 호스트 벽과 관계(hosts)로 묶이고 위치를 벽 지역 좌표(offset)로 가진다. 보 시스템·트러스는 자식 행을 소유하고 호스트(경계·점)가 바뀌면 owner_regenerate 로 다시 만든다(84.8 은 경계 추종을 엔진 끝 갱신 규약이 없어 미뤘다). 기초는 반대로 호스트가 정하는 값을 행에 적어 두지 않고 읽는 쪽을 택했다(88.2).
+- 기둥 = 패밀리 인스턴스(finst, 레시피 IfcColumn). 위치·회전·밑 높이(elevation)는 인스턴스가 정한다. 기둥 밑면 높이 = 레벨 높이 + elevation.
+
+### 88.2 호스트 추종 설계(파생값 읽기)
+- 새 종류 `foundation`(IFC 클래스 IfcFooting, geometric, 투영 순서 5: 호스트 기둥 인스턴스(4) 뒤). params = name + form(isolated·strip) + width + thickness + 선택 length(독립만)·ftype(기초 유형)·host(기둥 또는 벽 id)·ecc·top_offset·ext(줄 기초)·center·angle(host 없는 독립 기초). 호스트는 관계가 아니라 params 로만 가리킨다(refs 표에 host 를 두어 병합·가져오기 참조 검사를 받는다). 레벨은 on_level 관계다.
+- 평면 자리·윗면 높이는 행에 적지 않고 `queries.foundation_geom` 이 호스트 행에서 매번 읽는다(그래프 질의라 호스트가 바뀔 때만 다시 계산한다). 그래서 기둥·벽을 바꾸는 모든 명령(family.set·element.move/rotate/mirror·wall.set·wall.move·wall.arc_set·wall.extend_to·레벨 높이 …)이 따로 갱신 코드를 부르지 않아도 기초가 따라간다. 명령마다 갱신하는 방식은 호스트를 바꾸는 명령이 수십 개라 빠뜨리면 조용히 어긋나서 택하지 않았다. 호스트가 없는 독립 기초(center·angle)만 행의 값을 쓴다.
+- 독립 기초: 직사각형(폭 = 기둥 좌표계 x, 길이 = y)을 기둥 중심 + 편심 ecc(기둥 좌표계)에 놓고 기둥 회전만큼 돌린다. 윗면 = 기둥 밑면 + top_offset(기본 0: 기둥 밑면이 기초 윗면에 닿는다), 밑면 = 윗면 - 두께. 호스트는 레벨에 서는 IfcColumn 패밀리 인스턴스여야 한다.
+- 줄 기초: 벽 축선을 따라 폭 width 의 띠(벽 중심 기준 편심 ecc, 진행 방향 왼쪽 +, 끝 연장 ext = [시작, 끝] mm, 음수는 줄임). 윗면 = 벽 밑면(레벨 + 벽 바닥 오프셋) + top_offset. 곡선 벽은 도면 조각 경계(arcgeom.breaks)로 나눈 호 띠(다각형)다. 조인 모서리: 직선 벽끼리는 wall_extent 와 같은 규칙(id 가 작은 벽이 L 모서리를 닫고 T 줄기는 몸통 면에서 멈춘다)을 쓰되 상대 벽에 줄 기초가 있으면 그 기초 폭의 반(/|sin|)을 쓴다(없으면 벽 두께 반). 곡선 벽이 낀 조인은 wall_extent(벽 두께 기준) 그대로다.
+- 호스트가 읽히지 않거나(벽이 곡선이 되며 반지름이 기초 폭의 반보다 작아져 띠가 접힘 등) 띠가 단순 다각형이 아니면 geom 이 None 이다: 도면·간섭에서 빠지고 IFC 는 몸체 없이 나가며 foundation.list 가 valid false 로 알린다(시험 test_11_호스트를_읽을_수_없으면…). 고치는 명령(foundation.set·fndtype.set)은 만든 뒤 형상이 되는지 검사해 거절한다.
+- 호스트마다 기초는 하나다(독립·줄 모두).
+
+### 88.3 명령
+- fndtype.create·set·delete·list: 기초 유형 = 형식(isolated·strip)·폭·길이(독립만)·두께·선택 재료. 보 유형과 같은 설계다: 기초 행이 치수 사본(width·length·thickness)과 ftype 를 갖고(관계 of_type), 유형을 고치면 그 유형의 기초 행만 다시 쓴다. 유형 재료는 기초 재료(material.set 과 같은 값)가 된다. 유형이 있는 기초의 치수는 직접 못 고친다(fndtype.set 또는 foundation.set detach_type). 쓰는 기초가 있으면 지우기는 detach 로만(element.delete 도 거절).
+- foundation.isolated.create(host 기둥 또는 level+center[+angle], type 또는 width·length·thickness, ecc [ex, ey], top_offset, name), foundation.strip.create(host 벽, type 또는 width·thickness, ecc, ext, top_offset), foundation.set(유형·detach_type·치수·ecc·ext·top_offset·이름, host 없는 독립 기초는 center·angle·level), foundation.move(host 없는 독립 기초의 평행 이동·모든 기초의 dz = 윗면 높이), foundation.list(형식·호스트·유형·치수·윗면/밑면 높이·바닥 넓이·체적·평면 외곽·valid). 모두 레지스트리 명령이라 CLI·MCP 가 같다(tools/parity.py 예시와 준비 추가).
+- 이름: 기초 줄 명령은 foundation.strip.create 다(foundation.wall.create 로 하면 commands.search "wall" 결과 앞쪽을 차지해 기존 시험이 기대하는 wall.* 명령이 쪽 밖으로 밀린다).
+- 편집 규약: element.copy·array_radial·mirror(keep)는 호스트(기둥·벽)를 고르면 그 기초가 함께 복사되고(새 기초는 새 호스트를 따른다. 다른 레벨로 복사하면 그 레벨), 호스트 없이 호스트를 따르는 기초만 고르면 CONSTRAINT 다. 회전·대칭은 호스트가 정하므로 params 를 그대로 두되 대칭이면 독립 기초의 편심 y 부호를 뒤집는다(기둥 회전이 반사돼 기둥 좌표계 y 가 뒤집힌다. 벽은 대칭이 축선을 뒤집어 왼쪽이 그대로 왼쪽이라 줄 기초 편심은 그대로다). host 없는 독립 기초는 중심·회전을 옮긴다.
+- 삭제: 벽을 지우면 그 줄 기초도 함께 지운다(Revit 과 같다, 되돌리면 같이 돌아온다). 기둥을 지우면 독립 기초는 호스트 없이 지금 자리(중심·회전·윗면 높이)에 굳어 남는다(foundation 의 host·ecc 를 떼고 center·angle·top_offset 으로 바꾼다). 벽을 분할(wall.split)하면 줄 기초도 분할점에서 둘로 나뉜다(시작 연장은 앞 조각, 끝 연장은 새 벽의 새 기초, 새 기초 id 는 결정적).
+
+### 88.4 기초 슬래브(STR-04)
+- 새 요소 없이 slab 의 use 에 `foundation` 을 더했다(slab.create·set). 근거: 기초 슬래브의 형상·개구·구멍·층 구성은 슬래브와 같아 기존 코드(도면 단면 채움·IFC 투영·구멍·수량)를 그대로 쓴다. use=roof 전용 입력(물매·배수구·파라펫)은 거절한다. IFC 는 IfcSlab PredefinedType BASESLAB. 일람표는 범주 foundations 로 든다. 평면은 바닥 아래라 외곽을 숨은선(파선)으로 그린다(drawing.plan_slab_parts).
+
+### 88.5 도면·일람표·태그·간섭
+- 평면: 그 평면 레벨의 기초를 외곽 숨은선(파선, 선 등급 proj: 보 숨은선과 같은 마디·간격)으로 그린다. 절단 높이가 기초를 지나면 솔리드와 같은 절단선·위를 향한 면 모서리·절단 채움(평면 다각형)이다. 반사 천장 평면에는 없다. 단면·입면: 보는 쪽을 향한 면 모서리(다른 요소의 가림 반영), 단면은 절단선과 절단 채움(절단면이 평면 다각형을 자른 구간 x 높이 범위), 기초도 수직 각기둥 가림 조각을 낸다(`drawing.found_*`, GUI 장면 scene 에 kind foundation).
+- 일람표: 범주 `foundations`(기초·기초 슬래브). 필드 form·width·length·thickness·top_offset·area·perimeter·volume·openings·host, 재료 물량(schedule.takeoff 의 foundations)은 바닥 넓이와 부피. 기존 솔리드 footing 은 하위호환을 위해 generic 범주 그대로다.
+- 태그: 대상 종류 foundation(필드 name·type·form(독립·줄)·width·length·thickness·top(윗면 높이)·area·volume + 다중 범주 필드), 대표점 = 평면 다각형 무게중심. 지시선 가로 글(기본). 단면·입면 뷰에서도 그려진 선이 있으면 단다.
+- 간섭 검토: 기초 형상(볼록 조각 각기둥, exact)을 clash.check 에 더했다. 의도된 접합(기본 제외): 기초와 호스트(기둥·벽), 조인된 벽의 줄 기초끼리(모서리가 겹친다). include_connected 로 포함한다.
+
+### 88.6 IFC 매핑(스키마로 확인)
+- ifcopenshell 의 두 스키마 정의를 읽어 확인: IfcFootingTypeEnum 은 IFC4(CAISSON_FOUNDATION·FOOTING_BEAM·PAD_FOOTING·PILE_CAP·STRIP_FOOTING·USERDEFINED·NOTDEFINED)와 IFC2X3(FOOTING_BEAM·PAD_FOOTING·PILE_CAP·STRIP_FOOTING·USERDEFINED·NOTDEFINED) 모두 PAD_FOOTING·STRIP_FOOTING 이 있다. IfcFootingType 은 IFC4 에만 있다(IFC2X3 에 없음). IfcSlabTypeEnum 에는 BASESLAB 가 두 스키마 모두 있다.
+- 기초 = IfcFooting(PredefinedType PAD_FOOTING(독립)·STRIP_FOOTING(줄), 층 좌표계 원점·무회전 배치, 층에 담김, 몸체 = 평면 다각형을 두께만큼 돌출한 IfcExtrudedAreaSolid(SweptSolid)). 기초 유형 = IfcFootingType(GlobalId = part_guid(유형 id, "fndtype"), PredefinedType 은 형식을 따름, Tag = 유형 id) + 그 유형의 기초를 묶는 IfcRelDefinesByType. 유형 재료는 기초 재료(IfcMaterial)로 나간다. 기초 슬래브 = IfcSlab BASESLAB.
+- IFC2X3: IfcFootingType 이 없어 변환(ifc2x3.to_ifc2x3)이 유형과 그 유형 지정 관계를 빼고 손실 목록에 "IfcFootingType: IFC2x3 에 없는 클래스" 로 알린다. IfcFooting 자체와 PredefinedType 은 그대로 나간다. IFC4·IFC2X3 검증 오류 0(시험).
+- 가져오기: DoBIM_Intent 의 foundation 의도를 IfcFooting 에서 되살린다(의도 없는 IfcFooting 은 이전처럼 외래). 레벨·호스트(기둥 인스턴스·벽 후보가 되살아야 함)·IFC 클래스를 확인하고 아니면 외래로 둔다. 기초 유형 정의는 DoBIM_Defs 로 왕복하고 못 되살리면 기초에서 유형만 뗀다(치수는 남는다). 왕복 해시·IFC 바이트 같음(시험).
+
+### 88.7 하위호환·기준 변화
+- 저장 형식: 새 종류 foundation·fndtype, slab.use 값 foundation(키를 쓰지 않은 슬래브는 그대로). 새 커맨드 9개(fndtype 4 + foundation 5), 동작 표 항목 2개. 기초를 쓰지 않은 프로젝트의 저장·도면·IFC·일람표는 그대로다(기준 도면 183 파일 바이트 같음, 기초를 만들었다 지우면 의도·IFC·파생값 해시가 처음과 같음: 시험 test_12).
+- 의도한 동작 변화(기존 시험 기준값을 바꾼 곳 2건, 새 종류 반영): tests/test_integration_g1.py 의 PROJECTED_KINDS 에 foundation 을 더하고 "모든 종류를 한 프로젝트에서 만들기"에 기초 유형·기초를 더했다. tests/test_integration_review.py 의 관계 짝이 있는 종류 표에 foundation(ftype <-> of_type)을 더했다. 회귀 기준값(C-4 코퍼스·골든)은 바꾸지 않았다.
+- 간섭 검토의 범주 목록(schedule 범주)에 foundations 가 늘고, 일람표 범주 목록 응답에 foundations 가 한 줄 늘었다(기초가 없으면 count 0 이라 목록에 나오지 않는다).
+
+### 88.8 검증
+- 새 시험 `tests/test_w2_struct_foundation.py`(함수 28개): 순수 형상(회전 사각형·편심·띠 다각형·검사·행 검사), 재현(솔리드 footing 은 기둥을 따라가지 않음), 독립 기초(만들기·기둥 밑면 = 기초 윗면·기둥 밑 높이·편심·기둥 이동·회전·대칭 거울상·복사·다른 레벨 복사·원형 배열·기초만 고르면 거절·기둥 삭제 굳히기와 되돌리기·자유 독립 기초 이동·회전·복사), 줄 기초(벽 이동·길이·위치·바닥 오프셋·회전을 따라감·끝 연장·편심·곡선 벽과 호 고치기·조인 모서리 닫기·벽 삭제·벽 분할·호스트당 하나), 기초 유형(만들기·이름 유일·고치기가 기초에 전파·재료·detach·지우기 보호·되돌리기), 기초 슬래브(use=foundation 일람표·평면 숨은선·use 되돌리기), 거절 사례 20여 개, 저장하고 다시 열기, 도면(평면 파선·절단 채움·입면·단면 채움 면적·가림 조각·증분 = 전체·GUI 장면·다른 레벨 평면에 없음), 일람표·재료 물량·model.stats, 태그(글·기둥을 옮기면 따라감·일괄·고아), 간섭 검토(호스트 접합 제외·include_connected·솔리드와의 간섭), IFC(IfcFooting PAD/STRIP·IfcFootingType·유형 지정·층 담기·재료·BASESLAB·IFC4/IFC2X3 검증 오류 0·IFC2X3 손실 목록·형상 경계 상자 = 도면 형상·왕복 해시·IFC 바이트·가져온 기초가 기둥을 따라감·고치고 되돌리기·지우기·호스트를 읽을 수 없을 때 몸체 없음), 기초를 쓰지 않으면 그대로(만들었다 지우면 해시 같음).
+- 고친 기존 시험: 위 88.7 의 두 곳(종류 표·관계 짝 표). 그 밖의 기존 시험은 그대로 통과한다.
+- run-all 은 마지막 코드 커밋 1120e2f(origin/main ee4b8b6 기준, main 이 바뀌지 않아 merge 없음)에서 한 번(2026-11-30 12:19 시작, 병행 실행 없음): s1-core 전체(test_slow 제외) 통과, test_slow 통과(C-4 회귀 코퍼스 기준값 그대로), parity 불일치 0·통과(커맨드 305개 전부 예시 실행, 예시 실행 417건: 기초 명령 9개 예시 포함), parity_g 통과(동작 표 항목 2개 포함), 로컬 외래 표본(test_foreign_drawings·test_foreign_occlusion) 저장소 밖 기준선과 같음, s10-headless 통과, 기준 도면 `run_baseline.py --sheets` 183 파일이 main ee4b8b6 과 바이트 같음(`diff exit 0`).
+- 호스트·형상 교차 검증: 독립·줄 기초의 IFC 형상(ifcopenshell 의 세계 좌표 경계 상자)이 foundation.list 의 평면 외곽·윗면·밑면과 0.01 mm 안에서 같다(시험).
+
+### 88.9 bench
+도면 경로 파일(drawing.py·queries.py·kinds.py·annot.py·scene.py·schedules.py)을 바꿨다. 기초가 없는 모델은 새 경로를 타지 않는다(뷰마다 기초 범위 질의가 빈 값을 낼 뿐). 브랜치 1120e2f 와 main ee4b8b6 을 번갈아 3회, 중앙값(같은 노트북, 측정 전 DoBIM python 0개: 남은 python 은 이 저장소와 무관한 MCP 서버 프로세스뿐이며 python-before-bench.txt 에 기록, 병행 에이전트 없음).
+
+| 모델 | 뷰 | main 중앙값 | 브랜치 중앙값 | 변화 | 선분·SVG |
+|---|---|---|---|---|---|
+| 5만 요소 | 평면 | 8.35초 | 8.05초 | -3.6% | 같음 |
+| 5만 요소 | 단면 | 16.52초 | 16.20초 | -2.0% | 같음 |
+| 5만 요소 | 입면 | 23.07초 | 22.88초 | -0.9% | 같음 |
+| 5만 요소 | 반사 천장 평면 | 7.82초 | 7.69초 | -1.6% | 같음 |
+| 5만 요소 | 면적 평면 gross | 9.11초 | 8.79초 | -3.5% | 같음 |
+| 5만 요소 | 면적 평면 legal | 10.11초 | 9.79초 | -3.2% | 같음 |
+| 외래 혼합 | 평면 | 12.63초 | 12.33초 | -2.3% | 같음 |
+| 외래 혼합 | 단면 | 18.86초 | 18.14초 | -3.8% | 같음 |
+| 외래 혼합 | 입면 | 21.17초 | 20.93초 | -1.1% | 같음 |
+
+- 모든 뷰가 +10% 안이고 5만 요소 모델의 입면도 30초 안이다(main 23.07초). 선분 수·SVG 바이트가 같다(외래 혼합 SVG 도 같음). 외래 혼합 프로젝트 열기 시간 +0.0~+0.1%.
+
+### 88.10 한계(다음 PR)
+- 줄 기초 조인 모서리 정리는 편심 0 기준이다(편심이 있으면 모서리는 근사: 기초 폭의 반만큼 연장하지만 편심만큼 어긋난다). 곡선 벽이 낀 조인은 벽 두께 기준이다. 조인하지 않은 벽 사이 모서리는 정리하지 않는다.
+- 독립 기초는 직사각형만(원형·다각형·계단식 기초 없음), 말뚝(IfcPile)·말뚝 캡·기초보(FOOTING_BEAM)·연속 확대기초 단차는 이번에 없다. 기둥 하나에 기초 하나(겹침 기초·여러 기둥을 받는 복합 기초 없음).
+- 호스트 벽을 분할하는 wall.split 은 줄 기초를 나누지만, 벽 합치기·벽 조각 병합은 기초를 합치지 않는다. 호스트를 병합(merge)으로 지운 기초는 형상이 없는 상태(valid false)로 남는다(굳히기는 element.delete 경로만).
+- 기초 슬래브는 평면 숨은선만 다르고 슬래브 그대로다(경사·구배·지반 위 슬래브 구분, 기초 슬래브 구멍과 기둥 호스팅 없음). 단면·입면에서 기초의 해칭 재료 구분 없음. GUI 표시(기초 패널·핸들)는 다음 PR(동작 표 항목만).
+- 다음 PR 제안: 말뚝·말뚝 캡·기초보, 기둥 그룹(복합) 기초, 줄 기초 편심 모서리 정확 정리, 지형(토포솔리드) 위 기초 높이 맞춤.

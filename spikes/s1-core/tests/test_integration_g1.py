@@ -392,7 +392,7 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
     assert queries.NON_IFC_KINDS == NON_IFC_KINDS and ifc_model.IFC_CLASS == FIXED_IFC_CLASS
     assert merge.GENESIS_OP == E.GENESIS_OP
     assert set(commands.DELETE_REL_NAMES) == {k for k, r in REL_KINDS.items() if not r.dangling_ok}
-    assert PROJECTED_KINDS == ("level", "site", "beam", "curtwall", "elevator", "railing", "roof", "slab", "solid", "space", "stair", "wall", "beamsys", "door", "stackwall", "truss", "ftype", "finst")   # 호스트·타입이 의존하는 것보다 먼저(슬래브는 레벨에만 의존, 스택 벽은 부분 벽 뒤: W2 일곱 번째 PR, 트러스는 자식 부재 뒤: W2 스물다섯 번째 PR)
+    assert PROJECTED_KINDS == ("level", "site", "beam", "curtwall", "elevator", "railing", "roof", "slab", "solid", "space", "stair", "wall", "beamsys", "door", "stackwall", "truss", "ftype", "finst", "foundation")   # 호스트·타입이 의존하는 것보다 먼저(슬래브는 레벨에만 의존, 스택 벽은 부분 벽 뒤: W2 일곱 번째 PR, 트러스는 자식 부재 뒤: W2 스물다섯 번째 PR, 구조 기초는 호스트(기둥 인스턴스) 뒤: W2 스물아홉 번째 PR)
     # 모든 효과 태그는 뒤집으면 원래대로 돌아오고, 키 계산이 정의돼 있다
     for t in EFFECT_TAGS:
         assert EFFECTS[t].keys is not None
@@ -464,6 +464,9 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
         _ok(b.run("brace.create", {"id": F.BR1, "level": F.LV2, "type": F.BT1, "start": [0, 16000, 0], "end": [3000, 16000, 3000]}, project=p))
         _ok(b.run("truss.create", {"id": F.TR1, "level": F.LV2, "type": F.BT1, "start": [0, 20000, 3000], "end": [12000, 20000, 3000], "height": 2000, "pattern": "pratt",
                                    "panels": 4}, project=p))   # 트러스(W2 스물다섯 번째 PR, STR-08)
+        _ok(b.run("fndtype.create", {"id": F.FT1, "name": "독립", "form": "isolated", "width": 2000, "length": 2000, "thickness": 600}, project=p))   # 기초 유형·독립 기초·줄 기초(W2 스물아홉 번째 PR, STR-05)
+        _ok(b.run("foundation.isolated.create", {"id": F.FD1, "level": F.LV1, "center": [9000, 9000], "type": F.FT1}, project=p))
+        _ok(b.run("foundation.strip.create", {"id": F.FD2, "host": F.W3, "width": 900, "thickness": 400}, project=p))
     finally:
         b.close()
     eng = Engine(tmp_path / p, "t", create=False)

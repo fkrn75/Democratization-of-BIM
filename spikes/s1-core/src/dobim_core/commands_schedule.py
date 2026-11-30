@@ -20,7 +20,7 @@ from dobim_core import schedules as S
 from dobim_core.commands import A, Name, Text, command
 from dobim_core.errors import DobimError
 
-Category = Literal["walls", "doors", "windows", "floors", "roofs", "ceilings", "finishes", "stairs", "railings", "columns", "beams",
+Category = Literal["walls", "doors", "windows", "floors", "roofs", "ceilings", "finishes", "stairs", "railings", "columns", "beams", "foundations",
                    "rooms", "elevators", "plumbing_fixtures", "furniture", "piping", "ducts", "mechanical", "electrical",
                    "fire_protection", "generic"]
 FieldName = Name
@@ -162,8 +162,8 @@ TAKEOFF_CATS = ("walls", "floors", "roofs", "ceilings", "finishes")
 
 
 class TakeoffSpec(A):
-    categories: list[Literal["walls", "floors", "roofs", "ceilings", "finishes", "beams"]] = Field(
-        default_factory=lambda: list(TAKEOFF_CATS), min_length=1, max_length=6, description="재료 물량을 낼 범주(기본: 벽·바닥·지붕·천장·마감). beams(보, W2 열다섯 번째 PR)는 부피만이고 기본에 들지 않는다")
+    categories: list[Literal["walls", "floors", "roofs", "ceilings", "finishes", "beams", "foundations"]] = Field(
+        default_factory=lambda: list(TAKEOFF_CATS), min_length=1, max_length=7, description="재료 물량을 낼 범주(기본: 벽·바닥·지붕·천장·마감). beams(보, W2 열다섯 번째 PR)는 부피만이고 기본에 들지 않는다. foundations(기초, W2 스물아홉 번째 PR)는 바닥 넓이와 부피이고 기본에 들지 않는다")
     by_level: bool = Field(True, description="참이면 레벨별로 나눈다")
     units: Literal["mm", "m"] = Field("m", description="m 이면 면적 m²·부피 m³(기본)")
 

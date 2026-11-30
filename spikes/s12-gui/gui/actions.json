@@ -110,6 +110,8 @@
     {"id": "beamsys.panel", "label": "보 시스템(닫힌 경계 안에 방향·간격(고정 간격·개수)·정렬로 평행한 작은 보 채우기: 만들기·고치기·옮기기·풀기·목록)", "commands": ["beamsys.create", "beamsys.set", "beamsys.move", "beamsys.ungroup", "beamsys.list"]},
     {"id": "brace.panel", "label": "가새(두 점(높이 포함) 사이 경사 구조 부재: 만들기·고치기, IFC 는 IfcMember BRACE)", "commands": ["brace.create", "brace.set"]},
     {"id": "truss.panel", "label": "트러스(두 점(높이 포함) 사이 평행현 Pratt·Howe·Warren: 높이·칸 수·형식·현/웹 유형, 만들기·고치기·옮기기·풀기·목록. 부재는 트러스가 소유하고 IFC 는 IfcElementAssembly TRUSS)", "commands": ["truss.create", "truss.set", "truss.move", "truss.ungroup", "truss.list"]},
+    {"id": "foundation.panel", "label": "구조 기초(독립 기초는 기둥 밑·줄 기초는 벽 밑에서 호스트를 따라간다: 만들기·고치기·옮기기·목록, 폭·길이·두께·편심·끝 연장. IFC 는 IfcFooting PAD_FOOTING·STRIP_FOOTING. 기초 슬래브는 슬래브의 use = foundation)", "commands": ["foundation.isolated.create", "foundation.strip.create", "foundation.set", "foundation.move", "foundation.list"]},
+    {"id": "fndtype.panel", "label": "기초 유형(형식·폭·길이·두께·재료: 목록·만들기·고치기·지우기. IFC 는 IfcFootingType)", "commands": ["fndtype.list", "fndtype.create", "fndtype.set", "fndtype.delete"]},
     {"id": "rooftype.panel", "label": "지붕 유형(층 구성 유형: 목록·만들기·고치기·복제·지우기·지붕에 입히기)", "commands": ["rooftype.list", "rooftype.create", "rooftype.set", "rooftype.duplicate", "rooftype.delete", "roof.type.set"]},
     {"id": "roof.layers", "label": "지붕 층 구성(재료·두께, 윗면부터)", "command": "roof.layers"},
     {"id": "roof.eaves", "label": "처마 부속(처마 널·홈통·처마 반자, 변 번호는 그린 외곽 순서)","commands": ["roof.eaves", "roof.eaves.set"]},

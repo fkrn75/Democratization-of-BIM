@@ -1157,6 +1157,9 @@ def wall_split(ctx, a: WallSplit):
         for prop in sorted(props):
             ctx.set_prop(nid, pset, prop, props[prop])
     ctx.set_material(nid, ctx.material(a.id))
+    if ctx.st.by_kind.get("foundation"):   # 줄 기초(W2 스물아홉 번째 PR)도 분할점에서 둘로 나눈다(시작 쪽 끝 연장은 W, 끝 쪽 끝 연장은 새 벽의 새 기초가 가진다). 기초가 없으면 아무 일도 없다
+        from dobim_core import commands_foundation as CF
+        CF.split_hosted(ctx, a.id, nid)
     return {"id": a.id, "new": nid, "split_at": [sx, sy], "doors_moved": doors_n}
 
 
@@ -1292,6 +1295,13 @@ def element_delete(ctx, a: IdArg):
         from dobim_core import commands_walltype as CWT
         if CWT._walls_of(ctx, a.id) or CWT._stacks_of(ctx, a.id):
             raise DobimError("CONSTRAINT", "벽·스택 벽이 쓰는 벽 유형은 지울 수 없다", path="/id", hint="walltype.delete 의 detach: true 로 벽에서 떼고 지우세요")
+    elif r["kind"] == "fndtype":   # 기초 유형(W2 스물아홉 번째 PR): 쓰는 기초가 있으면 fndtype.delete detach 로
+        from dobim_core import commands_foundation as CF
+        if CF.foundations_of(ctx, a.id):
+            raise DobimError("CONSTRAINT", "기초가 쓰는 기초 유형은 지울 수 없다", path="/id", hint="fndtype.delete 의 detach: true 로 기초에서 떼고 지우세요")
+    elif r["kind"] == "finst" and ctx.st.by_kind.get("foundation"):   # 기둥을 지우면 그 독립 기초는 호스트 없이 그 자리에 남는다(W2 스물아홉 번째 PR)
+        from dobim_core import commands_foundation as CF
+        CF.freeze_hosted(ctx, a.id)
     elif r["kind"] == "beamtype":   # 보 유형(W2 열다섯 번째 PR): 쓰는 보가 있으면 beamtype.delete detach 로
         from dobim_core import commands_beam as CBM
         if CBM.beams_of(ctx, a.id):
@@ -1333,6 +1343,9 @@ def element_delete(ctx, a: IdArg):
             ctx.authored(d, what="호스팅된 문의 삭제")
             _delete_one(ctx, d)
             gone.append(d)
+        if ctx.st.by_kind.get("foundation"):   # 벽 밑의 줄 기초도 함께 지운다(W2 스물아홉 번째 PR: Revit 의 줄 기초와 같다)
+            from dobim_core import commands_foundation as CF
+            gone += CF.delete_hosted(ctx, a.id)
     elif r["kind"] == "view":
         gone += _cascade_view_annots(ctx, a.id)
     elif r["kind"] == "mgtype" and any(ctx.st.el[g]["params"]["type"] == a.id for g in ctx.st.by_kind.get("mgroup", ())):   # 모델 그룹 정의(W2 열한 번째 PR)
@@ -1407,7 +1420,7 @@ class SlabCreate(A):
     top_offset: Num = Field(0.0, description="레벨 높이에서 윗면까지 mm (윗면 = 레벨 + top_offset, 두께는 아래로)")
     name: Name | None = None
     openings: SlabOpenings | None = Field(None, description="구멍(계단실·샤프트) 다각형 목록. 평면에 X 표시로 그리고 면적에서 뺀다. IFC 는 IfcOpeningElement + IfcRelVoidsElement 로 나간다")
-    use: Literal["roof"] | None = Field(None, description="roof 이면 지붕 슬래브다(IFC PredefinedType ROOF). 지붕 평면 뷰가 윤곽·물매 화살표·배수구를 그린다")
+    use: Literal["roof", "foundation"] | None = Field(None, description="roof 이면 지붕 슬래브다(IFC PredefinedType ROOF). 지붕 평면 뷰가 윤곽·물매 화살표·배수구를 그린다. foundation 이면 기초 슬래브(매트 기초: IFC PredefinedType BASESLAB, 일람표 범주 foundations)다")
     fall: SlabFall | None = Field(None, description="지붕 슬래브의 배수 물매(방향·%). use=roof 일 때만")
     drains: SlabDrains | None = Field(None, description="지붕 슬래브의 배수구 위치. use=roof 일 때만")
     parapet: SlabParapet | None = Field(None, description="지붕 슬래브 둘레의 파라펫(높이·두께). use=roof 일 때만. IFC 는 슬래브에 집합한 IfcWall(PARAPET)로 나간다")
@@ -1449,7 +1462,7 @@ class SlabSet(A):
     top_offset: Num | None = None
     openings: SlabOpenings | None = Field(None, description="구멍 목록을 이 값으로 바꾼다(전체 교체)")
     clear_openings: bool = Field(False, description="참이면 구멍을 모두 지운다")
-    use: Literal["floor", "roof"] | None = Field(None, description="roof = 지붕 슬래브로 바꾼다, floor = 일반 슬래브로 되돌린다(물매·배수구도 함께 지운다)")
+    use: Literal["floor", "roof", "foundation"] | None = Field(None, description="roof = 지붕 슬래브로 바꾼다, foundation = 기초 슬래브(BASESLAB)로 바꾼다(지붕 전용 입력은 함께 지운다), floor = 일반 슬래브로 되돌린다(물매·배수구도 함께 지운다)")
     fall: SlabFall | None = Field(None, description="지붕 슬래브의 배수 물매를 이 값으로 바꾼다")
     clear_fall: bool = Field(False, description="참이면 배수 물매를 지운다")
     drains: SlabDrains | None = Field(None, description="배수구 목록을 이 값으로 바꾼다(전체 교체)")
@@ -1492,6 +1505,10 @@ def slab_set(ctx, a: SlabSet):
             p.pop(k, None)
     elif a.use == "roof":
         p["use"] = "roof"
+    elif a.use == "foundation":   # 기초 슬래브(W2 스물아홉 번째 PR, STR-04·STR-05): 지붕 전용 입력(물매·배수구·파라펫)은 지붕 슬래브에만 있어 함께 지운다
+        for k in ("fall", "drains", "parapet"):
+            p.pop(k, None)
+        p["use"] = "foundation"
     if a.fall is not None:
         p["fall"] = {"dir": float(a.fall.dir), "pct": float(a.fall.pct)}
     if a.clear_fall:
@@ -5378,12 +5395,12 @@ def annot_tag_create(ctx, a: TagCreate):
     return res
 
 
-TagKind = Literal["wall", "door", "slab", "space", "stair", "finst", "roof", "railing", "beam", "beamsys", "truss"]
+TagKind = Literal["wall", "door", "slab", "space", "stair", "finst", "roof", "railing", "beam", "beamsys", "truss", "foundation"]
 
 
 class TagAll(A):
     view: Id = Field(description="태그를 둘 평면·단면·입면 뷰(단면·입면은 뷰에 보이는 요소만, 공간 제외)")
-    kinds: Annotated[list[TagKind], Field(min_length=1, max_length=11)] = Field(
+    kinds: Annotated[list[TagKind], Field(min_length=1, max_length=12)] = Field(
         description="태그할 범주(여러 개면 다중 범주 태그). finst = 패밀리 인스턴스(창·기둥 등)")
     fields: Annotated[list[Annotated[str, Field(max_length=16)]], Field(min_length=1, max_length=4)] = Field(
         ["name"], description="표시 필드. 여러 범주에 쓰려면 모든 범주에 있는 필드(name·level·material·ifc_class)")
@@ -6299,6 +6316,7 @@ from dobim_core import commands_solidops  # noqa: E402,F401   솔리드 불리�
 from dobim_core import commands_walltype  # noqa: E402,F401   벽 유형·위치선·스택 벽(W2 일곱 번째 PR, ARC-11·ARC-09)
 from dobim_core import commands_railtype  # noqa: E402,F401   난간 유형(W2 열세 번째 PR, ARC-31)
 from dobim_core import commands_beam  # noqa: E402,F401   구조 보·보 유형(W2 열다섯 번째 PR, STR-02·STR-03)
+from dobim_core import commands_foundation  # noqa: E402,F401   구조 기초·기초 유형(W2 스물아홉 번째 PR, STR-05)
 from dobim_core import commands_roof  # noqa: E402,F401   외곽선 지붕·지붕 유형·층 구성·처마 부속(W2 여덟 번째 PR, ARC-19·ARC-20)
 from dobim_core import commands_group  # noqa: E402,F401   모델 그룹·조립품(W2 열한 번째 PR, ARC-46·COL-11)
 from dobim_core import commands_annot_tag  # noqa: E402,F401   태그 지시선·겹침 회피 배치(W2 스물여섯 번째 PR, ANN-06 후속)
