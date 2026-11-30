@@ -6104,6 +6104,8 @@ def view_lines(g, v):
         segs.extend(g.q(beam_lines, v, bm))
     for fd in g.q(scope_found, v):   # 구조 기초(W2 스물아홉 번째 PR): 없으면 선분은 이전과 같다
         segs.extend(g.q(found_lines, v, fd))
+    for sw in g.q(DS.scope_sweeps, v):   # 벽 스윕·리빌(W2 서른한 번째 PR): 없으면 선분은 이전과 같다
+        segs.extend(g.q(DS.sweep_lines, v, *sw))
     for fe in g.q(scope_foreign, v):   # 외래 IFC 요소(1단계 외래 도면 경로): 형상 있는 외래 요소가 없으면 선분은 이전과 같다
         segs.extend(g.q(foreign_lines, v, fe))
     if cfg[0] == "elev":
@@ -6204,6 +6206,8 @@ def view_lines_hier(g, v):
         segs.extend(g.q(beam_lines, v, bm))
     for fd in g.q(scope_found, v):   # 구조 기초(W2 스물아홉 번째 PR): 없으면 선분은 이전과 같다
         segs.extend(g.q(found_lines, v, fd))
+    for sw in g.q(DS.scope_sweeps, v):   # 벽 스윕·리빌(W2 서른한 번째 PR): 없으면 선분은 이전과 같다
+        segs.extend(g.q(DS.sweep_lines, v, *sw))
     for fe in g.q(scope_foreign, v):   # 외래 IFC 요소: 외래 벽(IfcWall)의 LoadBearing 이 거짓이면 절단선을 cutn 으로(2차)
         fl = g.q(foreign_lines, v, fe)
         if fe in fnb:
@@ -6277,6 +6281,8 @@ def view_fills(g, v):
         out.extend(g.q(beam_fills, v, bm))
     for fd in g.q(scope_found, v):   # 구조 기초 절단면(W2 스물아홉 번째 PR): 없으면 채움은 이전과 같다
         out.extend(g.q(found_fills, v, fd))
+    for sw in g.q(DS.scope_sweeps, v):   # 벽 스윕 절단면(W2 서른한 번째 PR): 없으면 채움은 이전과 같다
+        out.extend(g.q(DS.sweep_fills, v, *sw))
     res = tuple(tuple((round(p[0], 3), round(p[1], 3)) for p in poly) for poly in out)
     crop = g.q(view_opts, v).get("crop")
     return res if crop is None else _crop_polys(res, crop)
@@ -7487,3 +7493,10 @@ def curtain_fills(g, v, c):
 
 
 VIEW_SCOPED = VIEW_SCOPED | frozenset({scope_curtains, curtain_plan, curtain_vparts, curtain_vpieces, curtain_lines, curtain_fills})   # 커튼월(W2 ARC-22)의 뷰별 질의
+
+
+# ================================================================ 벽 스윕·리빌 (W2 서른한 번째 PR, ARC-10)
+# 선·채움 질의는 부속 모듈 drawing_sweep 이 만든다(모듈 끝에서 불러들인다: 그 모듈이 이 모듈의 도우미를 쓰므로). 스윕·리빌이 없으면 모두 빈 값이라 도면은 이전과 같다.
+from dobim_core import drawing_sweep as DS  # noqa: E402
+
+VIEW_SCOPED = VIEW_SCOPED | DS.VIEW_SCOPED

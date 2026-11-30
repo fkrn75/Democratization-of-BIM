@@ -339,7 +339,16 @@ def foundation(p: dict, xf: Xf) -> dict:
     return q
 
 
-BY_KIND = {"wall": wall, "slab": slab, "space": space, "stair": stair, "railing": railing, "roof": roof, "grid": grid, "solid": solid, "beam": beam, "elevator": elevator,
+def wallsweep(p: dict, xf: Xf) -> dict:
+    """벽 스윕·리빌(W2 서른한 번째 PR): 자리는 호스트 벽에서 읽으므로 params 는 그대로다(호스트도 함께 고른 경우만 여기 온다).
+    대칭이어도 벽 축선이 뒤집혀 왼쪽(+v)이 그대로 왼쪽이라 면(exterior·interior)의 의미가 그대로다. 축선의 시작·끝이 바뀌므로 끝 연장 [시작, 끝] 은 서로 바뀐다."""
+    q = dict(p)
+    if xf.mirror and "ext" in p and p["ext"][0] != p["ext"][1]:
+        q["ext"] = [p["ext"][1], p["ext"][0]]
+    return q
+
+
+BY_KIND = {"wallsweep": wallsweep, "wall": wall, "slab": slab, "space": space, "stair": stair, "railing": railing, "roof": roof, "grid": grid, "solid": solid, "beam": beam, "elevator": elevator,
            "beamsys": beamsys, "truss": truss, "foundation": foundation}
 
 

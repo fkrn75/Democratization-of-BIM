@@ -1256,7 +1256,7 @@ def model_stats(g):
         out["curtain_panel"] = sum(s[1] for s in st)
         # 커튼월 문 패널도 IFC 에서는 IfcDoor 다: counts.door = IFC 의 IfcDoor 수(W2 아홉 번째 PR, 실사용 결함 3). 문 패널이 없으면 그대로다
         out["door"] += sum(s[3].get("door", (0, 0.0))[0] for s in st)
-    for k in ("walltype", "stackwall", "rooftype", "railtype", "beam", "beamtype", "beamsys", "truss", "fndtype", "foundation"):   # 트러스(W2 스물다섯 번째 PR)·구조 보·보 유형(W2 열다섯 번째 PR)·난간 유형(W2 열세 번째 PR)·벽 유형·스택 벽(W2 일곱 번째 PR)·지붕 유형(W2 여덟 번째 PR): 없으면 응답은 그대로다
+    for k in ("walltype", "stackwall", "rooftype", "railtype", "beam", "beamtype", "beamsys", "truss", "fndtype", "foundation", "wallsweep"):   # 벽 스윕·리빌(W2 서른한 번째 PR)·트러스(W2 스물다섯 번째 PR)·구조 보·보 유형(W2 열다섯 번째 PR)·난간 유형(W2 열세 번째 PR)·벽 유형·스택 벽(W2 일곱 번째 PR)·지붕 유형(W2 여덟 번째 PR): 없으면 응답은 그대로다
         n = g.q(count, k)
         if n:
             out[k] = n
@@ -1412,6 +1412,12 @@ def ifc_spec(g, e):
             vp = _void_psets(g, [v[0] for v in vs])
             if vp:   # 독립 개구의 속성(W2 아홉 번째 PR): IfcOpeningElement 부속의 속성셋. 없으면 명세는 이전과 같다
                 spec["void_psets"] = vp
+        from dobim_core import wallsweep_q as WQ   # 벽 스윕·리빌(W2 서른한 번째 PR, ARC-10): 인스턴스 행과 벽 유형 항목이 없으면 명세는 이전과 같다
+        if g.q(WQ.any_sweeps):
+            sp = g.q(WQ.wall_ifc_parts, e)
+            if sp:   # (이름표, 클래스, 이름, PredefinedType, 재료, 조각 몸체들) 이름표 순
+                spec["sweeps"] = sp
+                spec["thickness"] = p["thickness"]
         if "stack" in p:   # 스택 벽 부분 벽(W2 일곱 번째 PR): 층이 아니라 스택 벽에 집합된다. 없으면 명세는 이전과 같다
             spec["part_of"] = p["stack"]
         if "arc" in p:   # 곡선 벽(W2 ARC-04): 배치 틀(시작점, 현 방향) 안의 호 (중심 x, y, 반지름, 시작각, 방향, 중심각). footprint 의 u 는 호 위 거리다

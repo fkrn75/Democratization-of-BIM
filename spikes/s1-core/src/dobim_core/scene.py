@@ -269,6 +269,18 @@ def view_scene(g, v):
                                 groups.append((Q.el(g, d)["kind"], d, tuple(mine), (), ()))
                         lines = tuple(rest)
                 groups.append((Q.el(g, e)["kind"], e, lines, fills, texts))
+        for w, k in g.q(D.DS.scope_sweeps, v):   # 벽 스윕·리빌(W2 서른한 번째 PR): 인스턴스 행은 제 id 로, 벽 유형에서 온 항목은 호스트 벽의 선·채움에 더한다. 없으면 장면은 이전과 같다
+            ln, fl = g.q(D.DS.sweep_lines, v, w, k), g.q(D.DS.sweep_fills, v, w, k)
+            rid = k.split(":", 1)[1]
+            if D.DS._row_item(g, rid) == (w, k):
+                groups.append(("wallsweep", rid, ln, fl, ()))
+                continue
+            at = next((i for i, gr in enumerate(groups) if gr[0] == "wall" and gr[1] == w), None)
+            if at is None:
+                groups.append(("wall", w, ln, fl, ()))
+            else:
+                kd, e0, l0, f0, t0 = groups[at]
+                groups[at] = (kd, e0, tuple(l0) + tuple(ln), tuple(f0) + tuple(fl), t0)
         for gr in g.q(D.all_grids):
             ln, _, tx = g.q(_el_parts_q, v, "grid", gr)
             if ln or tx:

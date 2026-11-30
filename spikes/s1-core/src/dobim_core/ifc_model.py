@@ -595,6 +595,7 @@ class IfcModel:
         self._asm_sig: dict[str, tuple] = {}  # 조립품 id -> 마지막으로 맞춘 명세(W2 열한 번째 PR, IfcElementAssembly)
         self._grp_scanned = False             # 가져온 파일의 투영 IfcGroup·IfcElementAssembly 를 한 번 훑었는가
         self._eave_mats: dict[str, dict] = {}   # 지붕 id -> {처마 부속 종류: 재료 이름} (W2 아홉 번째 PR, 마지막 투영의 값)
+        self._sweep_mats: dict[str, dict] = {}  # 벽 id -> {스윕 부속 이름표: 재료 이름} (W2 서른한 번째 PR, 마지막 투영의 값)
         self.container_of: dict[str, str] = {}  # 요소 id -> 현재 담긴 층 id (투영 상태)
         self._mats: dict[str, Any] = {}         # 재료 이름 -> 엔티티
         self._appearance: dict[str, tuple] = {}   # 재료 외관 정의(W2 다섯 번째 PR): 재료 이름 -> (r,g,b,투명도,광택). 엔진이 정의 행에서 맞춘다
@@ -896,6 +897,7 @@ class IfcModel:
             self._cw_mats.pop(eid, None)
         if eid in self.parts:   # 부속(단 묶음·층참·슬래브 구멍)이 먼저 간다
             self._sync_parts(eid, {})
+            self._sync_sweep_mats(eid, {})   # 벽 스윕 부속의 재료 지정(W2 서른한 번째 PR). 스윕이 없으면 아무것도 하지 않는다
         self._gc_names(self._eave_mats.pop(eid, None) or {})
         lost = []
         for rel in list(getattr(e, "HasOpenings", None) or ()):
@@ -2050,7 +2052,8 @@ class IfcModel:
         # 모양 개구부(18단계): 벽 지역 (u, z) 윤곽을 두께 방향(지역 y)으로 벽보다 양쪽 10mm 더 길게 돌출한 IfcOpeningElement. 없으면 부속도 없다(이전과 같다)
         ops = spec.get("openings", ())
         xops = spec.get("xopenings", ())   # 다른 벽의 창이 함께 자르는 개구부(25단계): 부속 키는 인스턴스 id 라 순서가 바뀌어도 GlobalId 가 같다
-        if ops or xops or spec.get("voids") or eid in self.parts:
+        sweeps = spec.get("sweeps", ())   # 벽 스윕·리빌(W2 서른한 번째 PR, ARC-10): 스윕 = IfcCovering(+IfcRelCoversBldgElements), 리빌 = IfcOpeningElement RECESS. 없으면 이전과 같다
+        if ops or xops or spec.get("voids") or sweeps or eid in self.parts:
             half = spec.get("thickness", 0.0) / 2.0 + 10.0
             wanted = {f"opening:{i}": {"cls": "IfcOpeningElement", "name": f"{spec['name']}-opening{i + 1}", "rel": "void",
                                        "solid": (lambda lp=lp: self._vprofile_solid(lp, half, 2.0 * half))} for i, lp in enumerate(ops)}
@@ -2064,7 +2067,55 @@ class IfcModel:
                                          "solid": (lambda lp=lp, at=at: self._vprofile_solid(lp, half, 2.0 * half) if at is None else self._vprofile_solid_at(lp, at))}
             for oid, ps in spec.get("void_psets", ()):   # 독립 개구의 속성(W2 아홉 번째 PR)
                 wanted[f"void:{oid}"]["psets"] = ps
+            for key, cls, sname, pre, _mat, bodies in sweeps:   # 이름표 sweep:<...>·reveal:<...>, 몸체 = 조각마다 닫힌 다면체(IfcFacetedBrep)
+                wanted[key] = {"cls": cls, "name": f"{sname}-{key}", "rel": "cover" if cls == "IfcCovering" else "void", "attrs": {"PredefinedType": pre},
+                               "reptype": "Brep", "solid": (lambda bodies=bodies: [self._brep(vs, fs) for vs, fs in bodies])}
             self._sync_parts(eid, wanted)
+            self._sync_sweep_mats(eid, {k: m for k, _c, _n, _p, m, _b in sweeps if m is not None})
+
+    def _sync_sweep_mats(self, eid: str, want: dict) -> None:
+        """벽 스윕 부속(IfcCovering)의 재료를 want({이름표: 재료 이름})에 맞춘다: 부속마다 IfcRelAssociatesMaterial 하나(GlobalId = part_guid(벽, "material:<이름표>")).
+        벽 재료를 따르지 않는다(_mirror_material 이 sweep: 부속을 건너뛴다). 쓰는 이 없어진 재료는 지운다(취소 후 해시 복원). 재료가 없는 스윕이면 아무것도 만들지 않는다."""
+        old = self._sweep_mats.get(eid, {})
+        if not old and not want:
+            return
+        f = self.f
+        have = self.parts.get(eid) or {}
+        old_mats = []
+        for lb in sorted(set(old) | set(want)):
+            gid = part_guid(eid, f"material:{lb}")
+            try:
+                rel = f.by_guid(gid)
+            except RuntimeError:
+                rel = None
+            if rel is not None and not rel.is_a("IfcRelAssociatesMaterial"):
+                rel = None
+            part = have.get(lb)
+            name = want.get(lb) if part is not None else None
+            if name is None:
+                if rel is not None:
+                    old_mats.append(rel.RelatingMaterial)
+                    f.remove(rel)
+                continue
+            m = self._named_material(name)
+            if rel is None:
+                f.createIfcRelAssociatesMaterial(gid, None, None, None, [part], m)
+            else:
+                if rel.RelatingMaterial != m:
+                    old_mats.append(rel.RelatingMaterial)
+                    rel.RelatingMaterial = m
+                if list(rel.RelatedObjects) != [part]:
+                    rel.RelatedObjects = [part]
+        if want:
+            self._sweep_mats[eid] = {k: v for k, v in want.items() if k in have}
+        else:
+            self._sweep_mats.pop(eid, None)
+        for om in old_mats:
+            if om is not None:
+                try:
+                    self._gc_material(om)
+                except RuntimeError:
+                    pass   # 이미 지웠다
 
     # ------------------------------------------------------------ 곡선 벽(W2 ARC-04)
     @staticmethod
@@ -2403,6 +2454,25 @@ class IfcModel:
                 label = "xopening:" + name[cut + len("-xopening:"):]
                 if label not in have and p.GlobalId == part_guid(eid, label):
                     have[label] = p
+        if kind == "wall":   # 벽 스윕·리빌(W2 서른한 번째 PR): 이름 끝의 sweep:<...>(IfcRelCoversBldgElements)·reveal:<...>(IfcRelVoidsElement)를 읽고 GlobalId(part_guid)로 확인한다
+            for r in getattr(e, "HasCoverings", None) or ():
+                for p in r.RelatedCoverings:
+                    name = p.Name if isinstance(p.Name, str) else ""
+                    cut = name.rfind("-sweep:")
+                    if cut < 0:
+                        continue
+                    label = name[cut + 1:]
+                    if label not in have and p.GlobalId == part_guid(eid, label):
+                        have[label] = p
+            for r in getattr(e, "HasOpenings", None) or ():
+                p = r.RelatedOpeningElement
+                name = p.Name if isinstance(p.Name, str) else ""
+                cut = name.rfind("-reveal:")
+                if cut < 0:
+                    continue
+                label = name[cut + 1:]
+                if label not in have and p.GlobalId == part_guid(eid, label):
+                    have[label] = p
         if kind == "roof":   # 처마 부속(W2 여덟 번째 PR): 이름 끝의 eave:<...> 를 읽고 GlobalId(part_guid)로 확인한다
             for r in getattr(e, "IsDecomposedBy", None) or ():
                 for p in r.RelatedObjects:
@@ -2452,6 +2522,9 @@ class IfcModel:
         if part.is_a("IfcOpeningElement"):
             api_feature.remove_feature(self.f, feature=part)
         else:
+            if part.is_a("IfcCovering"):   # 벽 스윕(W2 서른한 번째 PR): 호스트에 잇는 관계를 먼저 지운다(빈 관계가 남지 않게)
+                for r in list(getattr(part, "CoversElements", None) or ()):
+                    self.f.remove(r)
             self._remove_product(part)
 
     def _sync_parts(self, eid: str, wanted: dict) -> None:
@@ -2479,6 +2552,8 @@ class IfcModel:
                 have[label] = part
                 if w["rel"] == "void":
                     api_feature.add_feature(f, feature=part, element=have[w["on"]] if "on" in w else host)
+                elif w["rel"] == "cover":   # 벽 스윕(W2 서른한 번째 PR): 마감재(IfcCovering)를 호스트 벽에 IfcRelCoversBldgElements 로 잇는다(GlobalId = part_guid(벽, 이름표 + ":rel"))
+                    f.create_entity("IfcRelCoversBldgElements", GlobalId=part_guid(eid, label + ":rel"), RelatingBuildingElement=host, RelatedCoverings=[part])
                 else:
                     api_aggregate.assign_object(f, products=[part], relating_object=host)
             part.Name = w["name"]
@@ -2520,7 +2595,8 @@ class IfcModel:
             return
         f = self.f
         labeled = [(lb, p) for lb, p in sorted((self.parts.get(eid) or {}).items())
-                   if not p.is_a("IfcFeatureElementSubtraction") and not (self.kinds.get(eid) == "roof" and lb.startswith(("parapet:", "drain:")))]   # 평지붕 파라펫·배수구(W2 스물두 번째 PR)는 지붕 층 구성을 따르지 않는다
+                   if not p.is_a("IfcFeatureElementSubtraction") and not (self.kinds.get(eid) == "roof" and lb.startswith(("parapet:", "drain:")))   # 평지붕 파라펫·배수구(W2 스물두 번째 PR)는 지붕 층 구성을 따르지 않는다
+                   and not lb.startswith("sweep:")]   # 벽 스윕(W2 서른한 번째 PR)은 제 재료를 갖는다(_sync_sweep_mats)
         host = self.ents.get(eid)
         m = ue.get_material(host, should_inherit=False) if host is not None else None
         want = m if (m is not None and m.is_a("IfcMaterial")) else None

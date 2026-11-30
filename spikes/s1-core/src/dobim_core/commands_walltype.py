@@ -14,6 +14,7 @@ stackwall.create / set : 높이 구간마다 유형이 다른 부분 벽을 쌓�
 """
 from __future__ import annotations
 
+import json
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
@@ -96,6 +97,8 @@ def _pub_type(ctx, tid: str) -> dict:
     st = _stacks_of(ctx, tid)
     if st:
         out["stacks"] = len(st)
+    if p.get("sweeps"):   # 벽 스윕·리빌 항목(W2 서른한 번째 PR): 없으면 응답은 이전과 같다
+        out["sweeps"] = [{"name": x["name"], "mode": x["mode"], "face": x["face"]} for x in p["sweeps"]]
     return out
 
 
@@ -277,6 +280,8 @@ def walltype_set(ctx, a: WallTypeSet):
     p = _type_params(a.name if a.name is not None else old["name"], layers, thickness, core,
                      None if "function" in clear else (a.function if a.function is not None else old.get("function")),
                      None if "height" in clear else (a.height if a.height is not None else old.get("height")))
+    if "sweeps" in old:   # 벽 스윕·리빌 항목(W2 서른한 번째 PR)은 walltype.sweep.set·delete 가 맡는다: 여기서 지우지 않는다
+        p["sweeps"] = old["sweeps"]
     if p == old:
         return {"id": a.id, "changed": False, "walls": 0}
     ctx.put_el(a.id, dict(r, params=p))
@@ -308,6 +313,8 @@ def walltype_duplicate(ctx, a: WallTypeDup):
     p = {**{k: (list(v) if isinstance(v, list) else v) for k, v in r["params"].items()}, "name": a.name}
     if "layers" in p:
         p["layers"] = [dict(x) for x in r["params"]["layers"]]
+    if "sweeps" in p:   # 벽 스윕·리빌 항목(W2 서른한 번째 PR)도 함께 복제한다
+        p["sweeps"] = [json.loads(json.dumps(x)) for x in r["params"]["sweeps"]]
     ctx.put_el(holder.id, row("walltype", "", "wall.type", p))
     return {"id": holder.id, "name": a.name}
 

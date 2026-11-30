@@ -34,8 +34,14 @@ def test_레지스트리_로드는_ifcopenshell을_가져오지_않는다():
 
 def test_검색과_설명(tmp_path):
     env = dispatch.Env(tmp_path)
-    r = dispatch.run(env, "commands.search", {"query": "wall"})
-    assert {i["name"] for i in r["result"]["items"]} >= {"wall.create", "wall.move", "wall.set"}
+    names, cursor = set(), None
+    while True:   # "wall" 이 이름에 든 커맨드가 응답 상한(page.truncated)을 넘게 늘었다(W2 서른한 번째 PR: wall.sweep.*·wall.reveal.*): 쪽을 따라 모두 읽는다
+        r = dispatch.run(env, "commands.search", {"query": "wall", **({"cursor": cursor} if cursor else {})})
+        names |= {i["name"] for i in r["result"]["items"]}
+        cursor = r["page"]["next_cursor"]
+        if not cursor:
+            break
+    assert names >= {"wall.create", "wall.move", "wall.set", "wall.sweep.create", "wall.reveal.create", "walltype.sweep.set"}
     r = dispatch.run(env, "commands.search", {"risk": "destructive"})
     assert [i["name"] for i in r["result"]["items"]] == ["area.export", "clash.export", "ifc.export", "ifc.restore", "schedule.export", "sheet.export", "sheet.index", "sheet.render", "sheet.render_set", "view.export"]   # view.export·sheet.export: 덮어쓸 수 있는 파생 파일(S3 검수 4), schedule.export: 일람표 CSV·시트(W1), area.export: 법정 면적표 CSV(W1 연장), clash.export: 간섭 목록 CSV·JSON(W2 스물여덟 번째 PR)
     r = dispatch.run(env, "commands.describe", {"name": "wall.move"})

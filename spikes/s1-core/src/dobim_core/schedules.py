@@ -56,12 +56,12 @@ COMMON_FIELDS = ("id", "kind", "category", "ifc_class", "name", "type", "level",
 FIELD_UNIT = {"elevation": "len", "length": "len", "width": "len", "height": "len", "thickness": "len", "perimeter": "len",
               "sill": "len", "offset": "len", "top_offset": "len", "riser_height": "len", "tread": "len", "ceiling_height": "len",
               "rise": "len", "depth": "len", "area": "area", "gross_area": "area", "volume": "vol",
-              "parapet_length": "len", "parapet_volume": "vol"}
+              "parapet_length": "len", "parapet_volume": "vol", "sweep_length": "len", "sweep_volume": "vol", "reveal_length": "len", "reveal_volume": "vol"}
 # 합계를 내는 필드(가산량). 폭·높이 같은 치수는 더하지 않는다
-ADDITIVE = ("count", "length", "perimeter", "area", "gross_area", "volume", "parapet_length", "parapet_volume")
+ADDITIVE = ("count", "length", "perimeter", "area", "gross_area", "volume", "parapet_length", "parapet_volume", "sweep_length", "sweep_volume", "reveal_length", "reveal_volume")
 # 범주마다 쓸 수 있는 고유 필드(공통 필드 뒤에 붙는다)
 CATEGORY_FIELDS = {
-    "walls": ("length", "height", "thickness", "area", "volume", "doors", "status"),
+    "walls": ("length", "height", "thickness", "area", "volume", "doors", "status", "sweep_length", "sweep_volume", "reveal_length", "reveal_volume"),   # 스윕·리빌(W2 서른한 번째 PR): 달린 벽만 값이 있다
     "doors": ("host", "width", "height", "sill", "offset", "area"),
     "windows": ("host", "width", "height", "sill", "offset", "area"),
     "floors": ("thickness", "top_offset", "area", "perimeter", "volume", "openings"),
@@ -225,6 +225,10 @@ def element_row(g, e) -> dict:
     if kind == "wall":
         r = g.q(Q.wall_row, e)
         out.update(length=r[4], height=r[5], thickness=r[6], area=r[7], volume=r[7] * r[6], doors=r[8], status=r[12])
+        from dobim_core import wallsweep_q as WQ   # 벽 스윕·리빌(W2 서른한 번째 PR): 리빌(홈)은 벽 부피를 줄인다(면적은 그대로: 홈 밑면이 입구를 대신한다). 없으면 행은 이전과 같다
+        if g.q(WQ.any_sweeps) and g.q(WQ.wall_items, e):
+            sv, sl, rv, rl = g.q(WQ.wall_totals, e)
+            out.update(volume=max(0.0, out["volume"] - rv), sweep_length=sl, sweep_volume=sv, reveal_length=rl, reveal_volume=rv)
     elif kind == "door":
         r = g.q(Q.door_row, e)
         out.update(host=Q.el(g, r[2])["params"]["name"], width=r[5], height=r[6], sill=r[7], offset=r[8], area=r[5] * r[6])
@@ -576,8 +580,13 @@ def takeoff_parts(g, e) -> tuple:
     area, vol = r.get("area"), r.get("volume")
     if r["kind"] in ("wall", "slab", "roof") and "layers" in p:   # 지붕 층 구성: W2 여덟 번째 PR
         t = p["thickness"]
-        return tuple((r["category"], x["material"] or "(미지정)", area, (vol or 0.0) * x["thickness"] / t if t else 0.0) for x in p["layers"])
-    return ((r["category"], r.get("material") or "(미지정)", area, vol),)
+        parts = tuple((r["category"], x["material"] or "(미지정)", area, (vol or 0.0) * x["thickness"] / t if t else 0.0) for x in p["layers"])
+    else:
+        parts = ((r["category"], r.get("material") or "(미지정)", area, vol),)
+    if r["kind"] == "wall" and "sweep_volume" in r:   # 벽 스윕(W2 서른한 번째 PR): 달린 스윕의 부피를 재료마다 더한다(면적 없이). 리빌은 벽 부피(vol)에 이미 빠져 있다
+        from dobim_core import wallsweep_q as WQ
+        parts += tuple((r["category"], m or "(미지정)", None, v) for m, v in g.q(WQ.wall_sweep_pieces, e))
+    return parts
 
 
 def takeoff(g, categories, by_level: bool) -> list:
