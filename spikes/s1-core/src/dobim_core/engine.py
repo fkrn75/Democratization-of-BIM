@@ -1099,6 +1099,18 @@ class Engine:
             out[t] = (p["name"], "baluster" in p["parts"], rails)
         return out
 
+    def fndtype_map(self) -> dict:
+        """기초 유형 행(fndtype, W2 스물아홉 번째 PR) -> {유형 id: (이름, 형식, 그 유형을 쓰는 IFC 기초 id 들)}. 유형이 없으면 빈 표."""
+        tids = self.st.by_kind.get("fndtype")
+        if not tids:
+            return {}
+        out = {}
+        for t in sorted(tids):
+            p = self.st.el[t]["params"]
+            fnds = tuple(sorted(f for f in self.st.inn.get(("of_type", t), ()) if f in self.ifc.ents and self.st.el[f]["origin"] == "authored"))
+            out[t] = (p["name"], p["form"], fnds)
+        return out
+
     def beamtype_map(self) -> dict:
         """보 유형 행(beamtype, W2 열다섯 번째 PR) -> {유형 id: (이름, 그 유형을 쓰는 IFC 보 id 들, 재료 묶음 또는 None)}. 유형이 없으면 빈 표.
         재료 묶음(W2 열여덟 번째 PR) = (재료 이름, 단면 표기, 단면 (키, 값) 들): 유형 재료가 있을 때만(IfcBeamType 의 IfcMaterialProfileSet)."""
@@ -1171,6 +1183,7 @@ class Engine:
             self.ifc.sync_roof_types(self.rooftype_map())   # 지붕 유형(W2 여덟 번째 PR): IfcRoofType. 유형이 없으면 아무것도 하지 않는다
             self.ifc.sync_rail_types(self.railtype_map())   # 난간 유형(W2 열세 번째 PR): IfcRailingType. 유형이 없으면 아무것도 하지 않는다
             self.ifc.sync_beam_types(self.beamtype_map(), self.bracetype_map())   # 보 유형(W2 열다섯 번째 PR): IfcBeamType. 유형이 없으면 아무것도 하지 않는다
+            self.ifc.sync_foundation_types(self.fndtype_map())   # 기초 유형(W2 스물아홉 번째 PR): IfcFootingType. 유형이 없으면 아무것도 하지 않는다
             self.ifc.sync_grids(self.grid_map())   # 통심선 IfcGrid(W2 열 번째 PR, ARC-38). 통심선이 없으면 아무것도 하지 않는다
             self.ifc.sync_groups(*self.group_maps())   # 모델 그룹 IfcGroup·조립품 IfcElementAssembly(W2 열한 번째 PR). 없으면 아무것도 하지 않는다
         except BaseException as ex:

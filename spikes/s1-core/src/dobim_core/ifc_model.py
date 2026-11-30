@@ -153,6 +153,7 @@ ASM_MARK = "DoBIM assembly"        # 조립품 IfcElementAssembly 투영(W2 열�
 WALLTYPE_MARK = "DoBIM wall type"   # 벽 유형 투영(W2 일곱 번째 PR)의 IfcRelDefinesByType·유형 층 집합 Description: 투영이 소유한다는 표식
 RAIL_PART_LABELS = ("balusters", "posts", "rails")   # 유형 난간의 부재 이름표(W2 열세 번째 PR, 이름표 순서 = 만드는 순서)
 RAILTYPE_MARK = "DoBIM railing type"   # 난간 유형 투영(W2 열세 번째 PR)의 표식(벽·지붕 유형과 같은 쓰임)
+FOOTINGTYPE_MARK = "DoBIM footing type"   # 기초 유형 투영(W2 스물아홉 번째 PR)의 표식(난간·보 유형과 같은 쓰임)
 BEAMTYPE_MARK = "DoBIM beam type"   # 보 유형 투영(W2 열다섯 번째 PR)의 표식(벽·지붕·난간 유형과 같은 쓰임)
 ROOFTYPE_MARK = "DoBIM roof type"   # 지붕 유형 투영(W2 여덟 번째 PR)의 표식(벽 유형과 같은 쓰임)
 # 처마 부속(W2 여덟 번째 PR, ARC-20)의 IFC 클래스·PredefinedType·ObjectType. IFC4 IfcCoveringTypeEnum 에 FASCIA·SOFFIT 가 없어 USERDEFINED + ObjectType 로 적는다
@@ -585,6 +586,8 @@ class IfcModel:
         self._bt_scanned = False
         self._mt_sig: dict[str, tuple] = {}   # 가새가 쓰는 보 유형 id -> 마지막으로 맞춘 (이름, 재료) (IfcMemberType, W2 스물네 번째 PR)
         self._mt_scanned = False
+        self._ft_sig: dict[str, tuple] = {}   # 기초 유형 id -> 마지막으로 맞춘 (이름, 형식) (IfcFootingType, W2 스물아홉 번째 PR)
+        self._ft_scanned = False
         self._grid_ent = None                 # 투영한 IfcGrid(W2 열 번째 PR, ARC-38) 또는 None
         self._grid_sig: str | None = None     # 그 IfcGrid 의 명세 서명(Description 끝에 적는다: 같으면 다시 쓰지 않는다)
         self._grid_scanned = False            # 가져온 파일의 투영 IfcGrid 를 한 번 훑었는가
@@ -1373,7 +1376,7 @@ class IfcModel:
     def project(self, eid: str, spec: dict) -> None:
         kind = spec["kind"]
         {"level": self._project_level, "wall": self._project_wall, "door": self._project_door, "slab": self._project_slab, "stair": self._project_stair, "space": self._project_space, "railing": self._project_railing, "elevator": self._project_elevator, "roof": self._project_roof,
-         "site": self._project_site, "solid": self._project_solid, "curtwall": self._project_curtwall, "stackwall": self._project_stackwall, "beam": self._project_beam, "beamsys": self._project_beamsys, "truss": self._project_truss, "ftype": lambda i, sp: fp.project_type(self, i, sp), "finst": lambda i, sp: fp.project_inst(self, i, sp)}[kind](eid, spec)
+         "site": self._project_site, "solid": self._project_solid, "curtwall": self._project_curtwall, "stackwall": self._project_stackwall, "beam": self._project_beam, "beamsys": self._project_beamsys, "truss": self._project_truss, "foundation": self._project_foundation, "ftype": lambda i, sp: fp.project_type(self, i, sp), "finst": lambda i, sp: fp.project_inst(self, i, sp)}[kind](eid, spec)
         # 의도를 IFC 에도 복제한다. 정본은 의도 저장소이고 이 속성셋은 매번 덮어쓴다.
         e = self.ents[eid]
         text = json.dumps(spec["intent"], sort_keys=True, separators=(",", ":"))
@@ -1643,6 +1646,38 @@ class IfcModel:
                     t.PredefinedType = pre
                 self._lt_sig[tid] = (name, bal)
             self._wt_rel(tid, t, rails, "railtype", RAILTYPE_MARK)
+
+    # ------------------------------------------------------------ 기초 유형(W2 스물아홉 번째 PR, STR-05): 난간 유형과 같은 투영
+    # IfcFootingType(GlobalId = part_guid(유형 id, "fndtype"), PredefinedType = PAD_FOOTING(독립)·STRIP_FOOTING(줄), Tag = 유형 id) + 그 유형의 기초(IfcFooting)들을
+    # 묶는 IfcRelDefinesByType(part_guid(유형, "fndtype:rel")). IFC2X3 에는 IfcFootingType 이 없어 변환(ifc2x3.to_ifc2x3)이 유형과 관계를 뺀다(손실로 알린다)
+    def sync_foundation_types(self, m: dict) -> None:
+        """m = {유형 id: (이름, 형식, 기초 id 들)} 에 IFC 를 맞춘다. 유형이 없으면 아무것도 하지 않는다."""
+        if self.base_mode and not self._ft_scanned:
+            self._ft_scanned = True
+            self._wt_scan_base({part_guid(t, "fndtype") for t in m}, "IfcFootingType", "fndtype", FOOTINGTYPE_MARK)
+        if not m and not self._ft_sig:
+            return
+        for tid in sorted(set(self._ft_sig) - set(m)):
+            t = self._by_guid(part_guid(tid, "fndtype"))
+            if t is not None:
+                self._wt_drop_ent(t, FOOTINGTYPE_MARK)
+            self._ft_sig.pop(tid, None)
+        for tid in sorted(m):
+            name, form, fnds = m[tid]
+            pre = "PAD_FOOTING" if form == "isolated" else "STRIP_FOOTING"
+            t = self._by_guid(part_guid(tid, "fndtype"))
+            if t is None:
+                t = self.f.create_entity("IfcFootingType", GlobalId=part_guid(tid, "fndtype"), Name=name, Tag=tid, PredefinedType=pre)
+                self._ft_sig.pop(tid, None)
+            if self._ft_sig.get(tid) != (name, form):
+                if t.Tag != tid:
+                    t.Tag = tid
+                if t.Name != name:
+                    t.Name = name
+                if t.PredefinedType != pre:
+                    t.PredefinedType = pre
+                self._ft_sig[tid] = (name, form)
+            self._wt_rel(tid, t, fnds, "fndtype", FOOTINGTYPE_MARK)
 
     # ------------------------------------------------------------ 보 유형(W2 열다섯 번째 PR, STR-02): 난간 유형과 같은 투영
     # IfcBeamType(GlobalId = part_guid(유형 id, "beamtype"), PredefinedType BEAM, Tag = 유형 id) + 그 유형의 보(IfcBeam)들을 묶는
@@ -2276,6 +2311,22 @@ class IfcModel:
                 api_material.unassign_material(f, products=[e])
                 self._drop_profile_set(ps)
 
+    def _project_foundation(self, eid, spec):
+        """구조 기초(W2 스물아홉 번째 PR, STR-05): IfcFooting(PredefinedType PAD_FOOTING·STRIP_FOOTING). 배치 = 레벨 좌표계 원점·무회전, 몸체 = 평면 다각형 돌출(SweptSolid)이고
+        윗면은 호스트(기둥·벽) 밑이다. 근거(스키마로 확인): IfcFootingTypeEnum 에 PAD_FOOTING·STRIP_FOOTING 이 IFC4·IFC2X3 모두 있다. 호스트를 읽을 수 없으면 몸체를 두지 않는다."""
+        e = self.ents[eid]
+        e.Name = spec["name"]
+        if hasattr(e, "PredefinedType") and e.PredefinedType != spec["predefined"]:
+            e.PredefinedType = spec["predefined"]
+        self._contain(eid, spec["level"])
+        self._place(e, self.ents[spec["level"]].ObjectPlacement, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0))
+        if spec.get("empty"):   # 호스트를 읽을 수 없다: 낡은 몸체가 남지 않게 표현을 뗀다
+            if e.Representation is not None:
+                old, e.Representation = e.Representation, None
+                ue.remove_deep2(self.f, old)
+            return
+        self._set_body(e, self._solid(spec["polygon"], spec["thickness"], z0=spec["z0"]))
+
     def _csg_item(self, node):
         """(꼭짓점, 면, ((연산, 하위), ...)) -> IfcFacetedBrep 또는 IfcBooleanResult(DIFFERENCE·UNION·INTERSECTION) 사슬."""
         verts, faces, subs = node
@@ -2288,7 +2339,7 @@ class IfcModel:
         """슬래브: 레벨 좌표계 원점에 경계 프로필을 압출한다. 윗면 = 레벨 + top_offset 이므로 솔리드는 (top_offset - 두께)에서 두께만큼 +Z 로 올린다."""
         e = self.ents[eid]
         e.Name = spec["name"]
-        e.PredefinedType = "ROOF" if spec.get("use") == "roof" else "FLOOR"
+        e.PredefinedType = {"roof": "ROOF", "foundation": "BASESLAB"}.get(spec.get("use"), "FLOOR")   # 기초 슬래브(W2 스물아홉 번째 PR)는 BASESLAB(IFC4·IFC2X3 모두 열거값이 있다)
         self._contain(eid, spec["level"])
         self._place(e, self.ents[spec["level"]].ObjectPlacement, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0))
         self._set_body(e, self._solid(spec["boundary"], spec["thickness"], z0=spec["top_offset"] - spec["thickness"]))

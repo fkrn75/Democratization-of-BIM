@@ -30,7 +30,7 @@ GRID_MIN, GRID_MAX = 500.0, 20000.0   # 넓은 단계 격자 칸 mm 의 하한·
 BIG_CELLS = 2000        # 한 요소가 이보다 많은 칸에 걸치면 격자에 넣지 않고 따로 비교한다
 RAIL_T = 60.0           # 난간 근사 상자의 두께 mm(경로 양쪽으로 반씩)
 
-SHAPE_KINDS = ("wall", "door", "slab", "roof", "stair", "railing", "elevator", "solid", "finst", "beam", "curtwall")
+SHAPE_KINDS = ("wall", "door", "slab", "roof", "stair", "railing", "elevator", "solid", "finst", "beam", "curtwall", "foundation")
 
 
 # ---------------------------------------------------------------- 벡터
@@ -424,6 +424,14 @@ def _slab_shape(g, e):
     return Shape([prism_cx(q, zb, zt) for q in plan_pieces(p["boundary"], holes)], True)
 
 
+def _foundation_shape(g, e):
+    """구조 기초(W2 스물아홉 번째 PR): 평면 다각형을 볼록 조각으로 나눈 각기둥(정확). 호스트를 읽을 수 없으면 형상이 없다."""
+    gm = g.q(Q.foundation_geom, e)
+    if gm is None:
+        return None
+    return Shape([prism_cx(q, gm[1], gm[2]) for q in plan_pieces([list(p) for p in gm[0]], ())], True)
+
+
 def _beam_shape(g, e):
     p = Q.el(g, e)["params"]
     c = g.q(Q.beam_cut, e)
@@ -594,7 +602,7 @@ def _finst_shape(g, e):
 
 
 _BUILDERS = {"wall": _wall_shape, "door": _door_shape, "slab": _slab_shape, "roof": _roof_shape, "stair": _stair_shape, "railing": _railing_shape,
-             "elevator": _elevator_shape, "solid": _solid_shape, "finst": _finst_shape, "beam": _beam_shape, "curtwall": _curtain_shape}
+             "elevator": _elevator_shape, "solid": _solid_shape, "finst": _finst_shape, "beam": _beam_shape, "curtwall": _curtain_shape, "foundation": _foundation_shape}
 
 
 def build_shape(g, e):
@@ -639,6 +647,13 @@ def linked_pairs(g, ids) -> set:
             c = g.q(Q.beam_cut, e)
             add(e, c[2])
             add(e, c[3])
+        elif k == "foundation":   # 구조 기초(W2 스물아홉 번째 PR): 호스트(기둥·벽)와 맞닿는다. 조인된 벽의 줄 기초끼리는 모서리를 같이 닫아 이어진다
+            add(e, p.get("host"))
+            if p["form"] == "strip":
+                fw = g.q(Q.foundation_by_host)
+                for o in g.q(Q.wall_joins, p["host"]):
+                    for f2 in fw.get(o, ()):
+                        add(e, f2)
         elif k == "railing":
             add(e, p.get("src"))
         elif k == "elevator":

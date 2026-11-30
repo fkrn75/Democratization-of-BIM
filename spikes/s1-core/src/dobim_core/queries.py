@@ -11,6 +11,7 @@ from math import sqrt
 from dobim_core import arcgeom as AG
 from dobim_core import beams as BM
 from dobim_core import curtain as CW
+from dobim_core import foundations as FD
 from dobim_core.family import spec as FS
 from dobim_core import solids as SO
 from dobim_core import wallcut as WC
@@ -895,6 +896,171 @@ def beam_tagpos(g, b):
     return BM.mid_frame(el(g, b)["params"], g.q(beam_cut, b)[:2])
 
 
+# ---------------------------------------------------------------- 구조 기초(W2 스물아홉 번째 PR, STR-05)
+# 기초(foundation 행)의 평면 자리·윗면 높이는 호스트(기둥·벽)에서 읽는다: 호스트를 옮기거나 돌리거나(기둥) 길이·위치·곡선을 고치면(벽) 기초가 따라간다.
+# 호스트가 없는 독립 기초는 행의 center·angle 을 쓴다. 기둥·벽 행에서만 읽으므로 기초가 없는 모델은 이 질의를 부르지 않는다.
+def foundation_ids(g):
+    out = []
+    for b in range(NB):
+        out.extend(bucket_ids(g, "foundation", b))
+    return tuple(sorted(out))
+
+
+def foundation_by_host(g):
+    """{호스트 id: (기초 id, ...)}(id 순). 호스트가 있는 기초만. 기초가 없으면 빈 dict."""
+    out: dict = {}
+    for f in g.q(foundation_ids):
+        h = el(g, f)["params"].get("host")
+        if h is not None:
+            out.setdefault(h, []).append(f)
+    return {k: tuple(v) for k, v in out.items()}
+
+
+def column_base(g, e):
+    """기둥(호스트 없이 레벨에 서는 IfcColumn 패밀리 인스턴스)의 (x, y, 회전 도, 밑면 절대 z, 레벨 id). 기둥이 아니거나 읽을 수 없으면 None."""
+    row = el(g, e)
+    if row is None or row["kind"] != "finst" or row["origin"] != "authored" or g.q(finst_host, e) or g.q(finst_ifc_class, e) != "IfcColumn":
+        return None
+    spec = g.q(ifc_spec, e)
+    if spec.get("error") or not spec.get("position"):
+        return None
+    lv = g.q(finst_level, e)
+    return (float(spec["position"][0]), float(spec["position"][1]), float(spec.get("rotation", 0.0) or 0.0),
+            g.q(level_info, lv)[1] + float(spec["elevation"]), lv)
+
+
+def foundation_level(g, f):
+    """기초가 놓인 레벨 id: 호스트가 있으면 호스트의 레벨(기둥·벽이 레벨을 옮기면 따라간다), 없으면 on_level 관계."""
+    h = el(g, f)["params"].get("host")
+    hr = el(g, h) if h is not None else None
+    if hr is not None:
+        if hr["kind"] == "wall":
+            return g.q(wall_level, h)
+        cb = g.q(column_base, h)
+        if cb is not None:
+            return cb[4]
+    return rel_out(g, "on_level", f)[0]
+
+
+def _strip_width(g, o, fw):
+    """벽 o 의 줄 기초 폭(줄 기초가 없으면 벽 두께: 조인 모서리를 벽과 같이 닫는다)."""
+    fs = fw.get(o)
+    return el(g, fs[0])["params"]["width"] if fs else el(g, o)["params"]["thickness"]
+
+
+def foundation_strip_range(g, f):
+    """줄 기초의 벽 지역 u 범위(시작, 끝). 직선 벽은 wall_extent 와 같은 규칙으로 조인 모서리를 닫되, 조인 상대 벽에 줄 기초가 있으면 그 기초 폭의 반만큼 연장한다
+    (L 조인 모서리는 id 가 작은 벽의 기초가 더 나가고, T 조인 줄기는 몸통 기초 면에서 멈춘다). 곡선 벽이 끼면 wall_extent 그대로(벽 두께 기준)."""
+    w = el(g, f)["params"]["host"]
+    joins = g.q(wall_joins, w)
+    arcs = arc_walls(g)
+    fw = g.q(foundation_by_host)
+    if not joins or (arcs and (w in arcs or any(o in arcs for o in joins))) or not any(o in fw for o in joins):
+        return g.q(wall_extent, w)
+    start, end, status = g.q(wall_trim, w)
+    if not CORNER_EXTEND or status != "ok":
+        return (start, end)
+    x, y, c, s, length = g.q(wall_frame, w)
+    tee = _tee_of(g, w)
+    if tee:
+        for o in joins:
+            pt = g.q(join_point, min(w, o), max(w, o))
+            if pt is None or _is_stem_at(g, o, pt):
+                continue
+            side = tee_end_at((x, y, c, s, length), tee, pt)
+            ox, oy, oc, os_, olen = g.q(wall_frame, o)
+            sin = c * os_ - s * oc
+            if side is None or abs(sin) < MIN_SIN:
+                continue
+            ext = _strip_width(g, o, fw) / 2.0 / abs(sin)
+            if side == "start" and end - (start + ext) >= MIN_TRIMMED:
+                start += ext
+            elif side == "end" and (end - ext) - start >= MIN_TRIMMED:
+                end -= ext
+    for o in joins:
+        if not w < o:
+            continue
+        pt = g.q(join_point, w, o)
+        if pt is None:
+            continue
+        if tee and tee_end_at((x, y, c, s, length), tee, pt) or _is_stem_at(g, o, pt):
+            continue
+        ox, oy, oc, os_, olen = g.q(wall_frame, o)
+        t = (pt[0] - x) * c + (pt[1] - y) * s
+        to = (pt[0] - ox) * oc + (pt[1] - oy) * os_
+        if min(abs(to), abs(to - olen)) > JOIN_MAX_EXT:
+            continue
+        sin = c * os_ - s * oc
+        if abs(sin) < MIN_SIN:
+            continue
+        ext = _strip_width(g, o, fw) / 2.0 / abs(sin)
+        if abs(t) <= abs(t - length):
+            if abs(t) <= JOIN_MAX_EXT:
+                start = min(start, t - ext)
+        elif abs(t - length) <= JOIN_MAX_EXT:
+            end = max(end, t + ext)
+    return (start, end)
+
+
+def foundation_geom(g, f):
+    """기초의 (평면 다각형(반시계, ((x, y), ...)), 밑면 절대 z, 윗면 절대 z, 레벨 id, 레벨 높이) 또는 None(호스트를 읽을 수 없거나 띠가 단순 다각형이 아니다).
+    윗면 = 호스트 밑(기둥 밑면·벽 밑면, 호스트가 없으면 레벨) + top_offset, 밑면 = 윗면 - 두께."""
+    p = el(g, f)["params"]
+    h = p.get("host")
+    if p["form"] == "isolated":
+        ecc = p.get("ecc", [0.0, 0.0])
+        if h is not None:
+            cb = g.q(column_base, h)
+            if cb is None:
+                return None
+            x, y, rot, base, lv = cb
+        else:
+            lv = rel_out(g, "on_level", f)[0]
+            (x, y), rot, base = p["center"], p.get("angle", 0.0), g.q(level_info, lv)[1]
+        cx, cy = FD.isolated_center(x, y, rot, ecc)
+        poly = FD.rotated_rect(cx, cy, rot, p["width"], p["length"])
+    else:
+        hr = el(g, h)
+        if hr is None or hr["kind"] != "wall":
+            return None
+        lv = g.q(wall_level, h)
+        base = g.q(level_info, lv)[1] + WT.base(hr["params"])
+        u0, u1 = g.q(foundation_strip_range, f)
+        ex = p.get("ext", [0.0, 0.0])
+        u0, u1 = u0 - ex[0], u1 + ex[1]
+        if u1 - u0 < 1.0:
+            return None
+        ai = g.q(wall_arc, h)
+        ecc = float(p.get("ecc", 0.0))
+        if ai is None:
+            x, y, c, s, _ = g.q(wall_frame, h)
+            poly = FD.strip_straight(x, y, c, s, u0, u1, ecc, p["width"])
+        else:
+            poly = FD.strip_arc(lambda u, v: AG.point(ai, u, v), AG.breaks(ai, u0, u1), ecc, p["width"])
+    if not FD.valid_poly(poly):
+        return None
+    top = base + p.get("top_offset", 0.0)
+    return (tuple(SO.ccw(poly)), top - p["thickness"], top, lv, g.q(level_info, lv)[1])
+
+
+def foundation_mesh(g, f):
+    """기초의 다면체 (꼭짓점(절대 z), 면) 또는 None. 도면·간섭·IFC 가 같은 값을 쓴다."""
+    gm = g.q(foundation_geom, f)
+    if gm is None:
+        return None
+    verts, faces = SO.solid_mesh({"form": "prism", "polygon": [list(q) for q in gm[0]], "z0": gm[1], "z1": gm[2]})
+    return (tuple(verts), tuple(tuple(tuple(lp) for lp in fc) for fc in faces))
+
+
+def foundation_measure(g, f):
+    """(바닥 넓이 mm², 체적 mm³) 또는 None."""
+    gm = g.q(foundation_geom, f)
+    if gm is None:
+        return None
+    a = FD.area(gm[0])
+    return (a, a * (gm[2] - gm[1]))
+
+
 # ---------------------------------------------------------------- 공간
 def space_level(g, s):
     return rel_out(g, "on_level", s)[0]
@@ -1090,7 +1256,7 @@ def model_stats(g):
         out["curtain_panel"] = sum(s[1] for s in st)
         # 커튼월 문 패널도 IFC 에서는 IfcDoor 다: counts.door = IFC 의 IfcDoor 수(W2 아홉 번째 PR, 실사용 결함 3). 문 패널이 없으면 그대로다
         out["door"] += sum(s[3].get("door", (0, 0.0))[0] for s in st)
-    for k in ("walltype", "stackwall", "rooftype", "railtype", "beam", "beamtype", "beamsys", "truss"):   # 트러스(W2 스물다섯 번째 PR)·구조 보·보 유형(W2 열다섯 번째 PR)·난간 유형(W2 열세 번째 PR)·벽 유형·스택 벽(W2 일곱 번째 PR)·지붕 유형(W2 여덟 번째 PR): 없으면 응답은 그대로다
+    for k in ("walltype", "stackwall", "rooftype", "railtype", "beam", "beamtype", "beamsys", "truss", "fndtype", "foundation"):   # 트러스(W2 스물다섯 번째 PR)·구조 보·보 유형(W2 열다섯 번째 PR)·난간 유형(W2 열세 번째 PR)·벽 유형·스택 벽(W2 일곱 번째 PR)·지붕 유형(W2 여덟 번째 PR): 없으면 응답은 그대로다
         n = g.q(count, k)
         if n:
             out[k] = n
@@ -1149,9 +1315,9 @@ def intent_of(g, e):
     elif row["kind"] == "wall":
         out["level"] = g.q(wall_level, e)
         out["joins"] = list(g.q(wall_joins, e))
-    elif row["kind"] in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "stackwall", "beam", "beamsys", "truss"):
+    elif row["kind"] in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation"):
         out["level"] = g.q({"slab": slab_level, "stair": stair_level, "space": space_level, "railing": railing_level, "elevator": elevator_level, "roof": roof_level, "solid": solid_level,
-                            "curtwall": curtain_level, "stackwall": stack_level, "beam": beam_level, "beamsys": stack_level, "truss": stack_level}[row["kind"]], e)
+                            "curtwall": curtain_level, "stackwall": stack_level, "beam": beam_level, "beamsys": stack_level, "truss": stack_level, "foundation": foundation_level}[row["kind"]], e)
     elif row["kind"] == "door":
         out["host"] = g.q(door_host, e)
     return out
@@ -1379,6 +1545,16 @@ def ifc_spec(g, e):
         return {"kind": kind, "name": p["name"], "level": g.q(stack_level, e), "parts": tuple(p["children"]), "intent": intent}
     if kind == "truss":   # 트러스(W2 스물다섯 번째 PR): 보 시스템과 같다(형상 없이 레벨 좌표계에 놓이고 자식 부재를 집합한다). IFC 는 PredefinedType TRUSS
         return {"kind": kind, "name": p["name"], "level": g.q(stack_level, e), "parts": tuple(p["children"]), "intent": intent}
+    if kind == "foundation":   # 구조 기초(W2 스물아홉 번째 PR): 레벨 좌표계 원점·무회전에 놓인 평면 다각형을 두께만큼 돌출(IfcFooting). 호스트가 읽히지 않으면 형상 없이 낸다
+        gm = g.q(foundation_geom, e)
+        spec = {"kind": kind, "name": p["name"], "level": g.q(foundation_level, e), "predefined": "PAD_FOOTING" if p["form"] == "isolated" else "STRIP_FOOTING",
+                "thickness": p["thickness"], "intent": intent}
+        if gm is None:
+            spec["empty"] = True
+        else:
+            spec["polygon"] = gm[0]
+            spec["z0"] = gm[1] - gm[4]
+        return spec
     if kind == "curtwall":
         # 커튼월(W2 네 번째 PR, ARC-22): 자신은 형상 없이 레벨 좌표계에 놓이고, 부속(멀리언 IfcMember·패널 IfcPlate·문 패널 IfcDoor)이 IfcRelAggregates 로 매달린다.
         # 부속 = (이름표, IFC 클래스, 유형 또는 패널 종류, 평면 사각형(레벨 좌표), 바닥 z(레벨 기준), 높이). 이름표 순서라 결정적이다

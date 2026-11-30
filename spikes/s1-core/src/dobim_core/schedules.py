@@ -21,7 +21,7 @@ from dobim_core import solids as SO
 # 범주 -> 한글 이름. 순서가 응답·문서의 순서다
 CATEGORIES = {
     "walls": "벽", "doors": "문", "windows": "창", "floors": "바닥(슬래브)", "roofs": "지붕", "ceilings": "천장",
-    "finishes": "마감(바닥 마감·외장·단열)", "stairs": "계단", "railings": "난간", "columns": "기둥", "beams": "보",
+    "finishes": "마감(바닥 마감·외장·단열)", "stairs": "계단", "railings": "난간", "columns": "기둥", "beams": "보", "foundations": "기초(독립·줄·기초 슬래브)",
     "rooms": "실(공간)", "elevators": "승강기", "plumbing_fixtures": "위생기구", "furniture": "가구",
     "piping": "배관", "ducts": "덕트·공조 단말", "mechanical": "기계 설비", "electrical": "전기·조명·감지기",
     "fire_protection": "소방", "generic": "일반 모델",
@@ -48,7 +48,7 @@ _FAMILY_CAT = {"IfcDoor": "doors", "IfcWindow": "windows", "IfcColumn": "columns
                "IfcStair": "stairs", "IfcRailing": "railings", "IfcSlab": "floors", "IfcWall": "walls", "IfcCovering": "finishes"}
 
 # 일람표 범주가 있는 요소 종류(행을 만드는 종류)
-ROW_KINDS = ("wall", "door", "slab", "roof", "stair", "railing", "space", "elevator", "solid", "finst", "beam")   # 구조 보: W2 열다섯 번째 PR
+ROW_KINDS = ("wall", "door", "slab", "roof", "stair", "railing", "space", "elevator", "solid", "finst", "beam", "foundation")   # 구조 보: W2 열다섯 번째 PR, 구조 기초: W2 스물아홉 번째 PR
 
 # ---------------------------------------------------------------- 필드
 COMMON_FIELDS = ("id", "kind", "category", "ifc_class", "name", "type", "level", "elevation", "material", "fire_rating", "is_external", "count")
@@ -72,6 +72,7 @@ CATEGORY_FIELDS = {
     "railings": ("height", "length", "rise"),
     "columns": ("width", "length", "height", "volume"),
     "beams": ("width", "depth", "length", "volume"),
+    "foundations": ("form", "width", "length", "thickness", "top_offset", "area", "perimeter", "volume", "openings", "host"),   # 구조 기초·기초 슬래브(slab.use = foundation, W2 스물아홉 번째 PR)
     "rooms": ("number", "area", "perimeter", "height", "ceiling_height", "volume"),
     "elevators": ("width", "length", "rise"),
     "plumbing_fixtures": ("width", "length", "height", "volume"),
@@ -93,6 +94,7 @@ DEFAULT_FIELDS = {
     "rooms": ("number", "name", "level", "area", "perimeter", "height", "volume"),
     "stairs": ("name", "level", "width", "height", "risers", "riser_height", "tread"),
     "railings": ("name", "level", "height", "length"),
+    "foundations": ("name", "level", "type", "form", "width", "length", "thickness", "area", "volume", "material"),
 }
 
 
@@ -163,7 +165,7 @@ def category_of(g, e) -> str | None:
     if kind == "door":
         return "doors"
     if kind == "slab":
-        return "roofs" if p.get("use") == "roof" else "floors"
+        return {"roof": "roofs", "foundation": "foundations"}.get(p.get("use"), "floors")   # 기초 슬래브(W2 스물아홉 번째 PR)는 기초 범주
     if kind == "roof":
         return "roofs"
     if kind == "stair":
@@ -178,6 +180,8 @@ def category_of(g, e) -> str | None:
         return _SOLID_CAT.get(p["category"], "generic")
     if kind == "beam":   # 구조 보(W2 열다섯 번째 PR)
         return "beams"
+    if kind == "foundation":   # 구조 기초(W2 스물아홉 번째 PR)
+        return "foundations"
     if kind == "finst":
         return _FAMILY_CAT.get(g.q(_recipe_class, e), "generic")
     return None
@@ -190,6 +194,8 @@ def _level_of(g, e, kind):
         return g.q(Q.wall_level, g.q(Q.door_host, e))
     if kind == "finst":
         return g.q(Q.finst_level, e)
+    if kind == "foundation":   # 구조 기초(W2 스물아홉 번째 PR): 호스트의 레벨
+        return g.q(Q.foundation_level, e)
     r = Q.rel_out(g, "on_level", e)
     return r[0] if r else None
 
@@ -294,6 +300,14 @@ def element_row(g, e) -> dict:
                    width=p["section"]["width"], depth=p["section"]["depth"], length=cl, volume=vol)
         if lelev is not None:
             out["elevation"] = lelev + p["offset"]
+    elif kind == "foundation":   # 구조 기초(W2 스물아홉 번째 PR): 넓이·체적은 호스트에서 읽은 형상(윗면 높이는 elevation)
+        ft = Q.el(g, p.get("ftype"))
+        out.update(type=ft["params"]["name"] if ft is not None else None, form=p["form"], width=p["width"], length=p.get("length"), thickness=p["thickness"],
+                   top_offset=p.get("top_offset", 0.0), host=Q.el(g, p["host"])["params"]["name"] if p.get("host") and Q.el(g, p["host"]) is not None else None)
+        gm = g.q(Q.foundation_geom, e)
+        if gm is not None:
+            m = g.q(Q.foundation_measure, e)
+            out.update(area=m[0], perimeter=_perimeter(gm[0]), volume=m[1], elevation=gm[2])
     elif kind == "finst":
         spec = g.q(Q.ifc_spec, e)
         out["ifc_class"] = g.q(_recipe_class, e)
@@ -549,7 +563,7 @@ def build_table(rows: list, columns: list, filters: list, sort: list, group_by: 
 
 
 # ---------------------------------------------------------------- 재료 물량(DOC-10)
-TAKEOFF_KINDS = ("wall", "slab", "roof", "solid", "beam")   # 구조 보(W2 열다섯 번째 PR): 부피만
+TAKEOFF_KINDS = ("wall", "slab", "roof", "solid", "beam", "foundation")   # 구조 보(W2 열다섯 번째 PR): 부피만. 구조 기초(W2 스물아홉 번째 PR)는 바닥 넓이와 부피
 
 
 def takeoff_parts(g, e) -> tuple:

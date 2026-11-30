@@ -19,6 +19,7 @@ from typing import Callable, NamedTuple
 from dobim_core import arcgeom as AG
 from dobim_core import beams as BM
 from dobim_core import curtain as CW
+from dobim_core import foundations as FD
 from dobim_core import roofpoly as RP
 from dobim_core import roofeaves as RE
 from dobim_core import roofext as RX
@@ -591,7 +592,7 @@ def parapet_problem(p) -> str | None:
 def _slab_params(p):
     err = _check_opt("slab", p, {"name": _name, "boundary": _poly_pts_ok, "thickness": _pos, "top_offset": num_ok},
                      {"layers": layers_ok, "openings": lambda v: isinstance(v, list) and 1 <= len(v) <= SLAB_OPENINGS_MAX and all(_poly_pts_ok(o) for o in v),
-                      "use": lambda v: v == "roof", "fall": fall_ok, "drains": _drains_ok, "parapet": parapet_ok})
+                      "use": lambda v: v in ("roof", "foundation"), "fall": fall_ok, "drains": _drains_ok, "parapet": parapet_ok})
     if err is None and ("fall" in p or "drains" in p or "parapet" in p) and p.get("use") != "roof":
         return "slab.fall·slab.drains·slab.parapet 은 지붕 슬래브(use=roof)에만 둘 수 있다"
     if err is None and "drains" in p:
@@ -2812,8 +2813,32 @@ def _truss_params(p):
     return f"truss: {why}" if why else None
 
 
+# 구조 기초(W2 스물아홉 번째 PR, STR-05): 독립 기초(기둥 밑)·줄 기초(벽 밑)는 호스트(기둥 finst·벽)를 따라가는 IfcFooting 이다.
+# 호스트가 있으면 평면 자리·윗면 높이는 호스트에서 매번 읽고(queries.foundation_geom: 호스트를 옮기거나 돌리거나 고치면 따라간다), 행에는 치수·편심·유형만 둔다.
+# 기초 유형(fndtype)은 폭·길이·두께·재료의 사본을 기초 행이 갖는 보 유형과 같은 설계다(유형을 고치면 그 유형의 기초 행만 다시 쓴다). 기초 슬래브는 slab.use = foundation 이다.
+def _fndtype_params(p):
+    err = _check_opt("fndtype", p, {"name": _name, "form": lambda v: v in FD.FORMS, "width": num_ok, "thickness": num_ok}, {"length": num_ok, "material": _name})
+    if err is not None:
+        return err
+    why = FD.type_problem(p)
+    return f"fndtype: {why}" if why else None
+
+
+def _foundation_params(p):
+    def ecc_ok(v):
+        return num_ok(v) or (isinstance(v, list) and len(v) == 2 and all(num_ok(x) for x in v))
+    err = _check_opt("foundation", p, {"name": _name, "form": lambda v: v in FD.FORMS, "width": num_ok, "thickness": num_ok},
+                     {"length": num_ok, "ftype": id_ok, "host": id_ok, "ecc": ecc_ok, "top_offset": num_ok,
+                      "center": lambda v: _pt_ok(v) and all(abs(x) <= FD.COORD_MAX for x in v), "angle": lambda v: num_ok(v) and -180.0 < v <= 180.0,
+                      "ext": lambda v: isinstance(v, list) and len(v) == 2 and all(num_ok(x) for x in v)})
+    if err is not None:
+        return err
+    why = FD.problem(p)
+    return f"foundation: {why}" if why else None
+
+
 # 태그 대상 종류(annot.TAG_FIELDS 와 같다: 가져오기가 복원한 태그 대상을 이 종류로 검사한다)
-TAG_TARGET_KINDS = ("wall", "door", "slab", "space", "stair", "finst", "roof", "railing", "beam", "beamsys", "truss")
+TAG_TARGET_KINDS = ("wall", "door", "slab", "space", "stair", "finst", "roof", "railing", "beam", "beamsys", "truss", "foundation")
 
 
 # ---------------------------------------------------------------- 모델 그룹·조립품(W2 열한 번째 PR, ARC-46·COL-11)
@@ -2942,6 +2967,11 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     # 트러스(W2 스물다섯 번째 PR): 보 시스템과 같은 짜임(자식 부재를 모으는 형상 없는 IfcElementAssembly, PredefinedType TRUSS)
     ElementKind("truss", True, "IfcElementAssembly", True, 2, _truss_params, refs=(("children", "ids", None), ("btype", "id", None), ("wtype", "id", None)),
                 ref_kinds=(("btype", ("beamtype",)), ("wtype", ("beamtype",)))),
+    # 기초 유형·기초(W2 스물아홉 번째 PR, STR-05): 유형은 비 IFC 의도(투영이 IfcFootingType + IfcRelDefinesByType 를 만든다), 기초는 IfcFooting.
+    # 기초는 호스트(기둥 패밀리 인스턴스·벽)를 파라미터 host 로 가리킨다(관계 아님): 호스트가 지워져도 행은 남아 호스트 없이 자리를 지킨다(commands_foundation 이 지울 때 굳힌다)
+    ElementKind("fndtype", False, None, False, 0, _fndtype_params),
+    ElementKind("foundation", True, "IfcFooting", True, 5, _foundation_params, geometric=True, refs=(("ftype", "id", "of_type"), ("host", "id", None)),
+                ref_kinds=(("ftype", ("fndtype",)), ("host", ("wall", "finst")))),
     # 모델 그룹 정의·배치·조립품(W2 열한 번째 PR, ARC-46·COL-11): 비 IFC 의도 요소(정의는 DoBIM_Defs). 부속을 가리키므로 모델 요소 뒤에 만든다
     ElementKind("mgtype", False, None, False, 6, _mgtype_params),
     ElementKind("mgroup", False, None, False, 7, _mgroup_params, refs=(("type", "id", None), ("members", "ids", None), ("level", "id", None)),
@@ -2957,7 +2987,7 @@ KIND_NAMES = tuple(ELEMENT_KINDS)
 # 종류를 따른다(family.restore, ADR-0014). 뷰·주석은 IFC 신원이 없어 IFC 에서 복원할 수 없다(알려진 한계)
 IMPORTABLE_BY_CLASS = {"IfcBuildingStorey": "level", "IfcWall": "wall", "IfcDoor": "door", "IfcSlab": "slab", "IfcStair": "stair", "IfcSpace": "space", "IfcRailing": "railing", "IfcTransportElement": "elevator", "IfcRoof": "roof", "IfcSite": "site", "IfcCurtainWall": "curtwall", "IfcBeam": "beam"}
 FAMILY_OF_KIND = {"stackwall": "wall.stacked", "level": "level.basic", "wall": "wall.basic", "door": "door.single", "slab": "slab.basic", "stair": "stair.straight", "space": "space.basic", "railing": "railing.basic", "elevator": "elevator.basic", "roof": "roof.basic", "site": "site.basic", "solid": "solid.generic",
-                  "curtwall": "curtwall.basic", "beam": "beam.basic", "beamsys": "beamsys.basic", "truss": "truss.basic"}
+                  "curtwall": "curtwall.basic", "beam": "beam.basic", "beamsys": "beamsys.basic", "truss": "truss.basic", "foundation": "foundation.basic"}
 
 
 def _remap_ref(form: str, v, m: dict):
@@ -3050,14 +3080,14 @@ def _fs(*a):
 
 REL_KINDS: dict[str, RelKind] = {r.name: r for r in (
     # 레벨은 분리돼 있어도 그 위의 저작 벽이 레벨을 따른다(S2): 레벨 쪽은 막지 않고, 놓이는 요소만 저작이어야 한다
-    RelKind("on_level", _fs("wall", "slab", "stair", "space", "railing", "elevator", "roof", "solid", "finst", "foreign", "curtwall", "stackwall", "beam", "beamsys", "truss"), _fs("level"), guard=("src",), violation="LEVEL_DELETED", message="벽이 놓인 레벨이 지워졌다"),
+    RelKind("on_level", _fs("wall", "slab", "stair", "space", "railing", "elevator", "roof", "solid", "finst", "foreign", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation"), _fs("level"), guard=("src",), violation="LEVEL_DELETED", message="벽이 놓인 레벨이 지워졌다"),
     RelKind("joins", _fs("wall"), _fs("wall"), guard=("src", "dst"), violation="JOIN_TARGET_DELETED", message="조인 대상 벽이 지워졌다"),
     RelKind("hosts", _fs("wall"), _fs("door", "finst"), guard=("src", "dst"), violation="HOST_DELETED",
             message="호스트 벽이 지워졌는데 문이 그 벽에 놓여 있다"),
     RelKind("succ", _fs("wall"), _fs("wall"), dangling_ok=True),
     RelKind("annot_of", _fs("dim", "tag", "draft"), _fs("view"), violation="VIEW_DELETED", message="주석이 속한 뷰가 지워졌다"),
     # 벽 -> 벽 유형(W2 일곱 번째 PR, ARC-11)도 같은 관계다(Revit 의 타입 지정)
-    RelKind("of_type", _fs("finst", "wall", "roof", "railing", "beam"), _fs("ftype", "walltype", "rooftype", "railtype", "beamtype"), violation="TYPE_DELETED", message="인스턴스의 패밀리 타입이 지워졌다"),
+    RelKind("of_type", _fs("finst", "wall", "roof", "railing", "beam", "foundation"), _fs("ftype", "walltype", "rooftype", "railtype", "beamtype", "fndtype"), violation="TYPE_DELETED", message="인스턴스의 패밀리 타입이 지워졌다"),
 )}
 REL_NAMES = tuple(REL_KINDS)
 READ_REL_NAMES = ("on_level", "joins", "hosts", "of_type")   # element.get / relation.list 가 보이는 관계(주석·분할 이력은 따로 읽는다)

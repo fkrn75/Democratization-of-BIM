@@ -1458,6 +1458,10 @@ def plan_slab_parts(g, v, s):
             segs += [("proj", o[i][0], o[i][1], o[(i + 1) % m][0], o[(i + 1) % m][1]) for i in range(m)]
             segs += [("symbol", a[0], a[1], b[0], b[1]) for a, b in _hole_x(o)]
         segs += g.q(plan_roof_marks, v, s)[0]   # 지붕 슬래브(use=roof)만 윤곽·물매 화살표·배수구가 더해진다
+        if Q.el(g, s)["params"].get("use") == "foundation":   # 기초 슬래브(W2 스물아홉 번째 PR, 매트 기초): 바닥 아래라 평면 외곽을 숨은선(파선)으로 그린다(기초와 같다)
+            ring = info[2]
+            for i in range(len(ring)):
+                segs += _dashed("proj", ring[i], ring[(i + 1) % len(ring)], HIDDEN_DASH * cfg[4], HIDDEN_GAP * cfg[4])
         fills = ()
         par = g.q(slab_parapet, s)
         if par is not None and cfg[2] <= info[1] + par[2] + EPS:   # 절단 높이가 파라펫 안: 파라펫(바깥 둘레와 안쪽 고리 사이)을 절단선·절단 채움으로
@@ -4041,6 +4045,8 @@ def _other_occ_boxes(g, v):
         occ.extend(g.q(curtain_vpieces, v, cw))
     for bm in g.q(scope_beams, v):   # 구조 보(W2 열다섯 번째 PR): 없으면 조각은 이전과 같다
         occ.extend(g.q(_beam_vpieces, v, bm))
+    for fd in g.q(scope_found, v):   # 구조 기초(W2 스물아홉 번째 PR): 없으면 조각은 이전과 같다
+        occ.extend(g.q(_found_vpieces, v, fd))
     return tuple(sorted(_occ_boxed(occ), key=_W_KEY))
 
 
@@ -5421,6 +5427,8 @@ def _occ_index(g, v):
         pieces.extend(g.q(curtain_vpieces, v, cw))
     for bm in g.q(scope_beams, v):   # 구조 보(W2 열다섯 번째 PR): 없으면 조각은 이전과 같다
         pieces.extend(g.q(_beam_vpieces, v, bm))
+    for fd in g.q(scope_found, v):   # 구조 기초(W2 스물아홉 번째 PR): 없으면 조각은 이전과 같다
+        pieces.extend(g.q(_found_vpieces, v, fd))
     boxes, bins = [], {}
     for i, (z0, z1, poly) in enumerate(pieces):
         s0, s1 = min(q[0] for q in poly), max(q[0] for q in poly)
@@ -5770,6 +5778,103 @@ def _beam_vpieces(g, v, b):
     return tuple(out)
 
 
+# ================================================================ 구조 기초 (kinds "foundation", W2 스물아홉 번째 PR, STR-05)
+# 형상은 queries.foundation_mesh 의 다면체(평면 다각형 돌출)다(IFC 투영과 같은 값). 호스트(기둥·벽)를 따라가는 값이라 호스트가 바뀌면 같이 바뀐다. 기초가 없으면 도면은 이전과 같다.
+#   평면: 그 평면 레벨의 기초만(반사 천장 평면 제외). 기초는 보통 바닥 아래라 평면 외곽을 숨은선(파선)으로 그린다(구조 평면의 기초 숨은선 관행).
+#         절단 높이가 기초 안을 지나면 솔리드와 같은 절단선·절단 채움(평면 다각형)과 위를 향한 면 모서리를 그린다.
+#   단면·입면: 보는 쪽을 향한 면의 모서리(다른 요소의 가림 반영) + 단면의 절단선과 절단 채움(절단면이 평면 다각형을 자른 구간 x 높이 범위). 기초도 수직 각기둥 가림 조각을 낸다.
+def found_info(g, f):
+    """(꼭짓점(절대 z), 면, 모서리, 면 법선, 경계 상자, 평면 외곽 다각형) 또는 None. 저작 기초이고 호스트에서 형상을 만들 수 있을 때만."""
+    row = Q.el(g, f)
+    if row is None or row["kind"] != "foundation" or row["origin"] != "authored":
+        return None
+    mesh = g.q(Q.foundation_mesh, f)
+    if mesh is None:
+        return None
+    verts, faces = mesh
+    edges, nrm = SO.feature_edges(verts, faces)
+    return (verts, faces, edges, nrm, SO.mesh_bbox(verts), g.q(Q.foundation_geom, f)[0])
+
+
+def all_found(g):
+    out = []
+    for b in range(Q.NB):
+        out.extend(e for e in Q.bucket_ids(g, "foundation", b) if g.q(found_info, e) is not None)
+    return tuple(sorted(out))
+
+
+def scope_found(g, v):
+    """뷰가 그리는 기초. 평면은 그 레벨의 기초(반사 천장 평면은 아래를 보지 않아 없다), 단면·입면은 모델 전체."""
+    cfg = g.q(view_cfg, v)
+    if cfg is None or cfg[0] == "site":
+        return ()
+    if cfg[0] == "plan":
+        if cfg[1] is None or Q.el(g, cfg[1])["kind"] != "level" or is_rcp(cfg) or not g.q(all_found):
+            return ()
+        return tuple(e for e in g.q(all_found) if g.q(Q.foundation_level, e) == cfg[1])
+    return g.q(all_found)
+
+
+def found_lines(g, v, f):
+    """기초 하나가 뷰에 기여하는 선분."""
+    cfg = g.q(view_cfg, v)
+    info = g.q(found_info, f)
+    if cfg is None or info is None:
+        return ()
+    verts, faces, edges, nrm, bb, poly = info
+    if cfg[0] == "plan":
+        if bb[2] < cfg[2] - EPS < cfg[2] + EPS < bb[5]:   # 절단 높이가 기초를 지난다: 솔리드와 같은 절단선 + 보이는 모서리
+            return tuple(_mesh_lines(g, v, cfg, verts, faces, edges, nrm, cfg[2] - cfg[3]))
+        out = []
+        for i in range(len(poly)):   # 그 밖: 평면 외곽 숨은선(파선)
+            out.extend(_dashed("proj", poly[i], poly[(i + 1) % len(poly)], HIDDEN_DASH * cfg[4], HIDDEN_GAP * cfg[4]))
+        return tuple(out)
+    return tuple(_mesh_lines(g, v, cfg, verts, faces, edges, nrm, None))
+
+
+def found_fills(g, v, f):
+    """기초의 절단 채움 다각형: 평면은 절단 높이가 기초를 지날 때 평면 다각형, 단면은 절단면이 평면 다각형을 자른 구간마다 높이 범위의 사각형. 입면은 없음."""
+    cfg = g.q(view_cfg, v)
+    info = g.q(found_info, f)
+    if cfg is None or info is None:
+        return ()
+    bb = info[4]
+    if cfg[0] == "plan":
+        c = cfg[2]
+        return (tuple(info[5]),) if bb[2] < c - EPS < c + EPS < bb[5] else ()
+    if not cfg[9]:
+        return ()
+    d = (cfg[3], cfg[4], 0.0)
+    c = cfg[1] * d[0] + cfg[2] * d[1] + cfg[7]
+    out = []
+    for a, b in SO.plane_section(info[0], info[1], info[3], d, c):
+        if abs(a[2] - bb[5]) < EPS and abs(b[2] - bb[5]) < EPS:   # 윗면을 자른 선분 = 평면 다각형을 자른 구간
+            sa, sb = _sw(cfg, a)[0], _sw(cfg, b)[0]
+            lo, hi = min(sa, sb), max(sa, sb)
+            if hi - lo > SEG_MIN:
+                out.append(((lo, bb[2]), (hi, bb[2]), (hi, bb[5]), (lo, bb[5])))
+    return tuple(out)
+
+
+def _found_vpieces(g, v, f):
+    """단면·입면에서 기초가 가리는 볼록 기둥 조각 ((z0, z1, 다각형(s,w)), ...): 평면 다각형의 삼각형을 높이 범위로 세운 각기둥."""
+    cfg = g.q(view_cfg, v)
+    info = g.q(found_info, f)
+    if cfg is None or info is None:
+        return ()
+    z0, z1 = info[4][2], info[4][5]
+    out = []
+    for tri in SO.triangulate(SO.ccw(list(info[5]))):
+        poly = _clip_w([_sw(cfg, q) for q in tri], cfg[7], cfg[8])
+        if len(poly) < 3:
+            continue
+        if _area2(poly) < 0:
+            poly = poly[::-1]
+        if _area2(poly) > 2 * EPS:
+            out.append((z0, z1, tuple(poly)))
+    return tuple(out)
+
+
 # ---------------------------------------------------------------- 벽의 모양 개구부(18단계): 입면 윤곽선과 평면 유리선
 def wall_shape_openings(g, w):
     """벽의 모양 개구부: ((사각 부분 상자 (u0,u1,z0,z_spring) 절대 z 또는 None, 윤곽 ((u, z) 절대), 채움), ...)."""
@@ -5992,6 +6097,8 @@ def view_lines(g, v):
         segs.extend(g.q(curtain_lines, v, cw))
     for bm in g.q(scope_beams, v):   # 구조 보(W2 열다섯 번째 PR): 없으면 선분은 이전과 같다
         segs.extend(g.q(beam_lines, v, bm))
+    for fd in g.q(scope_found, v):   # 구조 기초(W2 스물아홉 번째 PR): 없으면 선분은 이전과 같다
+        segs.extend(g.q(found_lines, v, fd))
     for fe in g.q(scope_foreign, v):   # 외래 IFC 요소(1단계 외래 도면 경로): 형상 있는 외래 요소가 없으면 선분은 이전과 같다
         segs.extend(g.q(foreign_lines, v, fe))
     if cfg[0] == "elev":
@@ -6087,6 +6194,8 @@ def view_lines_hier(g, v):
         segs.extend(g.q(curtain_lines, v, cw))
     for bm in g.q(scope_beams, v):   # 구조 보(W2 열다섯 번째 PR): 없으면 선분은 이전과 같다
         segs.extend(g.q(beam_lines, v, bm))
+    for fd in g.q(scope_found, v):   # 구조 기초(W2 스물아홉 번째 PR): 없으면 선분은 이전과 같다
+        segs.extend(g.q(found_lines, v, fd))
     for fe in g.q(scope_foreign, v):   # 외래 IFC 요소: 외래 벽(IfcWall)의 LoadBearing 이 거짓이면 절단선을 cutn 으로(2차)
         fl = g.q(foreign_lines, v, fe)
         if fe in fnb:
@@ -6155,6 +6264,8 @@ def view_fills(g, v):
         out.extend(g.q(curtain_fills, v, cw))
     for bm in g.q(scope_beams, v):   # 구조 보 절단면(W2 열다섯 번째 PR): 없으면 채움은 이전과 같다
         out.extend(g.q(beam_fills, v, bm))
+    for fd in g.q(scope_found, v):   # 구조 기초 절단면(W2 스물아홉 번째 PR): 없으면 채움은 이전과 같다
+        out.extend(g.q(found_fills, v, fd))
     res = tuple(tuple((round(p[0], 3), round(p[1], 3)) for p in poly) for poly in out)
     crop = g.q(view_opts, v).get("crop")
     return res if crop is None else _crop_polys(res, crop)
@@ -6219,7 +6330,8 @@ VIEW_SCOPED = frozenset({view_cfg, scope_walls, view_omitted, plan_pieces, plan_
                          scope_stairs, scope_railings, railing_lines, scope_elevators, elevator_lines, plan_elevator_labels, plan_roof_marks, scope_roofs, _roof_vpieces, _roof_solid_vpieces, roof_cut_rects, roof_plan_parts, roof_lines, plan_stair_parts, _stair_vpieces, stair_vbbox, stair_cut_rects, stair_vedges, stair_nbr_walls, stair_lines,
                          scope_spaces, plan_space_labels, view_labels, site_lines, site_labels, site_dims, _elev_signs, site_sign_lines, site_sign_labels, _site_sec, _gl_z, site_section_lines, site_section_labels, vwall_hidden, view_hidden_lines, plan_fire_lines, plan_fire_labels, elev_finish, view_opts, view_dims, view_dim_labels,
                          grid_marks, view_grid_lines, view_grid_labels,
-                         scope_beams, beam_lines, beam_fills, _beam_vpieces})   # 구조 보(W2 열다섯 번째 PR)
+                         scope_beams, beam_lines, beam_fills, _beam_vpieces,   # 구조 보(W2 열다섯 번째 PR)
+                         scope_found, found_lines, found_fills, _found_vpieces})   # 구조 기초(W2 스물아홉 번째 PR)
 
 
 def forget_views(g, vids) -> int:

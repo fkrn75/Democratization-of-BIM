@@ -322,8 +322,25 @@ def truss(p: dict, xf: Xf) -> dict:
     return dict(p, start=xf.pt(p["start"][0], p["start"][1]), end=xf.pt(p["end"][0], p["end"][1]))
 
 
+def foundation(p: dict, xf: Xf) -> dict:
+    """구조 기초(W2 스물아홉 번째 PR): 호스트가 있으면 평면 자리는 호스트를 따라가므로 params 는 그대로다(호스트도 함께 고른 경우만 여기 온다).
+    대칭이면 기둥 회전이 반사돼 기둥 좌표계 y 방향이 뒤집히므로 독립 기초의 편심 ecc 의 y 부호를 바꾼다(벽은 축선을 뒤집어 왼쪽이 그대로 왼쪽이라 줄 기초 편심은 그대로다).
+    호스트가 없는 독립 기초는 중심을 옮기고 회전 angle 을 돌린다(대칭이면 반사)."""
+    q = dict(p)
+    if "host" not in p:
+        q["center"] = xf.pt(p["center"][0], p["center"][1])
+        if xf.kind != "move":
+            v = xf.ang(p.get("angle", 0.0))
+            v = _r6(v - 360.0 if v > 180.0 else v)
+            if v != 0.0 or "angle" in p:
+                q["angle"] = v
+    if xf.mirror and p["form"] == "isolated" and isinstance(p.get("ecc"), list):
+        q["ecc"] = [p["ecc"][0], _r6(-p["ecc"][1])]
+    return q
+
+
 BY_KIND = {"wall": wall, "slab": slab, "space": space, "stair": stair, "railing": railing, "roof": roof, "grid": grid, "solid": solid, "beam": beam, "elevator": elevator,
-           "beamsys": beamsys, "truss": truss}
+           "beamsys": beamsys, "truss": truss, "foundation": foundation}
 
 
 def params(kind: str, p: dict, xf: Xf) -> dict:
