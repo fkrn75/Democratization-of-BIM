@@ -86,6 +86,8 @@ _CL1 = ("ceiling.create", {"id": F.SO1, "level": F.LV1, "boundary": [[0, 0], [60
 _MG1 = ("mgroup.create", {"id": F.MG1, "ids": [F.W1, F.W2], "name": "세대 A"})   # 모델 그룹 예시의 준비(W2 열한 번째 PR, ARC-46)
 _AS1 = ("assembly.create", {"id": F.AS1, "ids": [F.W1, F.D1], "name": "현관 벽체", "type": "벽체 유닛"})   # 조립품 예시의 준비(W2 열한 번째 PR, COL-11)
 _CWM = ("curtain.merge", {"id": F.CW1, "keys": ["P0:0", "P1500:1500"]})   # 칸 나누기 예시의 준비(W2 열한 번째 PR)
+_VX1 = ("view.duplicate", {"id": F.V1, "mode": "dependent", "crop": [-1000, -1000, 3500, 5000], "new_id": F.VX1})   # 종속 뷰 예시의 준비(W2 서른 번째 PR)
+_ML1 = ("view.matchline.create", {"view": F.V1, "p1": [3000, -1000], "p2": [3000, 5000], "label": "M1"})   # 맞춤선 지우기 예시의 준비(W2 서른 번째 PR)
 _DRAFT_PRE = {"draft.create": [_V1], "draft.set": [_V1, _DR1], "draft.move": [_V1, _DR1], "draft.copy": [_V1, _DR1], "draft.rotate": [_V1, _DR1],
               "draft.mirror": [_V1, _DR1], "draft.delete": [_V1, _DR1], "draft.offset": [_V1, _DR1], "draft.trim": [_V1, _DR1, _DR2],
               "draft.extend": [_V1, _DR1, _DR3], "draft.group": [_V1, _DR1], "draft.list": [_V1, _DR1], "draft.layer.delete": [_DRL],
@@ -141,7 +143,9 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "curtain.merge": [_CW1], "curtain.unmerge": [_CW1, _CWM],   # 칸 합치기(W2 열한 번째 PR)
        **{c: [_MG1] for c in ("mgroup.place", "mgroup.move", "mgroup.rotate", "mgroup.mirror", "mgroup.sync", "mgroup.exclude", "mgroup.add",
                                 "mgroup.ungroup", "mgroup.list")},   # 모델 그룹(W2 열한 번째 PR)
-       "assembly.set": [_AS1], "assembly.list": [_AS1]}   # 조립품(W2 열한 번째 PR)
+       "assembly.set": [_AS1], "assembly.list": [_AS1],   # 조립품(W2 열한 번째 PR)
+       "view.duplicate": [_V1, _A1],   # 뷰 복제·종속 뷰·맞춤선(W2 서른 번째 PR, VIEW-19): 원본 뷰와 상세 복제가 복사할 주석
+       "view.dependent.detach": [_V1, _A1, _VX1], "view.matchline.create": [_V1], "view.matchline.delete": [_V1, _ML1]}
 ERROR_CASES = [
     ("없는 커맨드", "no.such.command", {}, {}),
     ("스키마 오류(타입)", "wall.move", {"id": F.W1, "dx": "abc"}, {}),

@@ -412,6 +412,26 @@ def callouts(sh, view_id, TX, TY, items):
     sh.end()
 
 
+def matchline_refs(sh, view_id, TX, TY, items):
+    """맞춤선 이웃 뷰 참조(W2 서른 번째 PR, VIEW-19): 뷰 안에 보이는 맞춤선의 p2 쪽 끝에서 안쪽으로, 건너편 이웃 뷰마다 뷰 참조 기호 머리(상세 번호 / 시트 번호)를
+    줄지어 놓는다(선·이름은 뷰가 이미 그렸다). items = [{view, label, seg(모델 mm x0 y0 x1 y1), refs[[번호, 시트 번호], ...]}]."""
+    mine = [m for m in items if m["view"] == view_id]
+    if not mine:
+        return
+    sh.begin("matchline-refs", **{"data-count": len(mine)})
+    k = getattr(sh, "sym_k", 1.0)
+    r = REF_R * k
+    for m in mine:
+        x0, y0, x1, y1 = m["seg"]
+        ax, ay, bx, by = TX(x0), TY(y0), TX(x1), TY(y1)
+        ln = sqrt((bx - ax) ** 2 + (by - ay) ** 2) or 1.0
+        ux, uy = (bx - ax) / ln, (by - ay) / ln
+        for i, ref in enumerate(m["refs"]):
+            d = r + 1.0 + i * (2.0 * r + 1.0)
+            ref_bubble(sh, bx - ux * d, by - uy * d, *ref)
+    sh.end()
+
+
 def tag_items(sh, gid, items, TX, TY, circle=True):
     """부호 태그(문 D·창 W·벽체 WT·실번호): items = [(x, y, 글)] 모델 좌표."""
     if not items:

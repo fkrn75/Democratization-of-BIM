@@ -674,7 +674,12 @@ def view_drafts(g, v):
     """뷰에 속한 2D 요소의 그림 항목(마스킹 영역 먼저, 그다음 요소 id 순). 2D 요소가 없으면 빈 값.
     마스킹 영역을 먼저 내야 다른 2D 요소는 가리지 않고 모델 선만 가린다(모델 선은 2D 요소보다 먼저 그린다)."""
     ids = []
-    for a in Q.rel_in(g, "annot_of", v):
+    own = Q.rel_in(g, "annot_of", v)
+    vr = Q.el(g, v)
+    if vr is not None and "dependent_of" in vr["params"]:   # 종속 뷰(W2 서른 번째 PR): 부모의 2D 작도 중 자르기 안에 걸리는 것을 더한다
+        from dobim_core import viewdep_q as VQ
+        own = set(own) | set(g.q(VQ.parent_draft_ids, v))
+    for a in own:
         r = Q.el(g, a)
         if r is not None and r["kind"] == "draft":
             ids.append((r["params"]["shape"] != "mask", a))

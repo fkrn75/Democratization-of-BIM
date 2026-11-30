@@ -513,6 +513,8 @@ def _view_extras(sh: Sheet, spec: dict, v: dict, TX, TY):
         ST.tag_items(sh, "opening-tags", tg.get("opening"), TX, TY)
         ST.tag_items(sh, "wall-tags", tg.get("wall"), TX, TY)
     ST.callouts(sh, vid, TX, TY, (spec.get("callouts") or []) + (spec.get("vcallouts") or []))   # vcallouts = 콜아웃 뷰(W1 1-C 2차)
+    if spec.get("vmatch"):   # 맞춤선 건너편 이웃 뷰 참조(W2 서른 번째 PR, VIEW-19)
+        ST.matchline_refs(sh, vid, TX, TY, spec["vmatch"])
     dm = (spec.get("dims") or {}).get(vid)
     if dm:
         prof = spec.get("profile")

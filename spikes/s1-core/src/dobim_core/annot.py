@@ -1077,7 +1077,12 @@ def _hosted_anchor(g, v, cfg, kind, d):
 
 def view_annots(g, v):
     """뷰에 속한 주석들의 그림 항목(id 순). 주석이 바뀌면 이 뷰만 다시 계산된다."""
-    return tuple(it for it in (g.q(annot_draw, a) for a in sorted(Q.rel_in(g, "annot_of", v)) if Q.el(g, a) is None or Q.el(g, a)["kind"] in ("dim", "tag"))
+    ids = sorted(Q.rel_in(g, "annot_of", v))
+    vr = Q.el(g, v)
+    if vr is not None and "dependent_of" in vr["params"]:   # 종속 뷰(W2 서른 번째 PR): 자기 주석에 부모 주석 중 자르기 안에 걸리는 것을 더한다
+        from dobim_core import viewdep_q as VQ
+        ids = sorted(set(ids) | set(g.q(VQ.parent_annot_ids, v)))
+    return tuple(it for it in (g.q(annot_draw, a) for a in ids if Q.el(g, a) is None or Q.el(g, a)["kind"] in ("dim", "tag"))
                  if it is not None)   # 같은 관계로 뷰에 속한 2D 작도 요소(draft, 27단계)는 drafting.view_drafts 가 그린다
 
 

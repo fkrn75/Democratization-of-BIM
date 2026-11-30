@@ -51,6 +51,9 @@ def _target(ctx, tid, write=True):
         return r
     r = ctx.row(tid, "view")
     _no_legend(r)
+    if write and r["params"].get("dependent_of") is not None:   # 종속 뷰(W2 서른 번째 PR, VIEW-19): 템플릿을 따르는 뷰와 같은 문장 규약
+        raise DobimError("CONSTRAINT", "이 뷰는 부모 뷰를 따른다: 가시성·필터는 부모 뷰에서 고친다", path="/id",
+                         hint=f"부모 뷰 {r['params']['dependent_of']} 에 같은 커맨드를 쓰거나 view.dependent.detach 로 독립 뷰로 굳힌다")
     if write and r["params"].get("template") is not None:
         raise DobimError("CONSTRAINT", "이 뷰는 뷰 템플릿을 따른다: 가시성·필터는 템플릿에서 고친다", path="/id",
                          hint="템플릿 id 로 같은 커맨드를 쓰거나 view.template.apply 에 template=null 을 주어 템플릿을 뗀다")
@@ -69,6 +72,9 @@ def _put(ctx, tid, r, p):
         if k in p and not p[k]:
             del p[k]
     ctx.put_el(tid, dict(r, params=p))
+    if r["kind"] == "view":   # 종속 뷰(W2 서른 번째 PR)는 부모의 가시성·필터를 따른다: 있으면 같은 트랜잭션에서 복사본을 다시 맞춘다(없으면 아무 효과도 없다)
+        from dobim_core import viewdep as VDP
+        VDP.sync(ctx, tid)
 
 
 def _ovr_of(a, keys) -> dict:
@@ -317,6 +323,8 @@ def view_template_set(ctx, a: TemplateSet):
             vr = ctx.st.el[v]
             if vr["params"]["scale"] != a.scale:
                 ctx.put_el(v, dict(vr, params=dict(vr["params"], scale=a.scale)))
+        from dobim_core import viewdep as VDP   # 템플릿을 따르는 부모 뷰의 종속 뷰도 같은 축척으로 맞춘다(W2 서른 번째 PR)
+        VDP.sync_many(ctx, users)
     return {"id": a.id, "views": users}
 
 
@@ -329,6 +337,8 @@ def view_template_delete(ctx, a: IdArg):
     for v in users:
         _freeze(ctx, v, r["params"])
     ctx.put_el(a.id, None)
+    from dobim_core import viewdep as VDP   # 템플릿을 떼면 그때의 설정이 뷰에 복사된다: 종속 뷰도 부모 값으로 맞춘다(W2 서른 번째 PR)
+    VDP.sync_many(ctx, users)
     return {"deleted": [a.id], "detached": users}
 
 
@@ -345,11 +355,16 @@ def view_template_apply(ctx, a: TemplateApply):
     _no_legend(vr)
     vp = vr["params"]
     old = vp.get("template")
+    from dobim_core import viewdep as VDP   # 종속 뷰(W2 서른 번째 PR)는 부모를 따른다: 템플릿은 부모에 적용하고 종속 뷰는 따라간다
+    if "dependent_of" in vp:
+        raise DobimError("CONSTRAINT", "이 뷰는 부모 뷰를 따른다: 뷰 템플릿은 부모 뷰에 적용한다", path="/view",
+                         hint=f"부모 뷰 {vp['dependent_of']} 에 적용하거나 view.dependent.detach 로 독립 뷰로 굳힌다")
     if a.template is None:
         if old is None:
             raise DobimError("CONSTRAINT", "이 뷰는 뷰 템플릿을 따르지 않는다", path="/template")
         tr = ctx.st.el.get(old)
         _freeze(ctx, a.view, tr["params"] if tr is not None and tr["kind"] == "vtemplate" else {"vg": vp.get("vg"), "filters": vp.get("filters")})
+        VDP.sync(ctx, a.view)
         return {"view": a.view, "template": None}
     tp = ctx.row(a.template, "vtemplate")["params"]
     p = {k: v for k, v in vp.items() if k not in ("vg", "filters")}   # 뷰 자신의 설정은 템플릿이 덮는다(떼면 템플릿 것을 복사한다)
@@ -357,6 +372,7 @@ def view_template_apply(ctx, a: TemplateApply):
     if "scale" in tp:
         p["scale"] = tp["scale"]
     ctx.put_el(a.view, dict(vr, params=p))
+    VDP.sync(ctx, a.view)
     return {"view": a.view, "template": a.template, "scale": p["scale"]}
 
 
