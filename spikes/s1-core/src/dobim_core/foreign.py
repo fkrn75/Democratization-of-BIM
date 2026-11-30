@@ -829,6 +829,20 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
         if par == eid or ok.get(par, {}).get("kind") != "view" or "parent" in ok[par]["params"] or ok[par]["params"]["type"] != ok[eid]["params"]["type"]:
             plan.warnings.append(f"{eid[:22]}: 콜아웃 뷰의 부모 뷰를 되살리지 못해 잘라낸 일반 뷰로 되살린다")
             ok[eid]["params"] = {k: v for k, v in ok[eid]["params"].items() if k != "parent"}
+    from dobim_core import viewdep as VDP   # 종속 뷰(W2 서른 번째 PR, VIEW-19): 부모를 되살렸을 때만 종속 뷰로 남기고, 상속 설정은 부모 값으로 다시 맞춘다
+    for eid in sorted(e for e, d in ok.items() if d["kind"] == "view" and "dependent_of" in d["params"]):
+        par = ok[eid]["params"]["dependent_of"]
+        pr = ok.get(par)
+        if (par == eid or pr is None or pr["kind"] != "view" or "dependent_of" in pr["params"] or "parent" in pr["params"]
+                or pr["params"]["type"] != ok[eid]["params"]["type"]):
+            plan.warnings.append(f"{eid[:22]}: 종속 뷰의 부모 뷰를 되살리지 못해 잘라낸 일반 뷰로 되살린다")
+            ok[eid]["params"] = {k: v for k, v in ok[eid]["params"].items() if k != "dependent_of"}
+    for eid in sorted(e for e, d in ok.items() if d["kind"] == "view" and "dependent_of" in d["params"]):
+        p = ok[eid]["params"]
+        want = VDP.dependent_params(ok[p["dependent_of"]]["params"], p["name"], p["crop"], p["dependent_of"])
+        if want != p:
+            plan.warnings.append(f"{eid[:22]}: 종속 뷰의 설정이 부모 뷰와 달라 부모 뷰의 값으로 맞춰 되살린다")
+            ok[eid]["params"] = want
     gnames: dict[str, list] = {}
     for eid in sorted(e for e, d in parsed.items() if d["kind"] == "grid"):   # 통심선(19단계): 참조가 없다. 기호 문자가 겹치면 어느 쪽이 원본인지 알 수 없다
         gnames.setdefault(parsed[eid]["params"]["name"], []).append(eid)

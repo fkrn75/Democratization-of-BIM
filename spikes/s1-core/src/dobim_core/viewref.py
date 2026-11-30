@@ -103,6 +103,10 @@ def sheet_spec(ctx, a, sheet_id, spec: dict) -> None:
         vc = callout_items(ctx.st, set(a.views), refs)
         if vc:
             spec["vcallouts"] = vc
+        from dobim_core import viewdep as VDP   # 맞춤선 건너편 이웃 뷰 참조(W2 서른 번째 PR, VIEW-19): 종속 뷰·맞춤선이 없으면 spec 은 이전과 같다
+        vm = VDP.matchline_items(ctx.st, set(a.views), refs)
+        if vm:
+            spec["vmatch"] = vm
 
 
 def view_refs(st, vid) -> dict:
@@ -121,4 +125,13 @@ def view_refs(st, vid) -> dict:
     if "parent" in p:
         out["parent"] = p["parent"]
         out["rect"] = list(p["crop"]) if "crop" in p else None
+    if "dependent_of" in p:   # 종속 뷰(W2 서른 번째 PR): 부모와 자기 자르기. 맞춤선 건너편 이웃 뷰
+        from dobim_core import viewdep as VDP
+        out["dependent_of"] = p["dependent_of"]
+        out["rect"] = list(p["crop"])
+        if p.get("matchlines"):
+            out["matchlines"] = [{"label": m["label"], "neighbors": VDP.neighbors(st, vid, m)} for m in p["matchlines"]]
+    deps = [d for d in sorted(st.by_kind.get("view", ())) if st.el[d]["params"].get("dependent_of") == vid]
+    if deps:
+        out["dependents"] = deps
     return out

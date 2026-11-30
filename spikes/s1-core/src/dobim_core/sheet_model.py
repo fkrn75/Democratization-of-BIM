@@ -266,7 +266,7 @@ def view_marks(g):
         cfg = g.q(D.view_cfg, v)
         p = Q.el(g, v)["params"]
         label = (p["name"].split() or ["?"])[0][:4]
-        if cfg is None or "parent" in p:   # 콜아웃 뷰(W1 1-C 2차)는 절단선·방향 기호가 아니라 부모 뷰의 콜아웃 기호로 그린다
+        if cfg is None or "parent" in p or "dependent_of" in p:   # 콜아웃 뷰(W1 1-C 2차)는 절단선·방향 기호가 아니라 부모 뷰의 콜아웃 기호로 그린다. 종속 뷰(W2 서른 번째 PR)는 부모의 기호와 같은 선이라 겹쳐 그리지 않는다
             continue
         if cfg[0] == "sec":
             secs.append({"id": v, "label": label, "p1": tuple(p["p1"]), "p2": tuple(p["p2"]), "dir": (cfg[3], cfg[4])})

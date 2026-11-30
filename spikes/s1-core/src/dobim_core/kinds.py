@@ -327,16 +327,37 @@ _VG_VIEW_KEYS = ("vg", "filters", "template")
 # rcp 반사 천장 평면·area 면적 평면("gross"·"rooms")(W1 1-C 3차, VIEW-02·21): 평면만, 둘 중 하나. legend 범례 뷰(VIEW-09)는 선택 키가 없다
 # area "legal" 법정 바닥면적 평면(W1 연장 ARC-36): 벽 중심선 바닥면적 + 그 층의 법정 면적 객체(larea)
 # drafting 제도 뷰(W1 연장 VIEW-07): 모델이 없어 선택 키가 없다(이름·축척만)
-VIEW_OPTIONAL = {"plan": ("crop", "dims") + _VG_VIEW_KEYS + ("parent", "rcp", "area"), "section": ("with_site", "crop", "dims") + _VG_VIEW_KEYS + ("parent",),
-                 "elevation": ("crop", "finish") + _VG_VIEW_KEYS + ("parent",), "site": _VG_VIEW_KEYS, "legend": (), "drafting": ()}
+# dependent_of 종속 뷰의 부모 뷰 id(W2 서른 번째 PR, VIEW-19): 부모의 설정(종류·레벨·축척·가시성·필터·템플릿·뷰 범위 …)을 그대로 복사해 두고(부모를 고치면 따라 고친다)
+#   crop 만 자기 값이다. parent(콜아웃 뷰)와 함께 둘 수 없고 crop 이 반드시 있다(viewdefs 가 본다)
+# matchlines 맞춤선 목록(평면만): [{"label", "p1", "p2"}]. 종속 뷰는 부모의 목록을 그대로 물려받아 양쪽 뷰에 그린다
+VIEW_OPTIONAL = {"plan": ("crop", "dims") + _VG_VIEW_KEYS + ("parent", "dependent_of", "matchlines", "rcp", "area"), "section": ("with_site", "crop", "dims") + _VG_VIEW_KEYS + ("parent", "dependent_of"),
+                 "elevation": ("crop", "finish") + _VG_VIEW_KEYS + ("parent", "dependent_of"), "site": _VG_VIEW_KEYS + ("dependent_of",), "legend": (), "drafting": ()}
 AREA_SCHEMES = ("gross", "rooms", "legal")
 LEGEND_KINDS = ("symbols", "materials")
+MATCHLINES_MAX = 20
+
+
+def matchlines_ok(v) -> bool:
+    """맞춤선 목록: 1~20개, 항목 = {label(1~16자·목록에서 유일), p1, p2}(두 점은 서로 달라야 한다)."""
+    if not isinstance(v, list) or not 0 < len(v) <= MATCHLINES_MAX:
+        return False
+    seen = set()
+    for m in v:
+        if not (isinstance(m, dict) and set(m) == {"label", "p1", "p2"} and text_ok(m["label"], 1, 16) and m["label"] not in seen
+                and _pt_ok(m["p1"]) and _pt_ok(m["p2"]) and m["p1"] != m["p2"]):
+            return False
+        seen.add(m["label"])
+    return True
+
+
 _VIEW_OPT_CHECK = {"with_site": _TRUE, "crop": _crop_ok, "dims": _TRUE, "finish": _TRUE, "vg": vg_ok, "filters": vg_filters_ok, "template": id_ok, "parent": id_ok,
-                   "rcp": _TRUE, "area": lambda v: v in AREA_SCHEMES}
+                   "dependent_of": id_ok, "matchlines": matchlines_ok, "rcp": _TRUE, "area": lambda v: v in AREA_SCHEMES}
 
 
 def _view_params(p):
     t = p.get("type") if isinstance(p, dict) else None
+    if isinstance(p, dict) and "dependent_of" in p and ("parent" in p or "crop" not in p):
+        return "종속 뷰(dependent_of)는 콜아웃 뷰(parent)가 아니고 crop 이 있어야 한다"
     if t == "plan":
         if "rcp" in p and "area" in p:
             return "view 는 반사 천장 평면과 면적 평면을 함께 가질 수 없다"
@@ -2923,8 +2944,8 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     ElementKind("grid", False, None, False, 6, _grid_params),
     # 뷰 템플릿(W1 1-C, VIEW-15): 뷰 설정(가시성·그래픽 재정의·필터·축척) 묶음. 비 IFC 의도 요소라 정의는 DoBIM_Defs 로 왕복한다
     ElementKind("vtemplate", False, None, False, 5, _vtemplate_params),
-    ElementKind("view", False, None, False, 6, _view_params, refs=(("level", "id", None), ("template", "id", None), ("parent", "id", None)),
-                ref_kinds=(("level", ("level",)), ("template", ("vtemplate",)), ("parent", ("view",)))),   # 평면 뷰만 level 이 있다. parent 는 콜아웃 뷰만
+    ElementKind("view", False, None, False, 6, _view_params, refs=(("level", "id", None), ("template", "id", None), ("parent", "id", None), ("dependent_of", "id", None)),
+                ref_kinds=(("level", ("level",)), ("template", ("vtemplate",)), ("parent", ("view",)), ("dependent_of", ("view",)))),   # 평면 뷰만 level 이 있다. parent 는 콜아웃 뷰만, dependent_of 는 종속 뷰만
     ElementKind("dim", False, None, False, 7, _dim_params, refs=(("view", "id", "annot_of"), ("a", "ref", None), ("b", "ref", None)),
                 ref_kinds=(("view", ("view",)),)),
     ElementKind("tag", False, None, False, 7, _tag_params, refs=(("view", "id", "annot_of"), ("target", "id", None)),

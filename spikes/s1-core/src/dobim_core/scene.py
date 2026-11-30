@@ -205,6 +205,10 @@ def _view_parts(g, v, cfg):
             texts.extend(g.q(VP.area_labels, v))
     if "dims" in g.q(D.view_opts, v):
         texts.extend(g.q(D.view_dim_labels, v))
+    if cfg[0] == "plan" and "matchlines" in g.q(D.view_opts, v):   # 맞춤선(W2 서른 번째 PR, VIEW-19): 선과 이름
+        from dobim_core import viewdep_q as VQ
+        lines.extend(g.q(VQ.matchline_lines, v))
+        texts.extend(g.q(VQ.matchline_labels, v))
     return lines, texts
 
 

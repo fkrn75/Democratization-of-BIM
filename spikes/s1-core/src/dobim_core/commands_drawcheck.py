@@ -226,7 +226,11 @@ def _section_heights(d):
     st = d.st
     have = set()
     for v in vs:
-        for an in d.ctx.rels_in("annot_of", v):
+        ids = list(d.ctx.rels_in("annot_of", v))
+        if "dependent_of" in st.el[v]["params"]:   # 종속 뷰는 부모의 치수 중 자기 자르기 안에 보이는 것도 가진다(W2 서른 번째 PR)
+            from dobim_core import viewdep_q as VQ
+            ids += d.ctx.fresh().q(VQ.parent_annot_ids, v)
+        for an in ids:
             r = st.el[an]
             if r["kind"] == "dim":
                 k = _dim_kind(r["params"]["a"], r["params"]["b"])

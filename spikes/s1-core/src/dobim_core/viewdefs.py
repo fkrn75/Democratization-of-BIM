@@ -82,6 +82,10 @@ def _view_values(p: dict) -> None:
         raise ValueError("뷰 잘라내기 좌표가 범위를 벗어났다")
     if "parent" in p and "crop" not in p:   # 콜아웃 뷰(W1 1-C 2차): 잘라내기 사각형이 곧 콜아웃 범위다
         raise ValueError("콜아웃 뷰에 잘라내기가 없다")
+    if "dependent_of" in p and ("crop" not in p or "parent" in p):   # 종속 뷰(W2 서른 번째 PR): 자르기 사각형이 곧 자기 값이고 콜아웃 뷰가 아니다
+        raise ValueError("종속 뷰에 잘라내기가 없거나 콜아웃 뷰와 겹친다")
+    if "matchlines" in p and not all(_pt(m["p1"], MAX_VIEW) and _pt(m["p2"], MAX_VIEW) and _name_ok(m["label"]) for m in p["matchlines"]):   # 맞춤선(W2 서른 번째 PR)
+        raise ValueError("맞춤선 좌표가 범위를 벗어났거나 이름이 올바르지 않다")
     if "rcp" in p and "area" in p:   # 반사 천장 평면·면적 평면(W1 1-C 3차)은 함께 못 쓴다
         raise ValueError("반사 천장 평면과 면적 평면을 함께 가질 수 없다")
     t = p["type"]

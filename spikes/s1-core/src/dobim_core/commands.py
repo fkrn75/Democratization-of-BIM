@@ -4571,6 +4571,11 @@ class ViewSet(A):
 def view_set(ctx, a: ViewSet):
     r = ctx.row(a.id, "view")
     p = dict(r["params"])
+    if "dependent_of" in p:   # 종속 뷰(W2 서른 번째 PR, VIEW-19): 이름과 자르기만 자기 값이다(템플릿을 따르는 뷰와 같은 문장 규약)
+        bad = sorted(a.model_fields_set - {"id", "name", "crop"})
+        if bad:
+            raise DobimError("CONSTRAINT", f"이 뷰는 부모 뷰를 따른다: {', '.join(bad)} 은 부모 뷰에서 고친다(종속 뷰는 name·crop 만 고친다)", path=f"/{bad[0]}",
+                             hint=f"부모 뷰 {p['dependent_of']} 에 같은 커맨드를 쓰거나 view.dependent.detach 로 독립 뷰로 굳힌다")
     allowed = {"plan": _PLAN_ONLY, "section": _SEC_ONLY, "elevation": _ELEV_ONLY, "site": _SITE_ONLY, "legend": (), "drafting": ()}[p["type"]]
     for k in ("name", "scale", "cut_height", "view_depth", *_SEC_ONLY, *_ELEV_ONLY):
         v = getattr(a, k)
@@ -4606,22 +4611,44 @@ def view_set(ctx, a: ViewSet):
     if p["type"] == "section" and _seg_len2(p["p1"], p["p2"]) < 1.0:
         raise DobimError("CONSTRAINT", "절단선 길이는 1mm 이상이어야 한다", path="/p2")
     ctx.put_el(a.id, dict(r, params=p))
+    from dobim_core import viewdep as VDP   # 종속 뷰(W2 서른 번째 PR)는 부모의 설정을 따른다: 있으면 같은 트랜잭션에서 복사본을 다시 맞춘다(없으면 아무 효과도 없다)
+    VDP.sync(ctx, a.id)
     return {"id": a.id}
 
 
+class ViewDelete(A):
+    id: Id
+    dependents: Literal["reject", "delete", "detach"] = Field(
+        "reject", description="종속 뷰(W2 서른 번째 PR)가 이 뷰를 부모로 둘 때: reject = 거절(기본), delete = 종속 뷰도 함께 지운다(Revit 과 같다), "
+                              "detach = 종속 뷰를 독립 뷰로 굳히고(부모 주석 중 보이던 것은 복사해 둔다) 부모만 지운다. 종속 뷰가 없으면 쓰지 않는다")
+
+
 @command("view.delete", kind="mutation", risk="write", group="view", summary="뷰를 지운다",
-         args=IdArg, since="0.1", examples=[{"id": F.V1}])
-def view_delete(ctx, a: IdArg):
+         args=ViewDelete, since="0.1", examples=[{"id": F.V1}])
+def view_delete(ctx, a: ViewDelete):
     ctx.row(a.id, "view")
-    used = sorted(sid for sid in ctx.st.by_kind.get("sheet", ()) if a.id in ctx.st.el[sid]["params"]["views"] or ctx.st.el[sid]["params"]["key_plan"] == a.id)
+    from dobim_core import viewdep as VDP
+    deps = VDP.dependents(ctx.st, a.id)
+    if deps and a.dependents == "reject":   # 종속 뷰가 이 뷰의 설정을 따른다: 조용히 지우거나 굳히지 않는다
+        raise DobimError("CONSTRAINT", f"종속 뷰가 이 뷰를 부모로 쓴다: {', '.join(deps)}", path="/id",
+                         hint="dependents 에 delete(종속 뷰도 함께 지움) 또는 detach(독립 뷰로 굳힘)를 주세요")
+    targets = [a.id, *(deps if a.dependents == "delete" else [])]
+    used = sorted(sid for sid in ctx.st.by_kind.get("sheet", ()) if any(t in ctx.st.el[sid]["params"]["views"] or ctx.st.el[sid]["params"]["key_plan"] == t for t in targets))
     if used:   # 시트 정의가 이 뷰를 올리고 있다: 조용히 시트를 고치거나 지우지 않는다
         raise DobimError("CONSTRAINT", f"시트가 이 뷰를 쓴다: {', '.join(used)}", path="/id", hint="sheet.define 으로 시트에서 뷰를 빼거나 sheet.delete 로 시트를 지우세요")
-    kids = sorted(v for v in ctx.st.by_kind.get("view", ()) if ctx.st.el[v]["params"].get("parent") == a.id)
+    kids = sorted(v for v in ctx.st.by_kind.get("view", ()) if ctx.st.el[v]["params"].get("parent") in targets and v not in targets)
     if kids:   # 콜아웃 뷰(W1 1-C 2차)가 이 뷰를 부모로 둔다
         raise DobimError("CONSTRAINT", f"콜아웃 뷰가 이 뷰를 부모로 쓴다: {', '.join(kids)}", path="/id", hint="콜아웃 뷰를 먼저 지우세요")
-    gone = _cascade_view_annots(ctx, a.id)
-    ctx.put_el(a.id, None)
-    return {"deleted": [a.id, *gone]}
+    out: dict = {}
+    if deps and a.dependents == "detach":   # 종속 뷰를 독립 뷰로 굳힌 뒤(부모 주석 중 보이던 것은 복사) 부모를 지운다
+        for d in deps:
+            VDP.detach(ctx, d, True)
+        out["detached"] = deps
+    gone = []
+    for t in reversed(targets):   # 종속 뷰를 먼저 지우고 부모를 마지막에 지운다(응답의 deleted 는 부모가 맨 앞)
+        gone.append([t, *_cascade_view_annots(ctx, t)])
+        ctx.put_el(t, None)
+    return {"deleted": [x for grp in reversed(gone) for x in grp], **out}
 
 
 class ViewList(A):
@@ -4638,7 +4665,9 @@ def view_list(ctx, a: ViewList):
     ids = [v for v in sorted(st.by_kind.get("view", ())) if a.type is None or st.el[v]["params"]["type"] == a.type]
     start = 0 if after is None else next((i for i, e in enumerate(ids) if e > after), len(ids))
     cache = D.view_cache_state(ctx.g, ids[start:start + a.limit])
-    window = [{"id": v, **st.el[v]["params"], "cache": cache[v]} for v in ids[start:start + a.limit]]
+    from dobim_core import viewdep as VDP
+    deps = VDP.dependents_map(st)   # 종속 뷰(W2 서른 번째 PR): 부모 뷰 항목에 dependents 를 붙인다(종속 뷰 항목에는 params 의 dependent_of 가 있다). 없으면 항목은 이전과 같다
+    window = [{"id": v, **st.el[v]["params"], "cache": cache[v], **({"dependents": deps[v]} if v in deps else {})} for v in ids[start:start + a.limit]]
     items, cut = _fit(window, cursor_of=lambda i: _enc_cursor(window[i]["id"]))
     nxt = _enc_cursor(items[-1]["id"]) if start + len(items) < len(ids) else None
     return {"items": items, "page": _page(nxt, len(ids), cut)}
@@ -5435,6 +5464,9 @@ def annot_tag_all(ctx, a: TagAll):
     st = ctx.st
     rcp_beams = frozenset(ctx.fresh().q(D.scope_beams, a.view)) if vr["params"].get("rcp") and "beam" in kinds else None   # 반사 천장 평면: 뷰가 그리는 보(한 번만 묻는다)
     tagged = {st.el[t]["params"]["target"] for t in ctx.rels_in("annot_of", a.view) if st.el[t]["kind"] == "tag"}
+    if "dependent_of" in vr["params"]:   # 종속 뷰(W2 서른 번째 PR): 부모 태그 중 이 뷰 자르기 안에 보이는 것도 이미 달린 것으로 본다(같은 대상에 태그가 두 번 보이지 않게)
+        from dobim_core import viewdep_q as VQ
+        tagged |= {st.el[t]["params"]["target"] for t in ctx.fresh().q(VQ.parent_annot_ids, a.view) if st.el[t]["kind"] == "tag"}
     out = []
     for k in kinds:
         for e in sorted(st.by_kind.get(k, ())):
@@ -6321,3 +6353,5 @@ from dobim_core import commands_roof  # noqa: E402,F401   외곽선 지붕·지�
 from dobim_core import commands_group  # noqa: E402,F401   모델 그룹·조립품(W2 열한 번째 PR, ARC-46·COL-11)
 from dobim_core import commands_annot_tag  # noqa: E402,F401   태그 지시선·겹침 회피 배치(W2 스물여섯 번째 PR, ANN-06 후속)
 from dobim_core import commands_clash  # noqa: E402,F401   간섭 검토(W2 스물여덟 번째 PR, COL-08)
+from dobim_core import commands_viewdup  # noqa: E402,F401   뷰 복제·종속 뷰·맞춤선(W2 서른 번째 PR, VIEW-19)
+from dobim_core import viewdep_q  # noqa: E402,F401   종속 뷰·맞춤선 그림 질의(뷰 하나에 딸린 노드로 등록한다)

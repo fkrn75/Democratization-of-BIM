@@ -3174,6 +3174,9 @@ def view_labels(g, v):
         from dobim_core import viewplans as VP
         out.extend(g.q(VP.area_labels, v))
     opts = g.q(view_opts, v)
+    if cfg[0] == "plan" and "matchlines" in opts:   # 맞춤선 이름(W2 서른 번째 PR, VIEW-19): 없으면 문자는 이전과 같다
+        from dobim_core import viewdep_q as VQ
+        out.extend(g.q(VQ.matchline_labels, v))
     if "crop" in opts:   # 부위 상세: 잘라낸 사각형 밖의 문자는 뺀다
         c = opts["crop"]
         out = [t for t in out if c[0] - EPS <= t[0] <= c[2] + EPS and c[1] - EPS <= t[1] <= c[3] + EPS]
@@ -4948,6 +4951,8 @@ def view_opts(g, v):
     for k in ("dims", "finish"):
         if p.get(k) is True:
             out[k] = True
+    if p.get("matchlines"):   # 맞춤선(W2 서른 번째 PR, VIEW-19): 쓸 때만 키가 생긴다. 그림은 viewdep_q.matchline_lines·matchline_labels
+        out["matchlines"] = True
     return out
 
 
@@ -6111,6 +6116,9 @@ def view_lines(g, v):
         segs.extend(g.q(VP.mode_lines, v))
     if cfg[0] == "plan" and g.q(Q.opening_objs):   # 독립 수직·샤프트 개구 기호(W2 세 번째 PR, ARC-34): 없으면 선분은 이전과 같다
         segs.extend(g.q(plan_opening_lines, v))
+    if cfg[0] == "plan" and "matchlines" in g.q(view_opts, v):   # 맞춤선(W2 서른 번째 PR, VIEW-19): 없으면 선분은 이전과 같다
+        from dobim_core import viewdep_q as VQ
+        segs.extend(g.q(VQ.matchline_lines, v))
     return _crop_if(g, v, merge_lines(segs))
 
 
@@ -6211,6 +6219,9 @@ def view_lines_hier(g, v):
         segs.extend(g.q(VP.mode_lines, v))
     if cfg[0] == "plan" and g.q(Q.opening_objs):   # 독립 수직·샤프트 개구 기호(W2 세 번째 PR, ARC-34): 없으면 선분은 이전과 같다
         segs.extend(g.q(plan_opening_lines, v))
+    if cfg[0] == "plan" and "matchlines" in g.q(view_opts, v):   # 맞춤선(W2 서른 번째 PR, VIEW-19): 없으면 선분은 이전과 같다
+        from dobim_core import viewdep_q as VQ
+        segs.extend(g.q(VQ.matchline_lines, v))
     return _crop_if(g, v, merge_lines(segs))
 
 

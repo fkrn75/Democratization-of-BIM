@@ -622,6 +622,16 @@ def violations(view: View) -> list[dict]:
         if p.get("parent") is not None and (p["parent"] not in ex or view.kind(p["parent"]) != "view"):   # 콜아웃 뷰의 부모(W1 1-C 2차)
             out.append(_v("VIEW_PARENT_DELETED", (v,), "콜아웃 뷰의 부모 뷰가 지워졌다", {"parent": p.get("parent")},
                           focus=(_pu(v, "parent"), ("el", p.get("parent"), "@"))))
+        if p.get("dependent_of") is not None:   # 종속 뷰(W2 서른 번째 PR, VIEW-19): 부모가 있어야 하고 상속 설정이 부모와 같아야 한다(한쪽만 고친 병합이 둘을 어긋나게 둔다)
+            dp = p["dependent_of"]
+            if dp not in ex or view.kind(dp) != "view":
+                out.append(_v("VIEW_DEPENDENT_PARENT_DELETED", (v,), "종속 뷰의 부모 뷰가 지워졌다", {"dependent_of": dp},
+                              focus=(_pu(v, "dependent_of"), ("el", dp, "@"))))
+            else:
+                from dobim_core import viewdep as VDP
+                if VDP.dependent_params(view.p(dp), p.get("name"), p.get("crop", ()), dp) != p:
+                    out.append(_v("VIEW_DEPENDENT_STALE", (v, dp), "종속 뷰의 설정이 부모 뷰와 다르다(부모 뷰를 고친 쪽과 종속 뷰를 만든·고친 쪽이 갈라졌다)", {"dependent_of": dp},
+                                  focus=(("el", v, "@"), ("el", dp, "@"))))
         if p.get("template") is not None and (p["template"] not in ex or view.kind(p["template"]) != "vtemplate"):   # 뷰 템플릿(W1 1-C)
             out.append(_v("VIEW_TEMPLATE_DELETED", (v,), "뷰가 따르는 뷰 템플릿이 지워졌다", {"template": p.get("template")},
                           focus=(_pu(v, "template"), ("el", p.get("template"), "@"))))
