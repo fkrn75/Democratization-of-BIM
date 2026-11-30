@@ -94,6 +94,9 @@ TAG_FIELDS = {
     # W2 스물아홉 번째 PR(구조 기초): 기초 태그. type = 기초 유형 이름(없으면 -), form = 독립·줄, width·length(독립만)·thickness = 치수, top = 윗면 높이(레벨 기준 mm),
     # area = 바닥 넓이(m²), volume = 체적(m³)
     "foundation": ("name", "type", "form", "width", "length", "thickness", "top", "area", "volume"),
+    # W2 서른한 번째 PR(벽 스윕·리빌): 인스턴스 행 태그. mode = 스윕·리빌, face = 안·바깥, depth = 프로파일이 면에서 나오는(들어가는) 깊이, height = 프로파일 높이,
+    # z = 원점 높이, length = 면선 길이(개구부에 잘린 조각의 합), volume = 부피(m³). 벽 유형에서 온 항목은 행이 없어 태그 대상이 아니다
+    "wallsweep": ("name", "mode", "face", "depth", "height", "z", "length", "volume"),
 }
 # 다중 범주 태그(ANN-08): 이 필드들만 쓰는 태그는 태그 가능한 모든 종류에 달 수 있다(대상을 다른 범주로 다시 묶어도 그대로 쓴다).
 # ifc_class = 요소의 IFC 클래스(범주를 묻는 공통 필드: 공간의 category 는 공간 용도라 이름을 달리 둔다)
@@ -527,6 +530,8 @@ def _field(g, kind, eid, row, name):
         return _field_owner(g, kind, eid, row, name)
     if kind == "foundation":
         return _field_foundation(g, eid, row, name)
+    if kind == "wallsweep":
+        return _field_wallsweep(g, eid, row, name)
     if name in ("width", "height", "sill", "thickness", "elevation", "top_offset"):
         return fmt_num(p[name])
     if kind in ("slab", "space", "stair"):
@@ -586,6 +591,35 @@ def _field_beam(g, eid, row, name):
             raise _NonFinite()
         return fmt_num(n)
     return fmt_num(p["offset"])   # offset
+
+
+def _field_wallsweep(g, eid, row, name):
+    """벽 스윕·리빌 태그 필드(W2 서른한 번째 PR). 호스트를 읽을 수 없어 형상이 없으면 length·volume 은 -, 호스트 레벨이 없으면 level 도 -."""
+    from dobim_core import wallsweep_q as WQ
+    from dobim_core import wallsweeps as WS
+    p = row["params"]
+    host = p["host"]
+    hr = Q.el(g, host)
+    hw = hr is not None and hr["kind"] == "wall"
+    if name == "material":
+        return str(p["material"]) if "material" in p else "-"
+    if name == "level":
+        return g.q(Q.level_info, g.q(Q.wall_level, host))[0] if hw else "-"
+    if name == "mode":
+        return {"sweep": "스윕", "reveal": "리빌"}[p["mode"]]
+    if name == "face":
+        return {"exterior": "바깥", "interior": "안"}[p["face"]]
+    loop = WS.profile_loop(p)
+    if name == "depth":
+        return fmt_num(max(q[0] for q in loop))
+    if name == "height":
+        return fmt_num(max(q[1] for q in loop) - min(q[1] for q in loop))
+    if name == "z":
+        return fmt_num(float(p.get("z", 0.0)))
+    m = g.q(WQ.item_measure, host, f"{p['mode']}:{eid}") if hw else None
+    if m is None:
+        return "-"
+    return fmt_num(m[0]) if name == "length" else f"{m[2] / 1e9:.4f}"   # volume
 
 
 def _field_foundation(g, eid, row, name):
@@ -952,6 +986,9 @@ def tag_anchor(g, target):
         return g.q(Q.beam_tagpos, target)[:2]
     if row["kind"] in ("beamsys", "truss"):   # 보 시스템(경계 무게중심)·트러스(두 점의 가운데, W2 스물다섯 번째 PR)
         return owner_tagframe(g, target)[:2]
+    if row["kind"] == "wallsweep":   # 벽 스윕·리빌(W2 서른한 번째 PR): 첫 조각의 가운데(형상이 없으면 유한하지 않은 값 -> 무효 non_finite)
+        from dobim_core import wallsweep_q as WQ
+        return g.q(WQ.sweep_tagpos, target) or (float("nan"), float("nan"))
     if row["kind"] == "foundation":   # 구조 기초(W2 스물아홉 번째 PR): 평면 다각형의 무게중심(형상이 없으면 유한하지 않은 값 -> 무효 non_finite)
         gm = g.q(Q.foundation_geom, target)
         return D.polygon_centroid([list(q) for q in gm[0]]) if gm is not None else (float("nan"), float("nan"))
@@ -994,6 +1031,7 @@ _VIEW_PARTS = {
     "roof": (D.scope_roofs, (D.roof_lines,), (D.roof_cut_rects,)),
     "beam": (D.scope_beams, (D.beam_lines,), (D.beam_fills,)),
     "foundation": (D.scope_found, (D.found_lines,), (D.found_fills,)),   # 구조 기초(W2 스물아홉 번째 PR)
+    "wallsweep": (D.DS.scope_rows, (D.DS.row_lines,), (D.DS.row_fills,)),   # 벽 스윕·리빌 인스턴스 행(W2 서른한 번째 PR)
 }
 
 

@@ -30,6 +30,7 @@ from dobim_core import solids as SO
 from dobim_core import wallcut as WC
 from dobim_core import walltop as WT
 from dobim_core import walltypes as WTY
+from dobim_core import wallsweeps as WSW
 
 ID_LEN = 22
 NAME_MAX = 64
@@ -2527,9 +2528,16 @@ def _matdef_params(p):
 #            유형을 고치면 그 유형의 벽 행을 모두 다시 쓴다. 비 IFC 의도 요소라 DoBIM_Defs 로 왕복하고, IFC 투영은 IfcWallType(엔진 flush 가 맞춘다)
 # stackwall = Revit 의 스택 벽: 높이 구간마다 벽 유형이 다른 벽들(부분 벽 = 보통 벽 행, params.stack)을 한 요소로 묶는다.
 #             IFC 는 형상 없는 IfcWall 하나가 부분 IfcWall 들을 IfcRelAggregates 로 모은다
+def _walltype_sweeps_ok(v) -> bool:
+    """벽 유형의 스윕·리빌 항목 목록(W2 서른한 번째 PR): 항목 검사를 통과하고 이름이 유일하다."""
+    return (isinstance(v, list) and 1 <= len(v) <= WSW.ITEMS_MAX and all(WSW.item_problem(x, type_entry=True) is None for x in v)
+            and len({x["name"] for x in v}) == len(v))
+
+
 def _walltype_params(p):
     err = _check_opt("walltype", p, {"name": _name, "thickness": _pos},
-                     {"layers": layers_ok, "core": lambda v: isinstance(v, list), "function": lambda v: v in WTY.FUNCTIONS, "height": _pos})
+                     {"layers": layers_ok, "core": lambda v: isinstance(v, list), "function": lambda v: v in WTY.FUNCTIONS, "height": _pos,
+                      "sweeps": _walltype_sweeps_ok})
     if err is None and "layers" in p and abs(layers_total(p["layers"]) - p["thickness"]) > LAYER_SUM_TOL:
         return "walltype.layers 두께의 합이 유형 두께와 다르다"
     if err is None and "core" in p and not ("layers" in p and WTY.core_ok(p["core"], len(p["layers"]))):
@@ -2858,8 +2866,22 @@ def _foundation_params(p):
     return f"foundation: {why}" if why else None
 
 
+# 벽 스윕·리빌 인스턴스(W2 서른한 번째 PR, ARC-10): 호스트 벽에서 형상을 읽는 비 IFC 의도 요소(독립 개구와 같은 짜임). IFC 는 호스트 벽의 부속
+# (스윕 = IfcCovering MOLDING·SKIRTINGBOARD + IfcRelCoversBldgElements, 리빌 = IfcOpeningElement RECESS + IfcRelVoidsElement)으로 투영하고 정의는 DoBIM_Defs 로 왕복한다.
+# 벽 유형에 단 항목(walltype.params.sweeps)은 행이 아니라 벽 유형의 파라미터다(그 유형의 모든 벽에 자동으로 붙는다)
+def _wallsweep_params(p):
+    why = WSW.item_problem(p, type_entry=False)
+    if why:
+        return f"wallsweep: {why}"
+    if not id_ok(p["host"]):
+        return "wallsweep.host 값이 올바르지 않다"
+    if "name" not in p:
+        return "wallsweep.name 이 있어야 한다"
+    return None
+
+
 # 태그 대상 종류(annot.TAG_FIELDS 와 같다: 가져오기가 복원한 태그 대상을 이 종류로 검사한다)
-TAG_TARGET_KINDS = ("wall", "door", "slab", "space", "stair", "finst", "roof", "railing", "beam", "beamsys", "truss", "foundation")
+TAG_TARGET_KINDS = ("wall", "door", "slab", "space", "stair", "finst", "roof", "railing", "beam", "beamsys", "truss", "foundation", "wallsweep")
 
 
 # ---------------------------------------------------------------- 모델 그룹·조립품(W2 열한 번째 PR, ARC-46·COL-11)
@@ -2993,6 +3015,8 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     ElementKind("fndtype", False, None, False, 0, _fndtype_params),
     ElementKind("foundation", True, "IfcFooting", True, 5, _foundation_params, geometric=True, refs=(("ftype", "id", "of_type"), ("host", "id", None)),
                 ref_kinds=(("ftype", ("fndtype",)), ("host", ("wall", "finst")))),
+    # 벽 스윕·리빌 인스턴스(W2 서른한 번째 PR, ARC-10): 호스트 벽을 파라미터 host 로 가리키는 비 IFC 의도 요소(호스트를 지우면 commands_wallsweep 가 함께 지운다)
+    ElementKind("wallsweep", False, None, False, 6, _wallsweep_params, refs=(("host", "id", None),), ref_kinds=(("host", ("wall",)),)),
     # 모델 그룹 정의·배치·조립품(W2 열한 번째 PR, ARC-46·COL-11): 비 IFC 의도 요소(정의는 DoBIM_Defs). 부속을 가리키므로 모델 요소 뒤에 만든다
     ElementKind("mgtype", False, None, False, 6, _mgtype_params),
     ElementKind("mgroup", False, None, False, 7, _mgroup_params, refs=(("type", "id", None), ("members", "ids", None), ("level", "id", None)),

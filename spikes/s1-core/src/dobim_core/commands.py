@@ -162,7 +162,7 @@ def _fresh_id(ctx, a, kind):
     if _in_split_history(ctx, a.id):   # 지워진 벽의 id 를 다시 쓰면 분할 이력을 따라가는 참조가 엉뚱한 새 벽을 가리킨다
         raise DobimError("CONSTRAINT", f"벽 분할 이력에 쓰인 id 라 다시 쓸 수 없다: {a.id}", path="/id",
                          hint="새 id 를 쓰거나 생략하세요")
-    if kind in ("view", "dim", "tag", "sheet", "grid", "draft", "revision", "vtemplate", "larea", "opening") and ctx.external_def(a.id):   # 가져온 파일에 되살리지 않은 외부 정의가 이 id 로 있다
+    if kind in ("view", "dim", "tag", "sheet", "grid", "draft", "revision", "vtemplate", "larea", "opening", "wallsweep") and ctx.external_def(a.id):   # 가져온 파일에 되살리지 않은 외부 정의가 이 id 로 있다
         ctx.warn(f"가져온 파일에 이 id 의 {kind} 정의가 되살려지지 않은 채 남아 있다: 새 정의가 그 속성을 덮어쓴다(지우거나 되돌리면 원래 정의가 돌아온다)")
     return a.id
 
@@ -1160,6 +1160,9 @@ def wall_split(ctx, a: WallSplit):
     if ctx.st.by_kind.get("foundation"):   # 줄 기초(W2 스물아홉 번째 PR)도 분할점에서 둘로 나눈다(시작 쪽 끝 연장은 W, 끝 쪽 끝 연장은 새 벽의 새 기초가 가진다). 기초가 없으면 아무 일도 없다
         from dobim_core import commands_foundation as CF
         CF.split_hosted(ctx, a.id, nid)
+    if ctx.st.by_kind.get("wallsweep"):   # 벽 스윕·리빌(W2 서른한 번째 PR)도 둘로 나눈다(시작 쪽 끝 연장은 W, 끝 쪽 끝 연장은 새 벽의 새 행이 가진다). 없으면 아무 일도 없다
+        from dobim_core import commands_wallsweep as CWS
+        CWS.split_hosted(ctx, a.id, nid)
     return {"id": a.id, "new": nid, "split_at": [sx, sy], "doors_moved": doors_n}
 
 
@@ -1346,6 +1349,9 @@ def element_delete(ctx, a: IdArg):
         if ctx.st.by_kind.get("foundation"):   # 벽 밑의 줄 기초도 함께 지운다(W2 스물아홉 번째 PR: Revit 의 줄 기초와 같다)
             from dobim_core import commands_foundation as CF
             gone += CF.delete_hosted(ctx, a.id)
+        if ctx.st.by_kind.get("wallsweep"):   # 벽에 단 스윕·리빌도 함께 지운다(W2 서른한 번째 PR: Revit 의 벽 스윕과 같다)
+            from dobim_core import commands_wallsweep as CWS
+            gone += CWS.delete_hosted(ctx, a.id)
     elif r["kind"] == "view":
         gone += _cascade_view_annots(ctx, a.id)
     elif r["kind"] == "mgtype" and any(ctx.st.el[g]["params"]["type"] == a.id for g in ctx.st.by_kind.get("mgroup", ())):   # 모델 그룹 정의(W2 열한 번째 PR)
@@ -5130,6 +5136,9 @@ def _level_of(ctx, kind, eid):
     if kind in ("door", "finst"):
         h = ctx.rels_in("hosts", eid)
         eid = h[0] if h else eid   # 자립 패밀리 인스턴스는 레벨에 직접 선다
+    if kind == "wallsweep":   # 벽 스윕·리빌(W2 서른한 번째 PR): 호스트 벽의 레벨(호스트가 지워진 고아는 레벨이 없다)
+        lv = ctx.rels_out("on_level", ctx.st.el[eid]["params"]["host"])
+        return lv[0] if lv else None
     return ctx.rels_out("on_level", eid)[0]
 
 
@@ -5424,12 +5433,12 @@ def annot_tag_create(ctx, a: TagCreate):
     return res
 
 
-TagKind = Literal["wall", "door", "slab", "space", "stair", "finst", "roof", "railing", "beam", "beamsys", "truss", "foundation"]
+TagKind = Literal["wall", "door", "slab", "space", "stair", "finst", "roof", "railing", "beam", "beamsys", "truss", "foundation", "wallsweep"]
 
 
 class TagAll(A):
     view: Id = Field(description="태그를 둘 평면·단면·입면 뷰(단면·입면은 뷰에 보이는 요소만, 공간 제외)")
-    kinds: Annotated[list[TagKind], Field(min_length=1, max_length=12)] = Field(
+    kinds: Annotated[list[TagKind], Field(min_length=1, max_length=13)] = Field(
         description="태그할 범주(여러 개면 다중 범주 태그). finst = 패밀리 인스턴스(창·기둥 등)")
     fields: Annotated[list[Annotated[str, Field(max_length=16)]], Field(min_length=1, max_length=4)] = Field(
         ["name"], description="표시 필드. 여러 범주에 쓰려면 모든 범주에 있는 필드(name·level·material·ifc_class)")
@@ -6349,6 +6358,7 @@ from dobim_core import commands_walltype  # noqa: E402,F401   벽 유형·위치
 from dobim_core import commands_railtype  # noqa: E402,F401   난간 유형(W2 열세 번째 PR, ARC-31)
 from dobim_core import commands_beam  # noqa: E402,F401   구조 보·보 유형(W2 열다섯 번째 PR, STR-02·STR-03)
 from dobim_core import commands_foundation  # noqa: E402,F401   구조 기초·기초 유형(W2 스물아홉 번째 PR, STR-05)
+from dobim_core import commands_wallsweep  # noqa: E402,F401   벽 스윕·리빌·벽 유형 스윕(W2 서른한 번째 PR, ARC-10)
 from dobim_core import commands_roof  # noqa: E402,F401   외곽선 지붕·지붕 유형·층 구성·처마 부속(W2 여덟 번째 PR, ARC-19·ARC-20)
 from dobim_core import commands_group  # noqa: E402,F401   모델 그룹·조립품(W2 열한 번째 PR, ARC-46·COL-11)
 from dobim_core import commands_annot_tag  # noqa: E402,F401   태그 지시선·겹침 회피 배치(W2 스물여섯 번째 PR, ANN-06 후속)

@@ -28,7 +28,7 @@ from dobim_core.errors import DobimError
 
 # 편집할 수 있는 종류. 대지·레벨·뷰·주석은 뺀다. 통심선은 기호가 유일해야 해서 복사는 안 된다.
 # 승강기(W2 열일곱 번째 PR)는 회전·대칭(제자리)만 된다: 소유한 슬래브 구멍이 따라간다. 복사·배열은 구멍 소유가 겹쳐 뺀다
-EDIT_KINDS = ("wall", "slab", "space", "stair", "railing", "roof", "solid", "finst", "grid", "door", "beam", "elevator", "beamsys", "truss", "foundation")   # 구조 보(W2 열다섯 번째 PR)·보 시스템·트러스(W2 스물다섯 번째 PR: 자식은 다시 만든다)·구조 기초(W2 스물아홉 번째 PR: 호스트를 따라간다)
+EDIT_KINDS = ("wall", "slab", "space", "stair", "railing", "roof", "solid", "finst", "grid", "door", "beam", "elevator", "beamsys", "truss", "foundation", "wallsweep")   # 벽 스윕·리빌(W2 서른한 번째 PR: 호스트 벽을 따라간다)·구조 보(W2 열다섯 번째 PR)·보 시스템·트러스(W2 스물다섯 번째 PR: 자식은 다시 만든다)·구조 기초(W2 스물아홉 번째 PR: 호스트를 따라간다)
 NO_COPY_KINDS = ("grid", "elevator")
 OWNER_KINDS = ("beamsys", "truss")   # 자식 보를 소유한 요소: 복사·회전·대칭은 요소만 옮기고 자식 보는 commands_beam.owner_regenerate 가 다시 만든다
 COPY_MAX = 500          # 한 번에 만드는 요소 수 상한
@@ -151,6 +151,16 @@ def _pick(ctx, ids: list, what: str, *, copy: bool = False) -> list:
             if h is not None and h not in ids:
                 raise DobimError("CONSTRAINT", f"호스트를 따라가는 기초는 호스트(기둥·벽)와 함께 고른다: {eid}", path=f"/ids/{i}",
                                  hint=f"호스트 {h} 를 ids 에 넣거나 foundation.set 으로 편심·연장을 고치세요")
+    if st.by_kind.get("wallsweep"):   # 벽 스윕·리빌(W2 서른한 번째 PR): 호스트 벽을 고르면 그 벽의 행이 함께 간다(복사하면 행도 복사된다). 호스트 없이 행만 고르면 거절한다
+        got = set(out)
+        for r in sorted(st.by_kind["wallsweep"]):
+            if r not in got and st.el[r]["params"]["host"] in got:
+                ctx.authored(r, what=what)
+                out.append(r)
+        for i, eid in enumerate(ids):
+            if st.el[eid]["kind"] == "wallsweep" and st.el[eid]["params"]["host"] not in ids:
+                raise DobimError("CONSTRAINT", f"호스트 벽을 따라가는 스윕·리빌은 호스트 벽과 함께 고른다: {eid}", path=f"/ids/{i}",
+                                 hint=f"호스트 {st.el[eid]['params']['host']} 를 ids 에 넣거나 wall.sweep.set 으로 고치세요")
     return out
 
 
@@ -258,7 +268,7 @@ def _copy_set(ctx, sel: list, xf: X.Xf, level, ids: list, warn_top: list) -> lis
                 p["also_cuts"] = [mp[w] for w in p["also_cuts"]]
         else:
             p = X.params(kind, p, xf)
-        if kind == "foundation" and "host" in p:   # 구조 기초: 호스트도 복사했으면 새 호스트를 가리킨다(_pick 이 호스트를 고른 기초만 남긴다)
+        if kind in ("foundation", "wallsweep") and "host" in p:   # 구조 기초·벽 스윕: 호스트도 복사했으면 새 호스트를 가리킨다(_pick 이 호스트를 고른 것만 남긴다)
             p["host"] = mp.get(p["host"], p["host"])
         if kind == "railing" and "src" in p:   # 난간의 출처: 원본도 복사하면 새 원본을 가리키고, 아니면 독립 난간이 된다
             if p["src"] in s:

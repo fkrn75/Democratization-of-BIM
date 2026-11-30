@@ -467,6 +467,8 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
         _ok(b.run("fndtype.create", {"id": F.FT1, "name": "독립", "form": "isolated", "width": 2000, "length": 2000, "thickness": 600}, project=p))   # 기초 유형·독립 기초·줄 기초(W2 스물아홉 번째 PR, STR-05)
         _ok(b.run("foundation.isolated.create", {"id": F.FD1, "level": F.LV1, "center": [9000, 9000], "type": F.FT1}, project=p))
         _ok(b.run("foundation.strip.create", {"id": F.FD2, "host": F.W3, "width": 900, "thickness": 400}, project=p))
+        _ok(b.run("wall.sweep.create", {"id": F.WSW1, "host": F.W3, "face": "interior", "depth": 20, "height": 120, "use": "skirting"}, project=p))   # 벽 스윕·리빌(W2 서른한 번째 PR, ARC-10)
+        _ok(b.run("wall.reveal.create", {"id": F.WRV1, "host": F.W3, "face": "exterior", "depth": 15, "height": 25, "z": 1000}, project=p))
     finally:
         b.close()
     eng = Engine(tmp_path / p, "t", create=False)

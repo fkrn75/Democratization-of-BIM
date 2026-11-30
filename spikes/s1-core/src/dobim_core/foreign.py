@@ -720,6 +720,8 @@ def _plan_openings(f, st, rows: dict) -> None:
             continue
         if d["kind"] == "opening":
             st.apply_el(eid, None, {"kind": "opening", "ifc_class": "", "origin": "authored", "family_id": d["family_id"], "params": d["params"]})
+        elif d["kind"] == "wallsweep" or (d["kind"] == "walltype" and d["params"].get("sweeps")):   # 벽 스윕·리빌(W2 서른한 번째 PR): 벽의 투영 명세가 스윕·리빌 부속을 담는다(인스턴스 행·유형 항목)
+            st.apply_el(eid, None, {"kind": d["kind"], "ifc_class": "", "origin": "authored", "family_id": d["family_id"], "params": d["params"]})
 
 
 def _read_defs(f, plan: "ImportPlan") -> dict[str, object]:
@@ -852,6 +854,13 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
                 skip(eid, "같은 기호의 통심선이 더 있다")
             else:
                 ok[eid] = parsed[eid]
+    # 벽 스윕·리빌 인스턴스(W2 서른한 번째 PR, ARC-10): 호스트 벽이 파일에 있으면 저작 벽이어야 한다(없으면 고아로 되살린다: 그리지 않는다). 태그 대상이 될 수 있어 태그보다 먼저 정한다
+    for eid in sorted(e for e, d in parsed.items() if d["kind"] == "wallsweep"):
+        st = state(parsed[eid]["params"]["host"])
+        if st is not None and (st[0] != "wall" or st[1] != "authored"):
+            skip(eid, "벽 스윕·리빌이 가리키는 호스트가 저작 벽이 아니다")
+        else:
+            ok[eid] = parsed[eid]
     for eid in sorted(e for e, d in parsed.items() if d["kind"] in ("dim", "tag")):
         d = parsed[eid]
         p = d["params"]
@@ -876,13 +885,16 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
                     why = f"치수 참조 {k} 의 대상이 이 평면 뷰의 레벨에 있지 않다"
         else:
             st = state(p["target"])
+            tlv = None if st is None else level_of(st[0], p["target"])
+            if ok.get(p["target"], {}).get("kind") == "wallsweep":   # 벽 스윕·리빌 태그(W2 서른한 번째 PR): 되살린 인스턴스가 대상이면 호스트 벽의 레벨을 따른다
+                st, tlv = ("wallsweep", "authored"), on_level.get(ok[p["target"]]["params"]["host"])
             if vt not in ("plan", *AN.SECTION_VIEW_TYPES):   # 단면·입면 뷰의 태그(W2 스물일곱 번째 PR)도 되살린다
                 why = "태그는 평면·단면·입면 뷰에 둔다"
             elif st is not None and (K.ref_kind_error("tag", "target", st[0]) or st[1] != "authored" or not VD.tag_fields_ok(st[0], p["fields"])):
                 why = "태그 대상이 태그할 수 있는 저작 요소가 아니거나 표시 필드가 맞지 않는다"
             elif vt != "plan" and (p.get("align") == "axis" or (st is not None and st[0] == "space")):   # 보 축 방향 글은 평면 전용, 공간은 단면·입면에 그려지지 않는다
                 why = "단면·입면 뷰에는 보 축 방향 글과 공간 대상의 태그를 두지 않는다"
-            elif st is not None and vt == "plan" and level_of(st[0], p["target"]) != v["params"]["level"] and not (st[0] == "beam" and v["params"].get("rcp")):   # 반사 천장 평면의 보 태그(W2 스물한 번째 PR)는 다른 레벨의 보도 단다
+            elif st is not None and vt == "plan" and tlv != v["params"]["level"] and not (st[0] == "beam" and v["params"].get("rcp")):   # 반사 천장 평면의 보 태그(W2 스물한 번째 PR)는 다른 레벨의 보도 단다
                 why = "태그 대상이 이 평면 뷰의 레벨에 있지 않다"
         if why:
             skip(eid, why)
