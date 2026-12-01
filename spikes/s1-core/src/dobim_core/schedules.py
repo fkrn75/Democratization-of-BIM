@@ -56,15 +56,16 @@ COMMON_FIELDS = ("id", "kind", "category", "ifc_class", "name", "type", "level",
 FIELD_UNIT = {"elevation": "len", "length": "len", "width": "len", "height": "len", "thickness": "len", "perimeter": "len",
               "sill": "len", "offset": "len", "top_offset": "len", "riser_height": "len", "tread": "len", "ceiling_height": "len",
               "rise": "len", "depth": "len", "area": "area", "gross_area": "area", "volume": "vol",
-              "parapet_length": "len", "parapet_volume": "vol", "sweep_length": "len", "sweep_volume": "vol", "reveal_length": "len", "reveal_volume": "vol"}
+              "parapet_length": "len", "parapet_volume": "vol", "sweep_length": "len", "sweep_volume": "vol", "reveal_length": "len", "reveal_volume": "vol",
+              "sloped_area": "area"}   # 경사 바닥의 윗면 넓이(W2 서른네 번째 PR)
 # 합계를 내는 필드(가산량). 폭·높이 같은 치수는 더하지 않는다
-ADDITIVE = ("count", "length", "perimeter", "area", "gross_area", "volume", "parapet_length", "parapet_volume", "sweep_length", "sweep_volume", "reveal_length", "reveal_volume")
+ADDITIVE = ("count", "length", "perimeter", "area", "gross_area", "volume", "parapet_length", "parapet_volume", "sweep_length", "sweep_volume", "reveal_length", "reveal_volume", "sloped_area")
 # 범주마다 쓸 수 있는 고유 필드(공통 필드 뒤에 붙는다)
 CATEGORY_FIELDS = {
     "walls": ("length", "height", "thickness", "area", "volume", "doors", "status", "sweep_length", "sweep_volume", "reveal_length", "reveal_volume"),   # 스윕·리빌(W2 서른한 번째 PR): 달린 벽만 값이 있다
     "doors": ("host", "width", "height", "sill", "offset", "area"),
     "windows": ("host", "width", "height", "sill", "offset", "area"),
-    "floors": ("thickness", "top_offset", "area", "perimeter", "volume", "openings"),
+    "floors": ("thickness", "top_offset", "area", "perimeter", "volume", "openings", "sloped_area", "slope_pct"),   # 경사 바닥(slab.slope.set, W2 서른네 번째 PR)만 값이 있다: area·volume 은 평면 투영 기준 그대로
     "roofs": ("form", "pitch", "thickness", "area", "volume", "parapet_length", "parapet_volume"),   # 파라펫 길이·부피: 평지붕 파라펫(W2 스물두 번째 PR)이 있을 때만 값이 있다
     "ceilings": ("thickness", "area", "volume", "width", "length", "height"),
     "finishes": ("thickness", "area", "volume", "width", "length", "height"),
@@ -72,7 +73,7 @@ CATEGORY_FIELDS = {
     "railings": ("height", "length", "rise"),
     "columns": ("width", "length", "height", "volume"),
     "beams": ("width", "depth", "length", "volume"),
-    "foundations": ("form", "width", "length", "thickness", "top_offset", "area", "perimeter", "volume", "openings", "host"),   # 구조 기초·기초 슬래브(slab.use = foundation, W2 스물아홉 번째 PR)
+    "foundations": ("form", "width", "length", "thickness", "top_offset", "area", "perimeter", "volume", "openings", "host", "sloped_area", "slope_pct"),   # 구조 기초·기초 슬래브(slab.use = foundation, W2 스물아홉 번째 PR)
     "rooms": ("number", "area", "perimeter", "height", "ceiling_height", "volume"),
     "elevators": ("width", "length", "rise"),
     "plumbing_fixtures": ("width", "length", "height", "volume"),
@@ -239,6 +240,9 @@ def element_row(g, e) -> dict:
             area -= sum(_poly_area(lp) for _o, _n, lp in vs)
         out.update(thickness=p["thickness"], top_offset=p["top_offset"], area=area, perimeter=_perimeter(p["boundary"]),
                    volume=area * p["thickness"], openings=len(p.get("openings", ())) + len(vs), ifc_class="IfcSlab")
+        if "slope" in p:   # 경사 바닥(W2 서른네 번째 PR): area·volume 은 평면 투영 기준 그대로(부피는 수직 두께 x 투영 넓이로 정확하다). 윗면의 실제 넓이 = 투영 넓이 x sqrt(1 + 기울기²)를 새 필드로. 수평 슬래브는 값이 없다
+            k = K.slab_slope_tan(p["slope"])
+            out.update(sloped_area=area * sqrt(1.0 + k * k), slope_pct=round(abs(k) * 100.0, 6))
         if lelev is not None:
             out["elevation"] = lelev + p["top_offset"]
     elif kind == "roof":

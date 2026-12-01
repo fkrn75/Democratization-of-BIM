@@ -275,7 +275,7 @@ def _parse_intent(kind: str, text: str) -> dict:
         if why:
             raise ValueError(f"솔리드가 올바르지 않다({why})")
     elif kind == "slab":
-        if set(p) - {"layers", "openings", "use", "fall", "drains", "parapet"} != {"name", "boundary", "thickness", "top_offset"} or not isinstance(p["boundary"], list) or not 3 <= len(p["boundary"]) <= 256:
+        if set(p) - {"layers", "openings", "use", "fall", "drains", "parapet", "slope"} != {"name", "boundary", "thickness", "top_offset"} or not isinstance(p["boundary"], list) or not 3 <= len(p["boundary"]) <= 256:
             raise ValueError("슬래브 params 가 다르다")
         pts = []
         for q in p["boundary"]:
@@ -322,6 +322,14 @@ def _parse_intent(kind: str, text: str) -> dict:
                 raise ValueError(f"슬래브가 올바르지 않다({why})")
         elif "fall" in p or "drains" in p or "parapet" in p:
             raise ValueError("물매·배수구·파라펫은 지붕 슬래브에만 있다")
+        if "slope" in p:   # 경사 바닥(W2 서른네 번째 PR): 경사 화살표(꼬리·머리·두 점의 오프셋)를 숫자로 맞춘 뒤 코어 행 검사
+            sl = p["slope"]
+            if not isinstance(sl, dict) or set(sl) != K.SLAB_SLOPE_KEYS or any(not isinstance(sl[k], list) or len(sl[k]) != 2 for k in ("tail", "head")):
+                raise ValueError("슬래브 경사 화살표가 올바르지 않다")
+            out["slope"] = {"tail": [_num(x) for x in sl["tail"]], "head": [_num(x) for x in sl["head"]], "tail_offset": _num(sl["tail_offset"]), "head_offset": _num(sl["head_offset"])}
+            why = K.row_params_error("slab", out)
+            if why:
+                raise ValueError(f"슬래브가 올바르지 않다({why})")
     elif kind == "space":
         if (set(p) - {"ceiling_height", "holes"} != {"name", "category", "boundary", "height"} or not isinstance(p["boundary"], list) or not 3 <= len(p["boundary"]) <= 256
                 or not isinstance(p["category"], str) or len(p["category"]) > 255):

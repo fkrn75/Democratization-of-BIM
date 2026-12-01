@@ -623,10 +623,26 @@ def slab_level(g, s):
 
 
 def slab_zrange(g, s):
-    """(밑면 z, 윗면 z) 절대 높이. 윗면 = 레벨 높이 + top_offset, 두께는 윗면에서 아래로."""
+    """(밑면 z, 윗면 z) 절대 높이. 윗면 = 레벨 높이 + top_offset, 두께는 윗면에서 아래로.
+    경사 바닥(slope, W2 서른네 번째 PR)은 (가장 낮은 밑면, 가장 높은 윗면)이다: 높이로 거르는 쪽(뷰 범위·샤프트·레벨 판정)이 보수적으로 쓴다."""
     p = el(g, s)["params"]
-    top = g.q(level_info, g.q(slab_level, s))[1] + p["top_offset"]
+    lv = g.q(level_info, g.q(slab_level, s))[1]
+    if "slope" in p:
+        from dobim_core import kinds as K
+        lo, hi = K.slab_top_range(p)
+        return (lv + lo - p["thickness"], lv + hi)
+    top = lv + p["top_offset"]
     return (top - p["thickness"], top)
+
+
+def slab_plane(g, s):
+    """경사 바닥의 윗면 평면 (a, b, c): 절대 z = a x + b y + c. 경사가 없으면 None(수평 슬래브는 이전과 같다)."""
+    p = el(g, s)["params"]
+    if "slope" not in p:
+        return None
+    from dobim_core import kinds as K
+    a, b, c = K.slab_top_plane(p)
+    return (a, b, c + g.q(level_info, g.q(slab_level, s))[1])
 
 
 # ---------------------------------------------------------------- 계단
@@ -1501,6 +1517,9 @@ def ifc_spec(g, e):
             spec["use"] = p["use"]
         if "parapet" in p:   # 파라펫: 슬래브에 집합한 IfcWall(PARAPET) 부속. 없으면 명세는 이전과 같다
             spec["parapet"] = (p["parapet"]["height"], p["parapet"]["thickness"])
+        if "slope" in p:   # 경사 바닥(W2 서른네 번째 PR): 윗면 평면 (a, b, c)(레벨 기준 z = a x + b y + c). 경사 화살표 자체는 의도로만 왕복한다. 없으면 명세는 이전과 같다
+            from dobim_core import kinds as _K
+            spec["plane"] = tuple(round(v, 12) + 0.0 for v in _K.slab_top_plane(p))
         return spec
     if kind == "roof":
         # 배치는 레벨 좌표계(원점·무회전)이고 처마 높이는 레벨 + base_offset 이므로 레벨 높이는 읽지 않는다

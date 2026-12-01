@@ -13,7 +13,7 @@
     door   center / jamb.start / jamb.end  호스트 축선 위 문 중심·문틀 양쪽  pt
            sill / head             문턱·문 상단 높이                       z
     level  elevation               레벨 높이                              z
-    slab   top / bottom            슬래브 윗면·밑면 높이(레벨 + top_offset, 두께는 아래로)  z
+    slab   top / bottom            슬래브 윗면·밑면 높이(레벨 + top_offset, 두께는 아래로. 경사 바닥은 최고 윗면·최저 밑면)  z
     space  ceiling                 공간의 천장(반자) 마감 높이(레벨 + ceiling_height). 천장 높이 입력이 없으면 target_deleted 고아  z
 
 요소 id 만으로 부족한 경우의 규칙:

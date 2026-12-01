@@ -614,10 +614,74 @@ def parapet_problem(p) -> str | None:
     return None
 
 
+# ---- 경사 바닥(W2 서른네 번째 PR, ARC-16): 경사 화살표(꼬리·머리 두 점 + 두 점의 윗면 높이 오프셋)가 슬래브 윗면을 평면으로 기울인다
+# 규약: 윗면 z(x, y) = 레벨 높이 + top_offset + 꼬리 오프셋 + (점 - 꼬리)·화살표 단위 방향 x 기울기. 아랫면 = 윗면 - 두께(두께는 수직으로 잰다: 경사 지붕과 같다).
+# 기울기 = (머리 오프셋 - 꼬리 오프셋) / 화살표 길이(올라가는 쪽이 양수). 입력은 오프셋·% ·각도 중 하나이고 저장은 항상 오프셋이다(왕복에서 값이 흔들리지 않는다).
+SLAB_SLOPE_MAX = 1.0 / 3.0        # 기울기 상한(rise/run): 경사로(ramp.create)의 거절선과 같다. 더 급하면 계단으로
+SLAB_SLOPE_WARN = 1.0 / 12.0      # 이보다 급하면 경고(경사로와 같은 장애인 편의시설 기준)
+SLAB_SLOPE_LEN_MIN = 100.0        # 화살표 길이 하한 mm(경사로 걸음선과 같다)
+SLAB_SLOPE_KEYS = frozenset(("tail", "head", "tail_offset", "head_offset"))
+
+
+def slab_slope_ok(v) -> bool:
+    """경사 화살표 = {"tail": [x,y], "head": [x,y], "tail_offset": mm, "head_offset": mm}(꼬리·머리 점의 윗면 높이가 top_offset 보다 높은 만큼)."""
+    return (isinstance(v, dict) and set(v) == SLAB_SLOPE_KEYS and _pt_ok(v["tail"]) and _pt_ok(v["head"])
+            and num_ok(v["tail_offset"]) and num_ok(v["head_offset"]))
+
+
+def slab_slope_tan(sl) -> float:
+    """경사 화살표의 기울기(rise/run, 올라가는 쪽이 양수). 화살표가 너무 짧으면 0."""
+    ln = sqrt((sl["head"][0] - sl["tail"][0]) ** 2 + (sl["head"][1] - sl["tail"][1]) ** 2)
+    return (sl["head_offset"] - sl["tail_offset"]) / ln if ln > 1e-9 else 0.0
+
+
+def slab_top_plane(p):
+    """슬래브 윗면의 평면 (a, b, c): 레벨 기준 z = a x + b y + c(top_offset 포함). 경사가 없으면 (0, 0, top_offset)."""
+    sl = p.get("slope")
+    if sl is None:
+        return (0.0, 0.0, float(p["top_offset"]))
+    dx, dy = sl["head"][0] - sl["tail"][0], sl["head"][1] - sl["tail"][1]
+    ln = sqrt(dx * dx + dy * dy)
+    k = (sl["head_offset"] - sl["tail_offset"]) / ln
+    a, b = k * dx / ln, k * dy / ln
+    return (a, b, float(p["top_offset"]) + sl["tail_offset"] - a * sl["tail"][0] - b * sl["tail"][1])
+
+
+def slab_top_range(p):
+    """슬래브 윗면의 레벨 기준 (최저 z, 최고 z). 평면의 극값은 경계 꼭짓점에 있다."""
+    a, b, c = slab_top_plane(p)
+    zs = [a * q[0] + b * q[1] + c for q in p["boundary"]]
+    return (min(zs), max(zs))
+
+
+def slab_slope_problem(p) -> str | None:
+    """경사 화살표가 쓸 수 있는가(안 되면 이유 문장): 지붕 슬래브·층 구성·파라펫과 함께 둘 수 없고, 길이·기울기가 범위 안이며, 꼬리·머리가 슬래브 위에 있다."""
+    sl = p["slope"]
+    if p.get("use") == "roof" or "parapet" in p:
+        return "지붕 슬래브(use=roof)는 경사 화살표를 둘 수 없다(배수 물매는 slab.fall)"
+    if "layers" in p:
+        return "층 구성이 있는 슬래브에는 경사 화살표를 둘 수 없다(층 구성을 먼저 떼세요)"
+    ln = sqrt((sl["head"][0] - sl["tail"][0]) ** 2 + (sl["head"][1] - sl["tail"][1]) ** 2)
+    if ln < SLAB_SLOPE_LEN_MIN:
+        return f"화살표는 {SLAB_SLOPE_LEN_MIN:g}mm 이상이어야 한다(현재 {ln:.1f}mm)"
+    k = slab_slope_tan(sl)
+    if abs(k) < 1e-9:
+        return "기울기가 0 이다(경사를 없애려면 slab.slope.clear)"
+    if abs(k) > SLAB_SLOPE_MAX + 1e-12:
+        return f"기울기가 너무 급하다({abs(k) * 100:.1f}%): {SLAB_SLOPE_MAX * 100:.1f}% 이하여야 한다(계단·경사로로)"
+    for nm in ("tail", "head"):
+        if point_in_polygon(sl[nm], p["boundary"]) < 0:
+            return f"{'꼬리' if nm == 'tail' else '머리'} 점이 슬래브 경계 밖에 있다"
+    return None
+
+
 def _slab_params(p):
     err = _check_opt("slab", p, {"name": _name, "boundary": _poly_pts_ok, "thickness": _pos, "top_offset": num_ok},
                      {"layers": layers_ok, "openings": lambda v: isinstance(v, list) and 1 <= len(v) <= SLAB_OPENINGS_MAX and all(_poly_pts_ok(o) for o in v),
-                      "use": lambda v: v in ("roof", "foundation"), "fall": fall_ok, "drains": _drains_ok, "parapet": parapet_ok})
+                      "use": lambda v: v in ("roof", "foundation"), "fall": fall_ok, "drains": _drains_ok, "parapet": parapet_ok,
+                      "slope": slab_slope_ok})
+    if err is None and "slope" in p and (why := slab_slope_problem(p)):
+        return f"slab.slope: {why}"
     if err is None and ("fall" in p or "drains" in p or "parapet" in p) and p.get("use") != "roof":
         return "slab.fall·slab.drains·slab.parapet 은 지붕 슬래브(use=roof)에만 둘 수 있다"
     if err is None and "drains" in p:

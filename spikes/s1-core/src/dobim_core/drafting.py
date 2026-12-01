@@ -534,6 +534,9 @@ def plan_spot_z(g, lv, cut, x, y):
             if K.point_in_polygon((x, y), p["boundary"]) < 0 or any(K.point_in_polygon((x, y), o) == 1 for o in p.get("openings", ())):
                 continue
             z = base + p["top_offset"]
+            if "slope" in p:   # 경사 바닥(W2 서른네 번째 PR): 점 (x, y) 에서의 윗면 높이
+                pa, pb, pc = K.slab_top_plane(p)
+                z = base + pa * x + pb * y + pc
         else:
             geo = K.roof_geom(p)
             zs = [a * x + b * y + c for fc, (a, b, c) in zip(geo["faces"], geo["planes"]) if K.point_in_polygon((x, y), [q[:2] for q in fc]) >= 0]

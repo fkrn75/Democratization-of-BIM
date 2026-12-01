@@ -1443,6 +1443,9 @@ def plan_slab_parts(g, v, s):
         for o in holes:
             segs += [("symbol", a[0], a[1], b[0], b[1]) for a, b in _hole_x(o)]
         return (tuple(segs), ())
+    if info[0] - EPS <= cfg[2] <= info[1] + EPS and g.q(Q.slab_plane, s) is not None:   # 경사 바닥(W2 서른네 번째 PR): 절단 높이가 윗면·아랫면 사이를 지나는 띠만 절단선·채움이다
+        segs, fills = g.q(_plan_slab_sloped_cut, v, s)
+        return (segs + g.q(plan_slope_marks, v, s)[0], fills)
     if info[0] - EPS <= cfg[2] <= info[1] + EPS:
         poly = info[2]
         n = len(poly)
@@ -1458,6 +1461,7 @@ def plan_slab_parts(g, v, s):
             segs += [("proj", o[i][0], o[i][1], o[(i + 1) % m][0], o[(i + 1) % m][1]) for i in range(m)]
             segs += [("symbol", a[0], a[1], b[0], b[1]) for a, b in _hole_x(o)]
         segs += g.q(plan_roof_marks, v, s)[0]   # 지붕 슬래브(use=roof)만 윤곽·물매 화살표·배수구가 더해진다
+        segs += g.q(plan_slope_marks, v, s)[0]   # 경사 바닥(W2 서른네 번째 PR)만 경사 화살표가 더해진다(수평 슬래브는 빈 튜플)
         if Q.el(g, s)["params"].get("use") == "foundation":   # 기초 슬래브(W2 스물아홉 번째 PR, 매트 기초): 바닥 아래라 평면 외곽을 숨은선(파선)으로 그린다(기초와 같다)
             ring = info[2]
             for i in range(len(ring)):
@@ -1473,6 +1477,102 @@ def plan_slab_parts(g, v, s):
         if segs:
             return (tuple(segs), fills)
     return ((), ())
+
+
+# ---- 경사 바닥(W2 서른네 번째 PR, ARC-16): 슬래브 윗면이 평면 z = a x + b y + c(절대 높이, queries.slab_plane)로 기울고 아랫면은 두께만큼 수직으로 아래다.
+#   평면: 절단 높이가 아랫면 <= 절단 <= 윗면인 띠(볼록 조각마다 평면으로 자른 것)를 절단선·절단 채움으로. 경사 화살표(올라가는 쪽을 향함)와 "경사 N%" 문자(symbol)
+#   단면: 절단면과 경계의 교차 구간마다 기운 윗면·아랫면을 가진 사각형(절단 띠). 입면·단면 모서리는 기운 선(_visible_slanted)
+#   가림: 윗면 높이 조각(최대 SLAB_SLICES_MAX 개)마다 {윗면 >= 조각 아랫면, 윗면 - 두께 <= 조각 윗면}인 볼록 다각형 기둥(경사 지붕 판과 같은 방식)
+SLAB_SLICES_MAX = 64   # 경사 바닥 가림 조각의 높이 조각 수 상한(조각 하나의 높이는 max(0.5mm, 범위 / 64))
+
+
+def _plan_slab_sloped_cut(g, v, s):
+    """경사 바닥을 절단 높이 평면으로 자른 띠: (선분들(cut), 채움 다각형들). 경계·구멍 윤곽 선분을 {윗면 >= 절단 >= 아랫면}인 구간만 남기고, 볼록 조각마다 같은 띠로 자른 다각형이 채움이다."""
+    cfg = g.q(view_cfg, v)
+    info = g.q(slab_info, s)
+    a, b, c = g.q(Q.slab_plane, s)
+    t = Q.el(g, s)["params"]["thickness"]
+    cut = cfg[2]
+    segs = []
+    for ring in (info[2], *info[3]):
+        n = len(ring)
+        for i in range(n):
+            p, q = ring[i], ring[(i + 1) % n]
+            t0, t1 = 0.0, 1.0
+            for fp, fq in ((a * p[0] + b * p[1] + c - cut, a * q[0] + b * q[1] + c - cut),   # 윗면 높이 - 절단 >= 0
+                           (cut + t - (a * p[0] + b * p[1] + c), cut + t - (a * q[0] + b * q[1] + c))):   # 절단 - 아랫면 >= 0
+                if fp >= 0.0 and fq >= 0.0:
+                    continue
+                if fp < 0.0 and fq < 0.0:
+                    t0, t1 = 1.0, 0.0
+                    break
+                u = fp / (fp - fq)
+                if fp < 0.0:
+                    t0 = max(t0, u)
+                else:
+                    t1 = min(t1, u)
+            if t1 - t0 > 1e-12:
+                x0, y0, x1, y1 = p[0] + t0 * (q[0] - p[0]), p[1] + t0 * (q[1] - p[1]), p[0] + t1 * (q[0] - p[0]), p[1] + t1 * (q[1] - p[1])
+                if (x1 - x0) ** 2 + (y1 - y0) ** 2 > SEG_MIN * SEG_MIN:
+                    segs.append(("cut", x0, y0, x1, y1))
+    fills = []
+    for tri in g.q(slab_tris, s):
+        poly = _clip_half(list(tri), a, b, c - cut)
+        if len(poly) >= 3:
+            poly = _clip_half(poly, -a, -b, cut + t - c)
+        if len(poly) >= 3 and abs(_area2(poly)) > 2 * EPS:
+            fills.append(tuple(poly))
+    return (tuple(segs), tuple(fills))
+
+
+def plan_slope_marks(g, v, s):
+    """평면의 경사 바닥 하나: (선분들, 문자들). 올라가는 쪽을 향한 경사 화살표(symbol, 꼬리~머리 전체 길이)와 "경사 N%" 문자.
+    절단 높이가 슬래브 최저 밑면 아래인 평면(슬래브가 절단면 위)이나 반사 천장 평면에는 그리지 않는다. 수평 슬래브는 빈 값."""
+    cfg = g.q(view_cfg, v)
+    info = g.q(slab_info, s)
+    if cfg is None or cfg[0] != "plan" or info is None or is_rcp(cfg) or cfg[2] < info[0] - EPS or g.q(Q.slab_plane, s) is None:
+        return ((), ())
+    sl = Q.el(g, s)["params"]["slope"]
+    k = K.slab_slope_tan(sl)
+    (tx, ty), (hx, hy) = (sl["tail"], sl["head"]) if k >= 0 else (sl["head"], sl["tail"])   # 항상 올라가는 쪽을 가리킨다
+    ln = sqrt((hx - tx) ** 2 + (hy - ty) ** 2)
+    sc = cfg[4]
+    dx, dy = (hx - tx) / ln, (hy - ty) / ln
+    segs = [("symbol", tx, ty, hx, hy)]
+    hl = min(ln * 0.25, ROOF_ARROW_LEN * sc * 0.25)
+    bc, bs = ROOF_ARROW_BARB
+    for sg in (1.0, -1.0):   # 화살촉: 진행 방향 뒤로 +-20도 벌어진 두 선(경사 지붕과 같다)
+        ux, uy = -dx, -dy
+        segs.append(("symbol", hx, hy, hx + (ux * bc - sg * uy * bs) * hl, hy + (sg * ux * bs + uy * bc) * hl))
+    txt = f"경사 {round(abs(k) * 100.0, 6):g}%"
+    cx, cy = (tx + hx) / 2.0, (ty + hy) / 2.0
+    lx, ly = _arrow_label_pos(cx, cy, dx, dy, txt, sc)
+    return (tuple(segs), ((lx, ly, txt, LABEL_SUB_H, "middle"),))
+
+
+def slab_solid_slices(g, s):
+    """경사 바닥의 속이 찬 부피를 높이 조각으로: ((z0, z1, 평면 볼록 다각형), ...). 조각의 다각형은 {윗면 >= 조각 아랫면, 윗면 - 두께 <= 조각 윗면}: 조각의 높이 구간 어디서든
+    슬래브가 덮는 자리의 합집합이다(경사 지붕 판 roof_solid_slices 와 같은 보수적 방식: 가장자리 접촉도 가린 것으로 친다). z 는 이음매가 새지 않게 조금 겹친다."""
+    info = g.q(slab_info, s)
+    pl = g.q(Q.slab_plane, s)
+    if info is None or pl is None:
+        return ()
+    a, b, c = pl
+    t = Q.el(g, s)["params"]["thickness"]
+    zlo, zhi = info[0], info[1]
+    n = max(1, min(SLAB_SLICES_MAX, int((zhi - zlo) / ROOF_SOLID_PIECE_MM + 1.0 - 1e-9)))
+    h = (zhi - zlo) / n
+    out = []
+    for tri in g.q(slab_tris, s):
+        xy = list(tri)
+        for i in range(n):
+            z0, z1 = zlo + h * i, zlo + h * (i + 1)
+            poly = _clip_half(xy, a, b, c - z0)
+            if len(poly) >= 3:
+                poly = _clip_half(poly, -a, -b, z1 + t - c)
+            if len(poly) >= 3 and abs(_area2(poly)) > 2 * EPS:
+                out.append((z0 - 2 * EPS, z1 + 2 * EPS, tuple(poly)))
+    return tuple(out)
 
 
 def slab_parapet(g, s):
@@ -1561,6 +1661,16 @@ def _slab_vpieces(g, v, s):
     info = g.q(slab_info, s)
     if info is None or cfg is None or cfg[0] == "plan":
         return ()
+    if g.q(Q.slab_plane, s) is not None:   # 경사 바닥(W2 서른네 번째 PR): 높이 조각마다 볼록 기둥(경사 지붕 판과 같다)
+        out = []
+        for z0, z1, poly in g.q(slab_solid_slices, s):
+            sw = [_sw(cfg, p) for p in poly]
+            if _area2(sw) < 0:
+                sw.reverse()
+            sw = _clip_w(sw, cfg[7], cfg[8])
+            if len(sw) >= 3 and _area2(sw) > 2 * EPS:
+                out.append((z0, z1, tuple(sw)))
+        return tuple(out)
     out = []
     for tri in g.q(slab_tris, s):
         sw = [_sw(cfg, p) for p in tri]
@@ -1598,6 +1708,26 @@ def slab_cut_rects(g, v, s):
     if info is None or cfg is None or cfg[0] == "plan" or not cfg[9]:
         return ()
     near = cfg[7]
+    pl = g.q(Q.slab_plane, s)
+    if pl is not None:   # 경사 바닥(W2 서른네 번째 PR): 교차점마다 (s, 윗면 z)를 모아 기운 윗면·아랫면의 사각형을 만든다
+        t = Q.el(g, s)["params"]["thickness"]
+        cx = []
+        for ring in (info[2], *info[3]):
+            pts = [_sw(cfg, p) for p in ring]
+            n = len(pts)
+            for i in range(n):
+                a, b = pts[i], pts[(i + 1) % n]
+                if (a[1] <= near) != (b[1] <= near):
+                    u = (near - a[1]) / (b[1] - a[1])
+                    wx, wy = ring[i][0] + u * (ring[(i + 1) % n][0] - ring[i][0]), ring[i][1] + u * (ring[(i + 1) % n][1] - ring[i][1])
+                    cx.append((a[0] + u * (b[0] - a[0]), pl[0] * wx + pl[1] * wy + pl[2]))
+        cx.sort()
+        out = []
+        for i in range(0, len(cx) - 1, 2):
+            (s0, z0), (s1, z1) = cx[i], cx[i + 1]
+            if s1 - s0 > EPS:
+                out.append(((s0, z0 - t), (s1, z1 - t), (s1, z1), (s0, z0)))
+        return tuple(out)
     xs = []
     for ring in (info[2], *info[3]):   # 구멍 둘레도 같은 짝수-홀수 규칙으로 센다(구멍 안 구간은 빠진다)
         pts = [_sw(cfg, p) for p in ring]
@@ -1640,7 +1770,16 @@ def slab_vedges(g, v, s):
     pts = [_sw(cfg, p) for p in poly]
     n = len(pts)
     raw = []
-    for i in range(n):
+    pl = g.q(Q.slab_plane, s)
+    if pl is not None:   # 경사 바닥(W2 서른네 번째 PR): 꼭짓점마다 윗면 높이가 다르다. 위·아랫면 둘레는 기운 선, 수직 모서리는 아랫면에서 윗면까지
+        t = Q.el(g, s)["params"]["thickness"]
+        top = [pl[0] * p[0] + pl[1] * p[1] + pl[2] for p in poly]
+        for i in range(n):
+            a, b = pts[i], pts[(i + 1) % n]
+            raw.append(((a[0], a[1], top[i] - t), (a[0], a[1], top[i])))
+            raw.append(((a[0], a[1], top[i]), (b[0], b[1], top[(i + 1) % n])))
+            raw.append(((a[0], a[1], top[i] - t), (b[0], b[1], top[(i + 1) % n] - t)))
+    for i in range(n if pl is None else 0):
         a, b = pts[i], pts[(i + 1) % n]
         raw.append(((a[0], a[1], zb), (a[0], a[1], zt)))
         for z in (zb, zt):
@@ -1703,9 +1842,10 @@ def slab_lines(g, v, s):
         occ.extend(g.q(_roof_solid_vpieces, v, rf))
     lines = []
     fo = g.q(_fview, v)   # 외래 요소가 저작 선을 가린다(IO-04 4차). 뷰에 외래 요소가 없으면 None 이라 값은 이전과 같다
+    vis = visible_parts if g.q(Q.slab_plane, s) is None else _visible_slanted   # 경사 바닥(W2 서른네 번째 PR)의 모서리는 기운 선이다
     if occ:
         for e0, e1 in g.q(slab_vedges, v, s):
-            for t0, t1 in _fvis(fo, e0, e1, visible_parts(e0, e1, occ)):
+            for t0, t1 in _fvis(fo, e0, e1, vis(e0, e1, occ)):
                 lines.append(("proj", e0[0] + t0 * (e1[0] - e0[0]), e0[2] + t0 * (e1[2] - e0[2]),
                               e0[0] + t1 * (e1[0] - e0[0]), e0[2] + t1 * (e1[2] - e0[2])))
     if cfg[9]:
@@ -3156,6 +3296,7 @@ def view_labels(g, v):
     if cfg[0] == "plan":
         for sl in g.q(scope_slabs, v):
             out.extend(g.q(plan_roof_marks, v, sl)[1])   # 지붕 슬래브의 물매 문자(지붕이 아니면 없다)
+            out.extend(g.q(plan_slope_marks, v, sl)[1])   # 경사 바닥의 경사 문자(W2 서른네 번째 PR, 수평 슬래브는 없다)
         for e in g.q(scope_elevators, v):
             out.extend(g.q(plan_elevator_labels, v, e))
         for rf in g.q(scope_roofs, v):
@@ -6349,7 +6490,7 @@ VIEW_SCOPED = frozenset({view_cfg, scope_walls, view_omitted, plan_pieces, plan_
                          vcut_rects, _vcut_top, vedges, vwall_lines, _bridges, _wall_occ_boxes, vnbrs_front, _other_occ_boxes, view_lines, view_fills,
                          scope_fams, plan_fam_parts, _fam_vpieces, vfam_bbox, vfam_cut_rects, vfam_edges, vfam_nbr_pieces, fam_lines,
                          scope_solids, _solid_vpieces, solid_lines, _occ_index, plan_wall_glazing,
-                         vfam_hosted_edges, scope_slabs, plan_slab_parts, _slab_vpieces, slab_vbbox, slab_cut_rects, slab_vedges, slab_nbr_walls, slab_lines,
+                         vfam_hosted_edges, scope_slabs, plan_slab_parts, plan_slope_marks, _plan_slab_sloped_cut, _slab_vpieces, slab_vbbox, slab_cut_rects, slab_vedges, slab_nbr_walls, slab_lines,
                          scope_stairs, scope_railings, railing_lines, scope_elevators, elevator_lines, plan_elevator_labels, plan_roof_marks, scope_roofs, _roof_vpieces, _roof_solid_vpieces, roof_cut_rects, roof_plan_parts, roof_lines, plan_stair_parts, _stair_vpieces, stair_vbbox, stair_cut_rects, stair_vedges, stair_nbr_walls, stair_lines,
                          scope_spaces, plan_space_labels, view_labels, site_lines, site_labels, site_dims, _elev_signs, site_sign_lines, site_sign_labels, _site_sec, _gl_z, site_section_lines, site_section_labels, vwall_hidden, view_hidden_lines, plan_fire_lines, plan_fire_labels, elev_finish, view_opts, view_dims, view_dim_labels,
                          grid_marks, view_grid_lines, view_grid_labels,

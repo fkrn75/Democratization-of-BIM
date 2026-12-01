@@ -101,6 +101,7 @@ def _el_parts(g, v, cfg, kind, e):
         fills.extend(g.q(D.plan_slab_parts, v, e)[1] if plan else g.q(D.slab_cut_rects, v, e))
         if plan:
             texts.extend(g.q(D.plan_roof_marks, v, e)[1])
+            texts.extend(g.q(D.plan_slope_marks, v, e)[1])   # 경사 바닥의 경사 문자(W2 서른네 번째 PR)
     elif kind == "stair":
         lines.extend(g.q(D.stair_lines, v, e))
         if not plan:

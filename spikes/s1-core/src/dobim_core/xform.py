@@ -124,6 +124,8 @@ def slab(p: dict, xf: Xf) -> dict:
         q["drains"] = _pts(xf, p["drains"], keep_order=True)
     if "fall" in p:
         q["fall"] = dict(p["fall"], dir=xf.ang(p["fall"]["dir"]))
+    if "slope" in p:   # 경사 바닥(W2 서른네 번째 PR): 화살표의 꼬리·머리를 같은 변환으로 옮긴다(높이 오프셋은 그대로: 강체 변환·대칭에서 기울기가 보존된다)
+        q["slope"] = dict(p["slope"], tail=xf.pt(*p["slope"]["tail"]), head=xf.pt(*p["slope"]["head"]))
     return q
 
 
