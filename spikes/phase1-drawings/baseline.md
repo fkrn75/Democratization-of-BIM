@@ -3982,3 +3982,89 @@ Revit 은 참조 평면(Reference Plane: 이름 붙은 무한 평면. 평면도�
 - 놓인 솔리드가 평면에 놓였는지는 만들 때·고칠 때의 형상(1mm 허용)으로 본다. 병합(merge)으로 평면이 지워져 고아가 된 호스트는 가두지 않는다(그 솔리드는 자유롭게 옮길 수 있다).
 - 평면 이름 문자는 선 끝 바깥에 한 번이다(두 끝 표기·말풍선·방향 화살표·크기 조절 없음). 파선 색은 등급 symbol(회색)이고 녹색은 가시성 재정의로 낸다. 평면 뷰의 작업 평면 격자 표시·작업 평면 보기 창은 GUI PR(동작 표 항목만).
 - 다음 PR 제안: 수평 참조 평면·레벨 연동, 정렬 잠금과 치수 잠금, 자립 패밀리 인스턴스의 host_plane, 요소 면 작업 평면.
+
+
+## 92. W2 서른세 번째 PR: 모델 선·모델 문자 ARC-45 (2026-12-01, 브랜치 phase2/w2-model-lines)
+
+Revit 은 모델 선(Model Line: 3D 모델에 속하는 선. 작업 평면 위에 그리고 모든 뷰에 보인다. 뷰 하나에만 속하는 상세 선(Detail Line)과 다르다)과 모델 문자(Model Text: 작업 평면 위의 3D 글자, 두께(깊이)가 있어 입면·3D 에 보인다)를 둔다. 요구 원본은 revit-feature-gap.md 의 ARC-45(없음: "3D 선·문자"). 시험은 `tests/test_w2_model_lines.py`(함수 37개, 합성 좌표).
+
+### 92.1 기존 규약 조사
+- 이전 동작(재현 시험 test_02): 레지스트리 328개에 modelline·modeltext 계열이 없었다. 선을 그리는 방법은 뷰에 속한 2D 작도 `draft.*`(27단계)뿐이었다: 좌표가 그 뷰의 2D 좌표(평면 x,y / 단면·입면 s,z)라 그린 뷰에만 있고, 같은 자리의 다른 뷰·단면·입면에는 나오지 않는다. 문자도 draft 문자(뷰 2D)뿐이었다.
+- 재사용한 규약: (1) 선 스타일: draft 의 굵기 이름 thin·fine·medium 과 선종류 6가지(continuous·dashed·hidden·center·dashdot·dotted, 마디 `drafting.LINETYPE_MM`)를 그대로 쓰고, 굵기는 기존 선 등급 hatch·proj·symbol(0.09·0.18·0.25mm)에 대응시킨다(새 등급 없음). 선종류는 경로를 따라 미리 나눈 실선 조각이라 SVG·PDF·DXF·PNG·시트가 같은 표현이다. (2) 91절 작업 평면 규약: 놓인 참조 평면을 `host_plane` 으로 가리키고, 평면을 바꾸는 커맨드가 같은 트랜잭션에서 같은 강체 변환(`xform.plane_motion`)을 적용하며, 평면에서 1mm 넘게 떨어지게 옮기기는 거절한다. 평면을 지우면 그 자리에 굳는다. (3) 통심선·참조 평면의 비 IFC 의도 요소 짜임(DoBIM_Defs 왕복, 범주 가시성, view_scene 요소별 그룹). (4) 솔리드의 레벨 기준 z·소속 관계 `on_level`.
+
+### 92.2 저장과 형상 규약
+- 새 종류 `modelline`(비 IFC 의도 요소, family_id `model.line`, 순서 6). params = name(1~64자, 유일하지 않아도 된다)·shape(`line` 2점·`arc` 시작·호 위의 한 점·끝 3점·`polyline` 2~256점)·pts([x, y, z] mm, z 는 소속 레벨 높이 기준)·level·weight(thin·fine·medium)·linetype + 선택 closed(3점 이상 꺾은선을 닫을 때만 True)·host_plane(놓인 참조 평면 id). 호는 세 점으로 정하고(일직선·반지름 1e7 초과는 거절) 도면에서 5도마다 나눈다.
+- 새 종류 `modeltext`(비 IFC 의도 요소, family_id `model.text`). params = name·text(한 줄 1~255자, 제어 문자·공백만 거절)·pos(글줄 기준점: 정렬이 가리키는 밑선의 점)·angle(읽는 방향, 도 [0, 360))·height(글자 높이 1~10000mm)·depth(깊이 0.5~10000mm)·align(left·center·right)·level + 선택 vertical(수직 평면 글자일 때만 True)·material(재료 이름 표기)·host_plane. 레벨 평면의 글자는 누워 있고(위 = 읽는 방향의 왼쪽, 정면 = +z), 참조 평면의 글자는 서 있다(위 = +z, 읽는 방향 = 평면 방향 또는 반대(reverse), 정면 = 읽는 방향의 오른쪽). 깊이는 정면 쪽으로 쌓인다(뒷면이 작업 평면).
+- 소속: 두 종류 모두 `level` 을 params 와 관계 `on_level` 둘로 가진다(refs 표 ("level","id","on_level")): 솔리드와 같은 z 기준이고, 레벨에 모델 선·문자가 있으면 레벨을 지울 수 없다(기존 `벽이 있는 레벨` 규칙). 레벨 평면의 높이는 레벨 위 mm 이고 레벨 높이를 바꾸면 따라간다(솔리드와 같다).
+- 입력 좌표는 평면 좌표다: 레벨 평면 [x, y] + offset(높이), 참조 평면 [평면 시작점에서 잰 길이 u, 레벨 위 높이]. 저장은 세계 좌표다. 목록은 평면 좌표로 돌려준다.
+- 글 너비: 글꼴 파일을 읽지 않는다(새 의존성 없이 결정적). 글자 높이를 1em 으로 보고 전각(한글·한자·전각)은 1.0, 공백·i·l·. 등 0.3, 대문자·숫자 0.62, m·w·@ 0.8, 그 밖 0.52. 3D 몸체는 외곽 상자(너비 x 글자 높이 x 깊이)다: 글자 윤곽 메시를 만들려면 글꼴 파일(외부 자료)이 필요해 이번 PR 은 외곽 상자만 한다(92.5·92.11).
+- refs 표: modelline·modeltext 의 level → level, host_plane → refplane(병합의 id 옮기기·가져오기 종류 검사가 쓴다). 관계 on_level 의 시작 종류에 두 종류를 더했다.
+
+### 92.3 명령
+- `modelline.create`(level, shape·pts·closed·offset, host_plane | work_view, weight·linetype)·`set`(이름·점·모양·높이·스타일, 놓인 평면은 그대로)·`move`(ids, dx·dy·dz)·`delete`·`list`(level·host_plane 으로 거름). `modeltext.create`(level, text·at·offset·angle | reverse, height·depth·align·material, host_plane | work_view)·`set`·`move`·`delete`·`list`(평면 좌표 기준점·글 너비·외곽 상자 꼭짓점). 모두 레지스트리 명령이라 CLI·MCP 가 같다(tools/parity.py 예시와 준비 추가). 복사·회전·대칭·원형 배열은 `element.copy·rotate·mirror·array_radial`(EDIT_KINDS 에 두 종류를 더했다: 91절 refplane 과 같은 방식).
+- 작업 평면: 만들 때 `host_plane`(참조 평면 id) 또는 `work_view`(그 뷰의 현재 작업 평면: 91.3 `workplane.set`, solid.create 와 같은 `resolve_host`) 또는 둘 다 없이 레벨 평면. 놓을 때 모든 점이 평면 위(1mm 허용)이고 평면 수직 범위(zr)와 높이가 겹쳐야 한다.
+- 상세 선(draft) ↔ 모델 선 변환은 이번 PR 에 없다(선택 항목). 차이: draft 는 한 뷰의 2D 좌표 + 층 스타일 + 뷰가 지워지면 함께 지워진다. 모델 선은 3D 좌표 + 자체 스타일 + 모든 뷰에 보이고 뷰를 지워도 남는다.
+
+### 92.4 호스트 추종과 대상 요소 종류
+- 91.4 와 같은 규약: 평면에 놓인 모델 선·문자는 `refplane.set·move`, `element.rotate·mirror·copy·array_radial`(평면을 고르면 함께 간다·복사하면 새 평면에 놓인 복사본)이 같은 트랜잭션에서 옮긴다(`commands_refplane.follow` 가 솔리드·모델 선·모델 문자에 `xform.params` 의 같은 변환을 적용). 모델 문자는 기준점과 읽는 방향 angle 을 같은 변환으로 옮기므로 평면이 돌면 글도 돈다(대칭이면 읽는 방향이 반사되고 글은 거울상이 아니라 읽을 수 있게 남는다. 정면은 읽는 방향의 오른쪽 규칙을 따른다).
+- 평면에서 떨어지는 `modelline.move`·`modeltext.move`·평면 없이 선·글만 하는 `element.rotate·mirror·copy` 는 거절한다(평면을 따라 미끄러지는 것은 된다). 평면 수직 범위를 놓인 것이 벗어나게 바꾸는 것도 거절한다.
+- 평면을 지우면(`refplane.delete`·`element.delete`) 놓인 모델 선·문자는 호스트만 떼고 그 자리에 굳는다(응답 `model_frozen`). 굳은 수직 글자는 vertical 을 그대로 가져 서 있다. 되돌리면 모두 돌아온다. 호스트 없는 수직 글자의 `at` 은 평면 좌표가 없어 `modeltext.move` 로 옮긴다.
+- 대상 표(91.4 의 "모델 선·모델 텍스트: 해당 없음"을 이번 PR 에서 채웠다):
+
+| 종류 | 평면에 놓기(host_plane) | 이유 |
+|---|---|---|
+| 일반 솔리드 | 한다(91절) | |
+| 모델 선·모델 문자 | 한다(이번 PR: 만들 때 호스트를 정한다) | 점·기준점·방향이 평면 좌표 값이라 `xform` 의 같은 변환을 쓴다 |
+| 기존 모델 선·문자를 나중에 평면에 놓기·떼기 | 안 한다(다음 PR) | `refplane.host·unhost` 는 솔리드만이다. 평면을 지우면 굳는 것은 한다 |
+
+### 92.5 도면·가시성·내보내기
+- 평면: 뷰 범위 [min(절단 높이 - 보이는 깊이, 뷰 레벨 높이), 절단 높이] 안의 부분만 평면 투영한다(경사로의 `_plan_lo` 와 같은 규약: Revit 뷰 범위의 기본 아래 끝이 뷰 레벨이라 레벨 평면에 그린 선·글이 기본 보이는 깊이 300mm 에서도 자기 레벨 평면도에 보인다). 수직 선은 한 점이라 평면에서 선이 없다. 다른 요소가 가리지 않는다. 반사 천장 평면·면적 평면·배치도·범례·제도 뷰에는 그리지 않는다(솔리드와 같다).
+- 단면·입면: 보는 방향 투영. 단면은 보이는 깊이 안만, 벽·슬래브·솔리드 등이 앞에서 가리는 부분(문 개구부로 비치는 구간 포함)은 솔리드 모서리와 같은 가림 판정(`_occ_index`·`_vis`·외래 가림 `_fvis`)으로 숨긴다. 보는 방향과 나란한 선은 한 점이라 없다.
+- 모델 문자: 외곽 상자 12 모서리를 같은 방식으로 투영(proj 등급)하고, 글이 정면에서 바르게 읽히면 글을 도면 문자로 더한다: 평면 = 누운 글자의 읽는 방향이 +x(0.5도 안, 도면 문자에 회전이 없다), 단면·입면 = 수직 글자의 읽는 방향이 뷰의 오른쪽과 1도 안이고 밑선이 조금이라도 보일 때. 글 높이는 용지 mm = 글자 높이 / 축척. 반대쪽에서 보거나 회전·기운 글자는 상자 외곽선만 그린다.
+- 등급을 새로 만들지 않았다(hatch·proj·symbol 재사용): STYLE·DXF 층·시트 범례·뷰 가시성 굵기표를 건드리지 않아 SVG·PDF·DXF·시트가 같은 표현이다(시험). 더 굵은 선·색은 가시성 재정의(`view.vg.set category=modelline|modeltext`)로 낸다.
+- 가시성 범주 `modelline`·`modeltext`(범주마다 따로 끄고 켠다, 뷰 템플릿·종속 뷰·복제 포함). 필터 대상은 아니다(요소 필드가 없다). GUI 장면(scene)은 요소별 그룹 `modelline`·`modeltext` 로 낸다.
+- 부속 모듈 `drawing_model.py`(drawing 이 끝에서 불러들인다: drawing_refplane 과 같은 짜임). 없으면 질의는 개수 입력만 읽고 빈 값이라 도면은 이전과 같다(기준 도면 183 파일 바이트 같음). 3D 뷰어는 아직 없다(VIS-01, 웨이브 2-A): 3D 표현의 입력으로 `modeltext.list` 가 외곽 상자 꼭짓점 8개(절대 높이)를 돌려준다.
+
+### 92.6 일람표·태그
+- 일람표 대상이 아니다. Revit 도 모델 선의 범주(선)에는 일람표를 만들 수 없다(수량·재료가 없는 선). 모델 문자는 수량 대신 글만 있어 이번 PR 은 일람표 범주에 더하지 않는다(일람표 범주·필드·개수는 그대로: 시험). 태그 대상도 아니다. `model.stats` 의 counts 에 `modelline`·`modeltext` 가 쓸 때만 더해진다.
+
+### 92.7 IFC 매핑(스키마로 확인)
+- ifcopenshell 0.9.0.post1 의 IFC4·IFC2X3 선언을 읽어 확인(schema-check): `IfcAnnotation`(IfcProduct)은 두 스키마 모두 있고 속성이 GlobalId·OwnerHistory·Name·Description·ObjectType·ObjectPlacement·Representation 뿐이다(PredefinedType 없음). 선 형상은 `IfcPolyline`·`IfcTrimmedCurve`·`IfcCompositeCurve` 가 두 스키마에 있지만 `IfcIndexedPolyCurve` 는 IFC4 에만 있다. 글은 `IfcTextLiteralWithExtent` 가 두 스키마에 있다. `IfcBuildingElementProxy`(IfcBuildingElement)는 두 스키마에 있다(PredefinedType 은 IFC4, CompositionType 은 IFC2X3).
+- 그래도 이번 PR 은 모델 선·문자를 **IFC 요소로 투영하지 않는다**(형상 없는 의도 요소): IfcAnnotation·IfcBuildingElementProxy 로 투영하면 (1) 임의 평면의 3D 곡선·상자를 두 스키마 형상으로 만드는 투영과 (2) 가져올 때 이 클래스를 의도로 되살리는 일(지금 둘 다 외래 요소로 들어와 요소 수·간섭·외래 도면 경로에 섞인다)을 함께 정해야 하는데, 이 범위는 별도 PR 이 맞다. 정의는 통심선·참조 평면처럼 IfcProject 의 속성셋 `DoBIM_Defs` 의 속성 하나(이름 = 요소 id)로 왕복한다. IFC4·IFC2X3 모두 제품·클래스 집합이 그대로다(시험: 제품 수·클래스 같음, IfcAnnotation·IfcGrid 없음).
+- 가져오기: 정의의 `level` 이 파일의 저작 레벨이 아니면 되살리지 않고 이유를 알린다(소속 없는 3D 요소는 놓을 곳이 없다). `host_plane` 이 되살린 참조 평면을 가리키지 않으면 호스트만 떼고(경고) 형상은 남긴다. 소속 레벨 관계 `on_level` 은 정의의 level 에서 되살린다. 왕복 해시·재내보내기 바이트가 같다(시험).
+- 쓰면 DoBIM_Defs 에 속성이 늘어난다(의도한 변화). 쓰지 않으면 IFC 에 달라지는 것이 없다.
+
+### 92.8 하위호환·기준 변화
+- 저장 형식: 새 종류 modelline·modeltext(쓸 때만 생긴다). 새 커맨드 10개, 동작 표 항목 2개, 가시성 범주 2개. `refplane.list` 항목에 `hosted_lines`·`hosted_texts`(있을 때만), `refplane.delete` 응답에 `model_frozen`(있을 때만)이 더해진다. 쓰지 않은 프로젝트의 저장·도면·IFC·일람표는 그대로다(기준 도면 183 파일 바이트 같음, 만들었다 지우면 의도·IFC·파생값 해시가 처음과 같음: 시험).
+- 의도한 동작 변화(기존 시험 기준값을 바꾼 곳): tests/test_integration_g1.py 의 "모든 종류를 한 프로젝트에서 만들기"에 모델 선·문자 줄을 더했다. 회귀 기준값(C-4 코퍼스·골든)은 바꾸지 않았다.
+
+### 92.9 검증
+- 새 시험 `tests/test_w2_model_lines.py`(함수 37개): 순수 규칙(모델 선·문자 검사·3점 원호·글 너비·외곽 상자·읽는 방향·강체 변환), 재현(상세 선은 한 뷰에만), 만들기·거절 사례·고치기·옮기기·지우기·목록·레벨 삭제 막기, 도면(평면 뷰 범위·선 스타일 굵기·선종류 마디·꺾은선 닫기·호·단면 투영과 가림·입면 앞뒤·문 개구부로 보이는 구간·보는 방향과 나란한 선·증분 = 전체), 범주 가시성(숨기기·색·굵기·뷰 템플릿·복제), 내보내기(SVG·PDF·DXF·시트), GUI 장면(도면과 같은 곳을 덮음·view.scene·view.pick), 참조 평면에 놓기(평면 좌표 → 세계 좌표·평면을 고치면 함께 이동·평면에서 떨어지는 이동 거절과 미끄러짐·회전·대칭·work_view·평면 지우기 굳힘과 되돌리기), 모델 문자(만들기·목록·고치기·평면도 글과 외곽·입면 정면 글·단면), 편집(복사·회전·대칭·원형 배열·다른 레벨 복사·평면과 함께 복사·삭제와 실행 취소), IFC(제품 집합 그대로·DoBIM_Defs·IFC4/IFC2X3 검증 오류 0·왕복 해시와 바이트·소속 레벨 관계 복원·가져온 요소가 평면을 따라감·평면 정의가 없으면 호스트만 뗌·레벨이 없으면 되살리지 않음), 일람표 비대상, 하위호환(만들었다 지우면 해시 같음).
+- 고친 기존 시험: tests/test_integration_review.py 의 "관계 짝이 있는 종류 집합"에 modelline·modeltext 를 더했다(새 종류의 level <-> on_level). tests/test_integration_g1.py 의 "모든 종류를 한 프로젝트에서 만들기"에 모델 선·문자 줄을 더했다. 그 밖의 기존 시험은 그대로 통과한다.
+- run-all 은 마지막 코드 커밋 d6b4f43(origin/main fcb4a60 기준, main 이 바뀌지 않아 merge 없음)에서 한 번(2026-12-01 14:51 시작, 병행 실행 없음): s1-core 전체(test_slow 제외) 통과, test_slow 통과(C-4 회귀 코퍼스 기준값 그대로), parity 불일치 0·통과(커맨드 338개 전부 예시 실행: 새 명령 10개 포함), parity_g 통과(동작 표 항목 2개 포함), 로컬 외래 표본(test_foreign_drawings·test_foreign_occlusion) 저장소 밖 기준선과 같음, s10-headless 통과, 기준 도면 `run_baseline.py --sheets` 183 파일이 main fcb4a60 과 바이트 같음(`diff exit 0`). import-linter 계약 유지(새 모듈 3개를 ifcopenshell 금지 목록에 더했다).
+
+### 92.10 bench
+도면 경로 파일(drawing.py·scene.py·queries.py·kinds.py·commands_edit.py·foreign.py)을 바꿨다. 모델 선·문자가 없는 모델은 새 경로를 타지 않는다(뷰마다 view_model_lines·labels 질의가 한 번씩 더 불리고 개수 입력이 0 이라 빈 값에서 끝난다). 브랜치 d6b4f43 과 main fcb4a60 을 번갈아 3회, 중앙값(같은 노트북, 측정 전 DoBIM python 0개: 남은 python 20개는 이 저장소와 무관한 MCP 서버 프로세스뿐이며 python-before-bench.txt 에 기록, 병행 에이전트 없음).
+
+| 모델 | 뷰 | main 중앙값 | 브랜치 중앙값 | 변화 | 선분·SVG |
+|---|---|---|---|---|---|
+| 5만 요소 | 평면 | 11.43초 | 10.58초 | -7.4% | 같음 |
+| 5만 요소 | 단면 | 21.88초 | 21.56초 | -1.4% | 같음 |
+| 5만 요소 | 입면 | 30.67초 | 30.28초 | -1.3% | 같음 |
+| 5만 요소 | 반사 천장 평면 | 10.69초 | 10.14초 | -5.1% | 같음 |
+| 5만 요소 | 면적 평면 gross | 12.30초 | 11.63초 | -5.4% | 같음 |
+| 5만 요소 | 면적 평면 legal | 13.78초 | 13.23초 | -4.0% | 같음 |
+| 외래 혼합 | 평면 | 17.19초 | 16.26초 | -5.4% | 같음 |
+| 외래 혼합 | 단면 | 24.79초 | 24.07초 | -2.9% | 같음 |
+| 외래 혼합 | 입면 | 28.59초 | 27.72초 | -3.0% | 같음 |
+
+- 모든 뷰가 +10% 안이다(-7.4~-1.3%). 5만 요소 입면은 main 도 30.67초(이 실행에서 기계가 앞선 PR 때보다 느렸다: 91절은 22.55초)라 30초를 넘고, 브랜치 30.28초로 상대 비교에서 더 빠르다(-1.3%, 최대 단일 실행 30.73초 main·30.70초 브랜치). 선분 수·SVG 바이트가 같다(외래 혼합 SVG 도 같음). 외래 혼합 프로젝트 열기 시간 -3.4~-1.4%.
+
+### 92.11 한계(다음 PR)
+- IFC 투영 없음: 다른 도구에서 모델 선·문자가 보이지 않는다(IfcAnnotation 3D 곡선·IfcBuildingElementProxy 외곽 상자 투영과 가져오기 되살림은 다음 PR). 3D 뷰어가 아직 없어 3D 표현은 데이터(상자 꼭짓점)까지다.
+- 모델 문자의 몸체는 외곽 상자다(글자 윤곽 메시 없음). 글 너비는 글꼴 없는 근사(문자 폭표)라 실제 글꼴의 너비와 다르다. 도면 문자는 회전이 없어 회전한 글자·반대쪽에서 본 글자는 외곽선만 그린다. 한 줄 글만(줄바꿈·글꼴·굵게·기울임 없음).
+- 평면에서는 다른 요소가 모델 선·문자를 가리지 않고, 평면 외래 가림(`_fplan_seg`)도 걸지 않는다. 반사 천장 평면·면적 평면에는 그리지 않는다. 가림은 솔리드·벽 등 저작 요소가 만든 가림 색인을 쓴다(커튼월 등 색인에 든 것).
+- 선 굵기는 thin·fine·medium 세 등급이다(thick 은 가시성 재정의로). 색은 가시성 재정의로만.
+- 호스트 평면은 만들 때 정한다: 기존 모델 선·문자를 나중에 평면에 놓거나 떼는 `refplane.host·unhost` 확장, 레벨 평면의 선·글을 다른 평면으로 옮기기, 요소 면 작업 평면은 다음 PR. 상세 선(draft) ↔ 모델 선 변환(선택 항목)도 다음 PR.
+- 레벨 평면의 선·글은 레벨 높이를 바꾸면 따라간다(솔리드와 같다). 호스트 평면에 놓인 것은 평면 규약(평면을 바꾸는 커맨드가 옮김)을 따른다.
+- 다음 PR 제안: 모델 선·문자의 IFC 투영(IfcAnnotation·IfcBuildingElementProxy)과 가져오기, 상세 선 ↔ 모델 선 변환, 글자 윤곽 몸체(글꼴 자료가 정해지면), 기존 요소의 host/unhost 확장.

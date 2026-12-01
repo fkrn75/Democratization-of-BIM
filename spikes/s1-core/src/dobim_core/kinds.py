@@ -20,6 +20,7 @@ from dobim_core import arcgeom as AG
 from dobim_core import beams as BM
 from dobim_core import curtain as CW
 from dobim_core import foundations as FD
+from dobim_core import modelgeom as MG
 from dobim_core import refplanes as RFP
 from dobim_core import roofpoly as RP
 from dobim_core import roofeaves as RE
@@ -242,10 +243,10 @@ _TRUE = lambda v: v is True   # noqa: E731
 #           주석 범주(dim·tag·draft)는 숨기기만 한다.
 # filters = [{"name", "cats": [범주], "rules": [{"field", "op", "value"}], 재정의...}] 위가 우선. 규칙은 모두 맞아야(AND) 걸린다(규칙이 없으면 범주 전체).
 # template = 뷰 템플릿(vtemplate) id. 템플릿이 있으면 뷰의 vg·filters 대신 템플릿 것을 쓴다(Revit 처럼 템플릿이 정한다).
-VG_MODEL_CATS = ("wall", "door", "finst", "slab", "stair", "railing", "elevator", "roof", "solid", "foreign", "space", "grid", "refplane")   # 참조 평면(W2 서른두 번째 PR): 범주 하나로 끄고 켠다
+VG_MODEL_CATS = ("wall", "door", "finst", "slab", "stair", "railing", "elevator", "roof", "solid", "foreign", "space", "grid", "refplane", "modelline", "modeltext")   # 참조 평면(W2 서른두 번째 PR)·모델 선·모델 문자(W2 서른세 번째 PR): 범주 하나로 끄고 켠다
 VG_ANNO_CATS = ("dim", "tag", "draft")
 VG_CATS = VG_MODEL_CATS + VG_ANNO_CATS
-VG_FILTER_CATS = tuple(c for c in VG_MODEL_CATS if c not in ("grid", "refplane"))   # 필터는 모델 요소에만 건다(통심선·참조 평면은 기준선이라 뺀다)
+VG_FILTER_CATS = tuple(c for c in VG_MODEL_CATS if c not in ("grid", "refplane", "modelline", "modeltext"))   # 필터는 모델 요소에만 건다(통심선·참조 평면은 기준선, 모델 선·문자는 필터 필드가 없어 뺀다)
 VG_OVR_KEYS = ("hidden", "color", "cut_weight", "proj_weight", "halftone")
 VG_FIELDS = ("name", "level", "material", "ifc_class", "keynote", "category", "fire_rating", "thickness", "width", "height")   # 그 밖은 "pset:속성셋.속성"
 VG_OPS = ("eq", "ne", "contains", "not_contains", "begins", "gt", "ge", "lt", "le", "has", "missing")
@@ -2312,6 +2313,16 @@ def _refplane_params(p):
     return RFP.params_problem(p)
 
 
+def _modelline_params(p):
+    """모델 선(W2 서른세 번째 PR, ARC-45): 선분·3점 원호·꺾은선 + 선 스타일. 비 IFC 의도 요소. 검사는 modelgeom 이 정본이다."""
+    return MG.line_problem(p)
+
+
+def _modeltext_params(p):
+    """모델 문자(W2 서른세 번째 PR, ARC-45): 글·기준점·읽는 방향·글자 높이·깊이·정렬. 비 IFC 의도 요소. 검사는 modelgeom 이 정본이다."""
+    return MG.text_problem(p)
+
+
 def _solid_params(p):
     """일반 솔리드(18단계): 형상 검사는 solids.solid_problem 이 정본이다."""
     return SO.solid_problem(p)
@@ -2974,6 +2985,11 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     ElementKind("grid", False, None, False, 6, _grid_params),
     # 참조 평면(W2 서른두 번째 PR, ARC-39): 통심선처럼 IFC 신원이 없는 의도 요소. 정의는 DoBIM_Defs 로 왕복한다(IFC 에 대응하는 클래스가 없다: baseline.md 91.7)
     ElementKind("refplane", False, None, False, 6, _refplane_params),
+    # 모델 선·모델 문자(W2 서른세 번째 PR, ARC-45): 소속 레벨(관계 on_level)과 선택 참조 평면(host_plane)을 가리키는 비 IFC 의도 요소(baseline.md 92.7: IFC 투영 없음, DoBIM_Defs 로 왕복)
+    ElementKind("modelline", False, None, False, 6, _modelline_params, refs=(("level", "id", "on_level"), ("host_plane", "id", None)),
+                ref_kinds=(("level", ("level",)), ("host_plane", ("refplane",)))),
+    ElementKind("modeltext", False, None, False, 6, _modeltext_params, refs=(("level", "id", "on_level"), ("host_plane", "id", None)),
+                ref_kinds=(("level", ("level",)), ("host_plane", ("refplane",)))),
     # 뷰 템플릿(W1 1-C, VIEW-15): 뷰 설정(가시성·그래픽 재정의·필터·축척) 묶음. 비 IFC 의도 요소라 정의는 DoBIM_Defs 로 왕복한다
     ElementKind("vtemplate", False, None, False, 5, _vtemplate_params),
     ElementKind("view", False, None, False, 6, _view_params, refs=(("level", "id", None), ("template", "id", None), ("parent", "id", None), ("dependent_of", "id", None), ("workplane", "id", None)),
@@ -3135,7 +3151,7 @@ def _fs(*a):
 
 REL_KINDS: dict[str, RelKind] = {r.name: r for r in (
     # 레벨은 분리돼 있어도 그 위의 저작 벽이 레벨을 따른다(S2): 레벨 쪽은 막지 않고, 놓이는 요소만 저작이어야 한다
-    RelKind("on_level", _fs("wall", "slab", "stair", "space", "railing", "elevator", "roof", "solid", "finst", "foreign", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation"), _fs("level"), guard=("src",), violation="LEVEL_DELETED", message="벽이 놓인 레벨이 지워졌다"),
+    RelKind("on_level", _fs("wall", "slab", "stair", "space", "railing", "elevator", "roof", "solid", "finst", "foreign", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation", "modelline", "modeltext"), _fs("level"), guard=("src",), violation="LEVEL_DELETED", message="벽이 놓인 레벨이 지워졌다"),
     RelKind("joins", _fs("wall"), _fs("wall"), guard=("src", "dst"), violation="JOIN_TARGET_DELETED", message="조인 대상 벽이 지워졌다"),
     RelKind("hosts", _fs("wall"), _fs("door", "finst"), guard=("src", "dst"), violation="HOST_DELETED",
             message="호스트 벽이 지워졌는데 문이 그 벽에 놓여 있다"),

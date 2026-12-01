@@ -46,6 +46,7 @@ FT1, FD1, FD2, COL1 = _id("9", 70), _id("9", 71), _id("9", 72), _id("9", 73)   #
 VX1 = _id("9", 80)   # 뷰 복제·종속 뷰 예시용 고정 id(W2 서른 번째 PR VIEW-19, SCRIPT 에는 넣지 않는다)
 WSW1, WRV1 = _id("9", 74), _id("9", 75)   # 벽 스윕·리빌 예시용 고정 id(W2 서른한 번째 PR ARC-10, SCRIPT 에는 넣지 않는다)
 RP1, RP2 = _id("9", 76), _id("9", 77)   # 참조 평면 예시용 고정 id(W2 서른두 번째 PR ARC-39, SCRIPT 에는 넣지 않는다)
+ML1, MT1 = _id("9", 78), _id("9", 79)   # 모델 선·모델 문자 예시용 고정 id(W2 서른세 번째 PR ARC-45, SCRIPT 에는 넣지 않는다)
 GUID = "5d0b1a50-0000-4a00-8000-0d0b1a5000f1"
 
 SCRIPT: list[tuple[str, dict]] = [

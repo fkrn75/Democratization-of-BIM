@@ -472,6 +472,10 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
         _ok(b.run("refplane.create", {"id": F.RP1, "name": "기준 A", "line": [-1000, -900, 8000, -900]}, project=p))   # 참조 평면·작업 평면(W2 서른두 번째 PR, ARC-39): 솔리드 SO1(y = -900)을 평면에 놓는다
         _ok(b.run("refplane.host", {"plane": F.RP1, "ids": [F.SO1]}, project=p))
         _ok(b.run("workplane.set", {"view": F.V1, "plane": F.RP1}, project=p))
+        _ok(b.run("modelline.create", {"id": F.ML1, "level": F.LV1, "shape": "arc", "pts": [[500, 500], [1500, 1000], [2500, 500]], "linetype": "dashed"}, project=p))   # 모델 선·모델 문자(W2 서른세 번째 PR, ARC-45): 참조 평면 RP1 위의 선과 레벨 위의 글
+        _ok(b.run("modelline.create", {"level": F.LV1, "host_plane": F.RP1, "pts": [[500, 0], [2500, 2000]], "weight": "medium"}, project=p))
+        _ok(b.run("modeltext.create", {"id": F.MT1, "level": F.LV1, "text": "기계실", "at": [1500, 1500], "angle": 30, "align": "center", "material": "스테인리스"}, project=p))
+        _ok(b.run("modeltext.create", {"level": F.LV1, "host_plane": F.RP1, "text": "A-A", "at": [1000, 1200]}, project=p))
     finally:
         b.close()
     eng = Engine(tmp_path / p, "t", create=False)

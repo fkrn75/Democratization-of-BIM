@@ -21,6 +21,7 @@ from pydantic import Field, model_validator
 from dobim_core import commands as C
 from dobim_core import fixture as F
 from dobim_core import kinds as K
+from dobim_core import modelgeom as MG
 from dobim_core import refplanes as RFP
 from dobim_core import xform as X
 from dobim_core.commands import A, GridCoord, Id, Name, command, row
@@ -62,12 +63,35 @@ def _checked(p: dict, path: str = "/line") -> dict:
     return p
 
 
+HOSTED_KINDS = ("solid", "modelline", "modeltext")   # host_plane 으로 평면에 놓일 수 있는 종류(모델 선·문자: W2 서른세 번째 PR, ARC-45)
+_LABEL = {"solid": "솔리드", "modelline": "모델 선", "modeltext": "모델 문자"}
+
+
 def hosted_solids(ctx, rid: str) -> list:
     """평면 rid 에 놓인 솔리드 id(정렬). 솔리드가 없으면 아무것도 훑지 않는다."""
     ss = ctx.st.by_kind.get("solid")
     if not ss:
         return []
     return sorted(s for s in ss if ctx.st.el[s]["params"].get("host_plane") == rid)
+
+
+def hosted_of(ctx, rid: str, kinds=HOSTED_KINDS) -> list:
+    """평면 rid 에 놓인 요소 id(솔리드·모델 선·모델 문자, 정렬). 해당 종류가 없으면 아무것도 훑지 않는다."""
+    out = []
+    for k in kinds:
+        for s in ctx.st.by_kind.get(k, ()):
+            if ctx.st.el[s]["params"].get("host_plane") == rid:
+                out.append(s)
+    return sorted(out)
+
+
+def _verts(p: dict) -> list:
+    """놓임 판정에 쓰는 꼭짓점(z 는 레벨 기준 상대값): 솔리드는 메시, 모델 문자는 외곽 상자, 모델 선은 점들(호는 세 점)."""
+    if "form" in p:
+        return K.SO.solid_mesh(p)[0]
+    if "text" in p:
+        return MG.text_box(p)
+    return [tuple(q) for q in p["pts"]]
 
 
 def views_using(ctx, rid: str) -> list:
@@ -85,7 +109,7 @@ def check_touch(ctx, rid: str, p: dict, level, path: str = "/host_plane", what: 
     if r is None or r["kind"] != "refplane":
         raise DobimError("NOT_FOUND", f"참조 평면을 찾을 수 없다: {rid}", path=path)
     pp = r["params"]
-    verts, _ = K.SO.solid_mesh(p)
+    verts = _verts(p)
     if not RFP.touches(pp["line"], verts):
         raise DobimError("CONSTRAINT", f"{what}이 참조 평면 {pp['name']} 에 놓여 있지 않다(평면에서 1mm 안에 닿거나 평면을 가로질러야 한다)", path=path,
                          hint="평면 위에 형상을 두거나 refplane.unhost 로 평면에서 떼세요")
@@ -103,7 +127,7 @@ def check_hosted_row(ctx, sid: str, p: dict) -> None:
     if h is None or h not in ctx.st.el or ctx.st.el[h]["kind"] != "refplane":   # 평면이 없는(병합 등으로 고아가 된) 호스트는 가두지 않는다
         return
     lv = ctx.rels_out("on_level", sid)
-    check_touch(ctx, h, p, lv[0] if lv else None, "/ids", f"솔리드 {sid}")
+    check_touch(ctx, h, p, lv[0] if lv else None, "/ids", f"{_LABEL[ctx.st.el[sid]['kind']]} {sid}")
 
 
 def resolve_host(ctx, host_plane, work_view, level):
@@ -129,32 +153,34 @@ def resolve_host(ctx, host_plane, work_view, level):
 
 def follow(ctx, rid: str, old, new) -> list:
     """평면 rid 가 선분 old 에서 new 로 바뀌었을 때 놓인 솔리드를 같은 강체 변환으로 옮긴다. 옮긴 솔리드 id."""
-    sol = hosted_solids(ctx, rid)
+    sol = hosted_of(ctx, rid)
     if not sol or [float(v) for v in old] == [float(v) for v in new]:
         return []
     xf = X.plane_motion(old, new)
     for s in sol:
-        r = ctx.authored(s, "solid", what="평면을 따라가는 솔리드")
-        q = X.solid(r["params"], xf)
-        why = K.row_params_error("solid", q)
+        kind = ctx.st.el[s]["kind"]
+        r = ctx.authored(s, kind, what=f"평면을 따라가는 {_LABEL[kind]}")
+        q = X.params(kind, r["params"], xf)   # 솔리드·모델 선·모델 문자가 같은 강체 변환을 쓴다(element.rotate·mirror 와 같은 함수)
+        why = K.row_params_error(kind, q)
         if why:
-            raise DobimError("CONSTRAINT", f"솔리드 {s} 가 평면을 따라가면 올바르지 않게 된다: {why}", path="/line")
+            raise DobimError("CONSTRAINT", f"{_LABEL[kind]} {s} 가 평면을 따라가면 올바르지 않게 된다: {why}", path="/line")
         ctx.put_el(s, dict(r, params=q))
     return sol
 
 
 def release(ctx, rid: str) -> dict:
     """평면을 지우기 전에: 놓인 솔리드는 호스트 없이 그 자리에 굳히고, 작업 평면으로 쓰던 뷰는 작업 평면을 푼다. element.delete·refplane.delete 가 쓴다."""
-    frozen, views = [], []
-    for s in hosted_solids(ctx, rid):
-        r = ctx.authored(s, "solid", what="평면에서 떼는 솔리드")
+    frozen, models, views = [], [], []
+    for s in hosted_of(ctx, rid):
+        kind = ctx.st.el[s]["kind"]
+        r = ctx.authored(s, kind, what=f"평면에서 떼는 {_LABEL[kind]}")
         ctx.put_el(s, dict(r, params={k: v for k, v in r["params"].items() if k != "host_plane"}))
-        frozen.append(s)
+        (frozen if kind == "solid" else models).append(s)
     for v in views_using(ctx, rid):
         r = ctx.st.el[v]
         ctx.put_el(v, dict(r, params={k: x for k, x in r["params"].items() if k != "workplane"}))
         views.append(v)
-    return {"solids_frozen": frozen, "views_cleared": views}
+    return {"solids_frozen": frozen, **({"model_frozen": models} if models else {}), "views_cleared": views}
 
 
 # ---------------------------------------------------------------- 만들기
@@ -208,9 +234,9 @@ def _zr_hosted_check(ctx, rid: str, p: dict) -> None:
     """수직 범위를 좁히거나 정했을 때 놓인 솔리드가 범위 안에 남는가."""
     if "zr" not in p:
         return
-    for s in hosted_solids(ctx, rid):
+    for s in hosted_of(ctx, rid):
         lv = ctx.rels_out("on_level", s)
-        check_touch(ctx, rid, dict(ctx.st.el[s]["params"]), lv[0] if lv else None, "/zr", f"놓인 솔리드 {s}")
+        check_touch(ctx, rid, dict(ctx.st.el[s]["params"]), lv[0] if lv else None, "/zr", f"놓인 {_LABEL[ctx.st.el[s]['kind']]} {s}")
 
 
 @command("refplane.set", kind="mutation", risk="write", group="model.refplane",
@@ -298,6 +324,10 @@ def refplane_list(ctx, a: RefPlaneList):
              "hosted": hosted_solids(ctx, rid), "work_plane_of": views_using(ctx, rid), "dims": dims.get(rid, 0)}
         if "zr" in p:
             e["zr"] = list(p["zr"])
+        for k, key in (("modelline", "hosted_lines"), ("modeltext", "hosted_texts")):   # 놓인 모델 선·문자(W2 서른세 번째 PR): 없으면 항목은 이전과 같다
+            h = hosted_of(ctx, rid, (k,))
+            if h:
+                e[key] = h
         items.append(e)
     after = C._dec_cursor(a.cursor, "name")
     start = 0 if after is None else next((k for k, b in enumerate(items) if b["id"] > after), len(items))

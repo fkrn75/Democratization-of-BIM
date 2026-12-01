@@ -364,8 +364,21 @@ def plane_motion(old, new) -> Xf:
     return Xf(cs, -sn, sn, cs, cx - cs * cx + sn * cy + dx, cy - sn * cx - cs * cy + dy, kind="rotate", deg=deg)
 
 
+def modelline(p: dict, xf: Xf) -> dict:
+    """모델 선(W2 서른세 번째 PR, ARC-45): 모든 점을 평면에서 옮긴다(z 는 그대로). 점 순서는 그대로다(호의 시작·끝이 바뀌어도 같은 호다)."""
+    return dict(p, pts=[xf.pt(q[0], q[1]) + [float(q[2])] for q in p["pts"]])
+
+
+def modeltext(p: dict, xf: Xf) -> dict:
+    """모델 문자(W2 서른세 번째 PR, ARC-45): 기준점을 옮기고 읽는 방향 angle 을 같은 변환으로 돌린다(대칭이면 방향이 반사된다: 글자는 거울상이 아니라 읽을 수 있게 남는다)."""
+    q = dict(p, pos=xf.pt(p["pos"][0], p["pos"][1]) + [float(p["pos"][2])])
+    if xf.kind != "move":
+        q["angle"] = _r6(xf.ang(p["angle"]) % 360.0) % 360.0
+    return q
+
+
 BY_KIND = {"wallsweep": wallsweep, "wall": wall, "slab": slab, "space": space, "stair": stair, "railing": railing, "roof": roof, "grid": grid, "solid": solid, "beam": beam, "elevator": elevator,
-           "beamsys": beamsys, "truss": truss, "foundation": foundation, "refplane": refplane}
+           "beamsys": beamsys, "truss": truss, "foundation": foundation, "refplane": refplane, "modelline": modelline, "modeltext": modeltext}
 
 
 def params(kind: str, p: dict, xf: Xf) -> dict:

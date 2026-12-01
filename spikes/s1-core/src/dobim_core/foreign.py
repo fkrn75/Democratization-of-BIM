@@ -880,6 +880,19 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
         if ok.get(wp, {}).get("kind") != "refplane" and state(wp) != ("level", "authored"):
             plan.warnings.append(f"{eid[:22]}: 뷰의 작업 평면을 되살리지 못해 작업 평면 없이 되살린다")
             ok[eid]["params"] = {k: v for k, v in ok[eid]["params"].items() if k != "workplane"}
+    # 모델 선·모델 문자(W2 서른세 번째 PR, ARC-45): 소속 레벨이 저작 레벨이어야 한다(없으면 되살리지 않는다: 소속 없는 3D 요소는 놓을 곳이 없다).
+    # 놓인 참조 평면을 되살리지 못했으면 호스트만 떼고(경고) 형상은 남긴다(솔리드와 같다)
+    for eid in sorted(e for e, d in parsed.items() if d["kind"] in ("modelline", "modeltext")):
+        d = parsed[eid]
+        p = d["params"]
+        if state(p["level"]) != ("level", "authored"):
+            skip(eid, "모델 선·문자가 놓인 레벨이 저작 레벨이 아니거나 없다")
+            continue
+        hp = p.get("host_plane")
+        if hp is not None and ok.get(hp, {}).get("kind") != "refplane":
+            plan.warnings.append(f"{eid[:22]}: 참조 평면 {str(hp)[:22]} 정의를 되살리지 못해 호스트를 뗐다(형상은 남는다)")
+            p = d["params"] = {k: v for k, v in p.items() if k != "host_plane"}
+        ok[eid] = d
     # 벽 스윕·리빌 인스턴스(W2 서른한 번째 PR, ARC-10): 호스트 벽이 파일에 있으면 저작 벽이어야 한다(없으면 고아로 되살린다: 그리지 않는다). 태그 대상이 될 수 있어 태그보다 먼저 정한다
     for eid in sorted(e for e, d in parsed.items() if d["kind"] == "wallsweep"):
         st = state(parsed[eid]["params"]["host"])
@@ -1062,6 +1075,8 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
                      "projection_hash": None}
         if d["kind"] in ("dim", "tag", "draft"):
             rels.add(("annot_of", eid, d["params"]["view"]))
+        elif d["kind"] in ("modelline", "modeltext"):   # 소속 레벨 관계(W2 서른세 번째 PR): 정의의 params.level 이 정본이다
+            rels.add(("on_level", eid, d["params"]["level"]))
 
 
 def _name_of(p) -> str:

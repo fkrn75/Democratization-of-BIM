@@ -1256,7 +1256,7 @@ def model_stats(g):
         out["curtain_panel"] = sum(s[1] for s in st)
         # 커튼월 문 패널도 IFC 에서는 IfcDoor 다: counts.door = IFC 의 IfcDoor 수(W2 아홉 번째 PR, 실사용 결함 3). 문 패널이 없으면 그대로다
         out["door"] += sum(s[3].get("door", (0, 0.0))[0] for s in st)
-    for k in ("walltype", "stackwall", "rooftype", "railtype", "beam", "beamtype", "beamsys", "truss", "fndtype", "foundation", "wallsweep", "refplane"):   # 참조 평면(W2 서른두 번째 PR)·벽 스윕·리빌(W2 서른한 번째 PR)·트러스(W2 스물다섯 번째 PR)·구조 보·보 유형(W2 열다섯 번째 PR)·난간 유형(W2 열세 번째 PR)·벽 유형·스택 벽(W2 일곱 번째 PR)·지붕 유형(W2 여덟 번째 PR): 없으면 응답은 그대로다
+    for k in ("walltype", "stackwall", "rooftype", "railtype", "beam", "beamtype", "beamsys", "truss", "fndtype", "foundation", "wallsweep", "refplane", "modelline", "modeltext"):   # 모델 선·모델 문자(W2 서른세 번째 PR)·참조 평면(W2 서른두 번째 PR)·벽 스윕·리빌(W2 서른한 번째 PR)·트러스(W2 스물다섯 번째 PR)·구조 보·보 유형(W2 열다섯 번째 PR)·난간 유형(W2 열세 번째 PR)·벽 유형·스택 벽(W2 일곱 번째 PR)·지붕 유형(W2 여덟 번째 PR): 없으면 응답은 그대로다
         n = g.q(count, k)
         if n:
             out[k] = n
