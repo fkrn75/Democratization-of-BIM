@@ -231,6 +231,9 @@ def _transform(ctx, sel: list, xf: X.Xf) -> dict:
         if kind in OWNER_KINDS:   # 보 시스템·트러스: 자식 보를 옮긴 경계·점에 맞춰 다시 만든다(id 는 이어받는다)
             from dobim_core import commands_beam as CB
             CB.owner_regenerate(ctx, e, ctx.rels_out("on_level", e)[0])
+    if any(st.el[e]["kind"] == "slab" and st.el[e]["params"].get("use") == "pad" for e in sel):   # 건물 패드(W2 서른다섯 번째 PR): 회전·대칭 뒤 다른 패드와 겹치면 거절한다
+        from dobim_core import commands_pad as CPD
+        CPD.check_overlaps(ctx)
     return {"count": len(sel), **({"railings_not_followed": lost[:ANS_IDS]} if lost else {})}
 
 
@@ -325,6 +328,9 @@ def _copy_set(ctx, sel: list, xf: X.Xf, level, ids: list, warn_top: list) -> lis
         if st.el[e]["kind"] in OWNER_KINDS:
             from dobim_core import commands_beam as CB
             CB.owner_regenerate(ctx, mp[e], ctx.rels_out("on_level", mp[e])[0])
+    if any(st.el[e]["kind"] == "slab" and st.el[e]["params"].get("use") == "pad" for e in sel):   # 건물 패드(W2 서른다섯 번째 PR): 복사본이 다른 패드와 겹치면 거절한다
+        from dobim_core import commands_pad as CPD
+        CPD.check_overlaps(ctx)
     return [mp[e] for e in sel]
 
 

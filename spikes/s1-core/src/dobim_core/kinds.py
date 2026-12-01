@@ -678,7 +678,7 @@ def slab_slope_problem(p) -> str | None:
 def _slab_params(p):
     err = _check_opt("slab", p, {"name": _name, "boundary": _poly_pts_ok, "thickness": _pos, "top_offset": num_ok},
                      {"layers": layers_ok, "openings": lambda v: isinstance(v, list) and 1 <= len(v) <= SLAB_OPENINGS_MAX and all(_poly_pts_ok(o) for o in v),
-                      "use": lambda v: v in ("roof", "foundation"), "fall": fall_ok, "drains": _drains_ok, "parapet": parapet_ok,
+                      "use": lambda v: v in ("roof", "foundation", "pad"), "fall": fall_ok, "drains": _drains_ok, "parapet": parapet_ok,   # use=pad: 건물 패드(W2 서른다섯 번째 PR, ARC-42)
                       "slope": slab_slope_ok})
     if err is None and "slope" in p and (why := slab_slope_problem(p)):
         return f"slab.slope: {why}"

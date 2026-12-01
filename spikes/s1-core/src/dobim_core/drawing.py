@@ -23,6 +23,8 @@ from math import sqrt
 
 from dobim_core import foreign_symbols as FSYM
 from dobim_core import kinds as K
+from dobim_core import padgeom as PG
+from dobim_core import padq as PQ
 from dobim_core import arcgeom as AG
 from dobim_core import beams as BM
 from dobim_core import curtain as CW
@@ -1462,6 +1464,8 @@ def plan_slab_parts(g, v, s):
             segs += [("symbol", a[0], a[1], b[0], b[1]) for a, b in _hole_x(o)]
         segs += g.q(plan_roof_marks, v, s)[0]   # 지붕 슬래브(use=roof)만 윤곽·물매 화살표·배수구가 더해진다
         segs += g.q(plan_slope_marks, v, s)[0]   # 경사 바닥(W2 서른네 번째 PR)만 경사 화살표가 더해진다(수평 슬래브는 빈 튜플)
+        if Q.el(g, s)["params"].get("use") == "pad":   # 건물 패드(W2 서른다섯 번째 PR): 경계·구멍 윤곽과 해치(문자는 plan_pad_marks 의 두 번째 값)
+            segs += g.q(plan_pad_marks, v, s)[0]
         if Q.el(g, s)["params"].get("use") == "foundation":   # 기초 슬래브(W2 스물아홉 번째 PR, 매트 기초): 바닥 아래라 평면 외곽을 숨은선(파선)으로 그린다(기초와 같다)
             ring = info[2]
             for i in range(len(ring)):
@@ -1548,6 +1552,44 @@ def plan_slope_marks(g, v, s):
     cx, cy = (tx + hx) / 2.0, (ty + hy) / 2.0
     lx, ly = _arrow_label_pos(cx, cy, dx, dy, txt, sc)
     return (tuple(segs), ((lx, ly, txt, LABEL_SUB_H, "middle"),))
+
+
+def _pad_outline(poly, holes, scale):
+    """건물 패드의 윤곽(proj)과 해치(구멍 안은 비운다): 경계·구멍 변과 135도 해치(대지 공개공지와 같은 간격 규칙, 패드마다 세계 격자에 맞춘다)."""
+    segs = []
+    for ring in (poly, *holes):
+        n = len(ring)
+        segs.extend(("proj", ring[i][0], ring[i][1], ring[(i + 1) % n][0], ring[(i + 1) % n][1]) for i in range(n))
+    for h in _poly_hatch(list(poly), "open_space", HATCH_STEP * scale):
+        for x0, y0, x1, y1 in PG.clip_outside(h[1:], holes):
+            if (x1 - x0) ** 2 + (y1 - y0) ** 2 > SEG_MIN * SEG_MIN:
+                segs.append(("hatch", x0, y0, x1, y1))
+    return segs
+
+
+def _pad_label(g, s):
+    """패드 이름표: (무게중심 x, y, 문자 줄들). 첫 줄은 무게중심에서의 윗면 높이(경사 패드는 그 점의 높이), 둘째 줄은 절토·성토(호스트 대지가 있을 때만)."""
+    pg = g.q(PQ.pad_geom, s)
+    cx, cy = PG.centroid(pg[0])
+    rows = [f"건물 패드 {PG.plane_z(pg[2], cx, cy):+.0f}"]
+    cf = g.q(PQ.pad_cutfill, s)
+    if cf is not None:
+        rows.append(f"절토 {cf[1] / 1e9:.2f}㎥ 성토 {cf[2] / 1e9:.2f}㎥")
+    return cx, cy, rows
+
+
+def plan_pad_marks(g, v, s):
+    """평면의 건물 패드 하나(W2 서른다섯 번째 PR): (선분들, 문자들). 절단 높이가 패드 윗면 위인 평면에서 경계·구멍 윤곽과 해치, 윗면 높이·절토·성토 문자를 그린다.
+    절단 높이가 패드 두께 안이면 보통 슬래브처럼 절단선·채움이고(여기서는 만들지 않는다), 반사 천장 평면·패드가 아닌 슬래브는 빈 값이다."""
+    cfg = g.q(view_cfg, v)
+    info = g.q(slab_info, s)
+    if cfg is None or cfg[0] != "plan" or info is None or is_rcp(cfg) or cfg[2] <= info[1] + EPS or Q.el(g, s)["params"].get("use") != "pad":
+        return ((), ())
+    sc = cfg[4]
+    segs = _pad_outline(info[2], info[3], sc)
+    cx, cy, rows = _pad_label(g, s)
+    labels = tuple((round(cx, 3), round(cy - 2.0 * sc * k, 3), t, LABEL_SUB_H, "middle") for k, t in enumerate(rows))
+    return (tuple(segs), labels)
 
 
 def slab_solid_slices(g, s):
@@ -3297,6 +3339,8 @@ def view_labels(g, v):
         for sl in g.q(scope_slabs, v):
             out.extend(g.q(plan_roof_marks, v, sl)[1])   # 지붕 슬래브의 물매 문자(지붕이 아니면 없다)
             out.extend(g.q(plan_slope_marks, v, sl)[1])   # 경사 바닥의 경사 문자(W2 서른네 번째 PR, 수평 슬래브는 없다)
+            if Q.el(g, sl)["params"].get("use") == "pad":   # 건물 패드의 윗면 높이·절토·성토 문자(W2 서른다섯 번째 PR)
+                out.extend(g.q(plan_pad_marks, v, sl)[1])
         for e in g.q(scope_elevators, v):
             out.extend(g.q(plan_elevator_labels, v, e))
         for rf in g.q(scope_roofs, v):
@@ -4307,6 +4351,8 @@ def building_polys(g):
         x, y, c, s, _ = g.q(Q.wall_frame, w)
         out.append(tuple((x + u * c - v * s, y + u * s + v * c) for u, v in g.q(Q.wall_footprint, w)))
     for sl in g.q(all_slabs):
+        if Q.el(g, sl)["params"].get("use") == "pad":   # 건물 패드(W2 서른다섯 번째 PR)는 지형이라 건물 외곽에 들지 않는다
+            continue
         out.append(g.q(slab_info, sl)[2])
     return tuple(out)
 
@@ -4666,6 +4712,9 @@ def site_lines(g, v):
             a2, b2 = (a[0] + nx * width, a[1] + ny * width), (b[0] + nx * width, b[1] + ny * width)
             segs += [("proj", a[0], a[1], a2[0], a2[1]), ("proj", b[0], b[1], b2[0], b2[1]), ("proj", a2[0], a2[1], b2[0], b2[1])]
         segs.extend(site_extra_lines(g, s, scale))       # 조경·공개공지·주차(없으면 비어 있다)
+        for e in g.q(PQ.site_pad_ids, s):                # 건물 패드(W2 서른다섯 번째 PR): 경계·구멍 윤곽과 해치. 패드가 없으면 비어 있다
+            pg = g.q(PQ.pad_geom, e)
+            segs.extend(_pad_outline(pg[0], pg[1], scale))
     segs.extend(("cut", x0, y0, x1, y1) for x0, y0, x1, y1 in g.q(building_outline))
     boxes, north = g.q(_site_extent)
     if boxes:
@@ -4695,6 +4744,9 @@ def site_labels(g, v):
             out.append((round(lx, 3), round(ly + 0.6 * scale, 3), f"{rn or '도로'} 폭 {_fmt_mm(width)}", SITE_SUB_H, "middle"))
             out.append((round(lx, 3), round(ly - 2.4 * scale, 3), f"접도 길이 {_fmt_mm(length)}", SITE_SUB_H, "middle"))
         out.extend(site_extra_labels(g, s, poly, scale))
+        for e in g.q(PQ.site_pad_ids, s):                # 건물 패드의 윗면 높이·절토·성토(W2 서른다섯 번째 PR)
+            cx_, cy_, rows = g.q(_pad_label, e)
+            out.extend((round(cx_, 3), round(cy_ - 2.0 * scale * k, 3), t, SITE_SUB_H, "middle") for k, t in enumerate(rows))
     boxes, north = g.q(_site_extent)
     if boxes:
         _sym, lab, bb = _north_symbol(boxes, scale, north)
@@ -4945,15 +4997,16 @@ def _gl_z(g, s):
     """GL(지표면 기준선) 높이: 건물 외곽 경계 상자 가운데의 지반 표고. 건물이 없으면 표고점 z 의 평균. 표고점이 없으면 0."""
     polys = g.q(building_polys)
     pts = g.q(site_extra, s).get("terrain", ())
-    if not pts:
+    pads = g.q(PQ.site_pads, s)   # 건물 패드(W2 서른다섯 번째 PR): 건물이 패드 위에 서면 GL 은 패드 윗면이다. 패드가 없으면 이전과 같다
+    if not pts and not pads:
         return 0.0
     if polys:
         x0 = min(q[0] for P in polys for q in P)
         x1 = max(q[0] for P in polys for q in P)
         y0 = min(q[1] for P in polys for q in P)
         y1 = max(q[1] for P in polys for q in P)
-        return terrain_z(pts, (x0 + x1) / 2.0, (y0 + y1) / 2.0)
-    return sum(q[2] for q in pts) / len(pts)
+        return _site_ground(pts, pads, (x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    return sum(q[2] for q in pts) / len(pts) if pts else 0.0
 
 
 def site_section_lines(g, v):
@@ -4969,28 +5022,74 @@ def site_section_lines(g, v):
     segs = []
     for s, inside in sites:
         pts = g.q(site_extra, s).get("terrain", ())
+        pads = g.q(PQ.site_pads, s)   # 건물 패드(W2 서른다섯 번째 PR): 패드가 덮는 구간의 지반선은 패드 윗면이다. 패드가 없으면 아래 이전 경로 그대로
         gl = g.q(_gl_z, s)
         for t0, t1 in inside:
-            n = min(SEC_STEP_MAX, int((t1 - t0) * length / SEC_STEP) + 1)
-            prev = None
-            for i in range(n + 1):
-                t = t0 + (t1 - t0) * i / n
-                x, y = a[0] + dx * t, a[1] + dy * t
-                z = terrain_z(pts, x, y) if pts else 0.0
-                sx = _sw(cfg, (x, y))[0]
-                if prev is not None:
-                    segs.append(("cut", prev[0], prev[1], sx, z))
-                    segs.append(("hatch", sx, z, sx - SEC_TICK, z - SEC_TICK))
-                prev = (sx, z)
+            if pads:
+                segs.extend(_sec_ground_segs(cfg, a, b, t0, t1, length, pts, pads))
+            else:
+                n = min(SEC_STEP_MAX, int((t1 - t0) * length / SEC_STEP) + 1)
+                prev = None
+                for i in range(n + 1):
+                    t = t0 + (t1 - t0) * i / n
+                    x, y = a[0] + dx * t, a[1] + dy * t
+                    z = terrain_z(pts, x, y) if pts else 0.0
+                    sx = _sw(cfg, (x, y))[0]
+                    if prev is not None:
+                        segs.append(("cut", prev[0], prev[1], sx, z))
+                        segs.append(("hatch", sx, z, sx - SEC_TICK, z - SEC_TICK))
+                    prev = (sx, z)
             s0, s1 = _sw(cfg, (a[0] + dx * t0, a[1] + dy * t0))[0], _sw(cfg, (a[0] + dx * t1, a[1] + dy * t1))[0]
             segs.append(("proj", s0, gl, s1, gl))
             for t in (t0, t1):
                 if 1e-9 < t < 1.0 - 1e-9:
                     x, y = a[0] + dx * t, a[1] + dy * t
-                    z = terrain_z(pts, x, y) if pts else 0.0
+                    z = _site_ground(pts, pads, x, y)
                     sx = _sw(cfg, (x, y))[0]
                     segs.append(("symbol", sx, z - SEC_MARK_DOWN, sx, z + SEC_MARK_UP))
     return tuple(segs)
+
+
+def _site_ground(pts, pads, x, y):
+    """대지 단면·GL 이 읽는 지반 높이: 패드가 덮는 곳은 패드 윗면, 아니면 원지형(표고점이 없으면 0). 패드가 없으면 이전과 같은 값이다."""
+    if pads:
+        return PG.ground_z(pts, pads, x, y)
+    return terrain_z(pts, x, y) if pts else 0.0
+
+
+def _sec_ground_segs(cfg, a, b, t0, t1, length, pts, pads):
+    """패드가 있는 대지의 단면 지반선 한 구간(절단선 a->b 의 t0~t1): 균일 표본 + 패드 경계·구멍 변과 만나는 점으로 나눈 조각마다
+    패드가 덮으면 패드 윗면(평면이라 두 끝 높이를 잇는 직선), 아니면 원지형(끝점 표본 직선 + 아래 사선 눈금). 조각 사이 높이 차는 수직 단차선으로 잇는다(지형이 패드에서 꺾인다)."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    n = min(SEC_STEP_MAX, int((t1 - t0) * length / SEC_STEP) + 1)
+    ts = {t0 + (t1 - t0) * i / n for i in range(n + 1)}
+    for boundary, holes, _pl in pads:
+        for ring in (boundary, *holes):
+            m = len(ring)
+            for i in range(m):
+                ts.update(t for t in _hit_ts(a, b, ring[i], ring[(i + 1) % m]) if t0 < t < t1)
+    ts = sorted(ts)
+    segs = []
+    prev = None   # 앞 조각 끝 (s, z)
+    for ta, tb in zip(ts, ts[1:]):
+        if tb - ta < 1e-9:
+            continue
+        tm = (ta + tb) / 2.0
+        xm, ym = a[0] + dx * tm, a[1] + dy * tm
+        plane = next((pl for bd, hs, pl in pads if PG.covers(bd, hs, xm, ym)), None)
+        pa, pb = (a[0] + dx * ta, a[1] + dy * ta), (a[0] + dx * tb, a[1] + dy * tb)
+        if plane is not None:
+            za, zb = PG.plane_z(plane, *pa), PG.plane_z(plane, *pb)
+        else:
+            za, zb = (terrain_z(pts, *pa), terrain_z(pts, *pb)) if pts else (0.0, 0.0)
+        sa, sb = _sw(cfg, pa)[0], _sw(cfg, pb)[0]
+        if prev is not None and abs(prev[1] - za) > EPS:   # 패드 경계의 높이 차(절·성토 비탈 없이 수직 단차)
+            segs.append(("cut", sa, prev[1], sa, za))
+        segs.append(("cut", sa, za, sb, zb))
+        if plane is None:
+            segs.append(("hatch", sb, zb, sb - SEC_TICK, zb - SEC_TICK))
+        prev = (sb, zb)
+    return segs
 
 
 def site_section_labels(g, v):
@@ -5006,6 +5105,7 @@ def site_section_labels(g, v):
     for s, inside in sites:
         ex = g.q(site_extra, s)
         pts = ex.get("terrain", ())
+        pads = g.q(PQ.site_pads, s)   # 건물 패드(W2 서른다섯 번째 PR): 없으면 빈 튜플이라 이전과 같다
         gl = g.q(_gl_z, s)
         el = g.q(site_info, s)[4]
         for t0, t1 in inside:
@@ -5015,7 +5115,7 @@ def site_section_labels(g, v):
             for t in (t0, t1):
                 if 1e-9 < t < 1.0 - 1e-9:
                     x, y = a[0] + dx * t, a[1] + dy * t
-                    z = terrain_z(pts, x, y) if pts else 0.0
+                    z = _site_ground(pts, pads, x, y)
                     out.append((round(_sw(cfg, (x, y))[0], 3), round(z + SEC_MARK_UP + 0.8 * cfg[10], 3), "대지 경계", SITE_SUB_H, "middle"))
     return tuple(out)
 
@@ -6490,7 +6590,7 @@ VIEW_SCOPED = frozenset({view_cfg, scope_walls, view_omitted, plan_pieces, plan_
                          vcut_rects, _vcut_top, vedges, vwall_lines, _bridges, _wall_occ_boxes, vnbrs_front, _other_occ_boxes, view_lines, view_fills,
                          scope_fams, plan_fam_parts, _fam_vpieces, vfam_bbox, vfam_cut_rects, vfam_edges, vfam_nbr_pieces, fam_lines,
                          scope_solids, _solid_vpieces, solid_lines, _occ_index, plan_wall_glazing,
-                         vfam_hosted_edges, scope_slabs, plan_slab_parts, plan_slope_marks, _plan_slab_sloped_cut, _slab_vpieces, slab_vbbox, slab_cut_rects, slab_vedges, slab_nbr_walls, slab_lines,
+                         vfam_hosted_edges, scope_slabs, plan_slab_parts, plan_slope_marks, plan_pad_marks, _plan_slab_sloped_cut, _slab_vpieces, slab_vbbox, slab_cut_rects, slab_vedges, slab_nbr_walls, slab_lines,
                          scope_stairs, scope_railings, railing_lines, scope_elevators, elevator_lines, plan_elevator_labels, plan_roof_marks, scope_roofs, _roof_vpieces, _roof_solid_vpieces, roof_cut_rects, roof_plan_parts, roof_lines, plan_stair_parts, _stair_vpieces, stair_vbbox, stair_cut_rects, stair_vedges, stair_nbr_walls, stair_lines,
                          scope_spaces, plan_space_labels, view_labels, site_lines, site_labels, site_dims, _elev_signs, site_sign_lines, site_sign_labels, _site_sec, _gl_z, site_section_lines, site_section_labels, vwall_hidden, view_hidden_lines, plan_fire_lines, plan_fire_labels, elev_finish, view_opts, view_dims, view_dim_labels,
                          grid_marks, view_grid_lines, view_grid_labels,

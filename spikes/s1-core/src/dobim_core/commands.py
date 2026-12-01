@@ -1532,6 +1532,9 @@ def slab_set(ctx, a: SlabSet):
         p.pop("parapet", None)
     if "openings" in p or _slab_roof_params(p):
         _slab_checked(p)
+    if p.get("use") == "pad" and a.boundary is not None:   # 건물 패드(W2 서른다섯 번째 PR): 다른 패드와 겹치면 거절한다
+        from dobim_core import commands_pad as CPD
+        CPD._overlap_check(ctx, p["boundary"], a.id)
     rail = _follow_railings(ctx, a.id, r["params"], p)   # 이 슬래브가 낸 난간이 따라간다
     ctx.put_el(a.id, dict(r, params=p))
     return {"id": a.id, **({"railings": rail} if rail else {})}
@@ -1581,6 +1584,9 @@ def slab_move(ctx, a: SlabMove):
         p["drains"] = [[x + a.dx, y + a.dy] for x, y in p["drains"]]
     if "slope" in p:   # 경사 화살표도 함께 옮긴다(높이 오프셋은 그대로)
         p["slope"] = dict(p["slope"], tail=[p["slope"]["tail"][0] + a.dx, p["slope"]["tail"][1] + a.dy], head=[p["slope"]["head"][0] + a.dx, p["slope"]["head"][1] + a.dy])
+    if p.get("use") == "pad":   # 건물 패드(W2 서른다섯 번째 PR): 다른 패드와 겹치면 거절한다
+        from dobim_core import commands_pad as CPD
+        CPD._overlap_check(ctx, b, a.id)
     rail = _follow_railings(ctx, a.id, r["params"], p)
     ctx.put_el(a.id, dict(r, params=p))
     return {"id": a.id, "boundary": b, **({"railings": rail} if rail else {})}
@@ -4172,6 +4178,10 @@ def element_get(ctx, a: ElementGet):
             out["derived"].update({"sloped": True, "slope_pct": CSS._view(r["params"])["slope_pct"], "angle_deg": CSS._view(r["params"])["angle_deg"]})
         if r["params"].get("use") == "roof":   # 지붕 슬래브만 더해진다(일반 슬래브의 응답은 그대로)
             out["derived"].update({"roof": True, "drains": len(r["params"].get("drains", ()))})
+        if r["params"].get("use") == "pad":   # 건물 패드(W2 서른다섯 번째 PR)만 더해진다: 호스트 대지·절토·성토·순 체적(㎥). 호스트 대지가 없으면 체적은 None
+            from dobim_core import commands_pad as CPD
+            rp = CPD._report(ctx.g, a.id)
+            out["derived"].update({"pad": True, "site": rp["site"], "cut_m3": rp["cut_m3"], "fill_m3": rp["fill_m3"], "net_m3": rp["net_m3"]})
         if "openings" in r["params"]:   # 구멍이 있으면 면적(㎡)은 구멍을 뺀 값이다(구멍 없는 슬래브의 응답은 그대로)
             gross = abs(polygon_area2(r["params"]["boundary"])) / 2.0 / 1e6
             holes = sum(abs(polygon_area2(o)) for o in r["params"]["openings"]) / 2.0 / 1e6
@@ -6403,3 +6413,4 @@ from dobim_core import commands_clash  # noqa: E402,F401   간섭 검토(W2 스�
 from dobim_core import commands_viewdup  # noqa: E402,F401   뷰 복제·종속 뷰·맞춤선(W2 서른 번째 PR, VIEW-19)
 from dobim_core import viewdep_q  # noqa: E402,F401   종속 뷰·맞춤선 그림 질의(뷰 하나에 딸린 노드로 등록한다)
 from dobim_core import commands_slabslope  # noqa: E402,F401   경사 바닥(W2 서른네 번째 PR, ARC-16)
+from dobim_core import commands_pad  # noqa: E402,F401   건물 패드(W2 서른다섯 번째 PR, ARC-42)
