@@ -19,7 +19,7 @@ from dobim_core import kinds as K
 from dobim_core.commands import A, Id, IdArg, Name, _fresh_id, command, row
 from dobim_core.errors import DobimError
 
-Cat = Literal["wall", "door", "finst", "slab", "stair", "railing", "elevator", "roof", "solid", "foreign", "space", "grid", "refplane", "dim", "tag", "draft"]
+Cat = Literal["wall", "door", "finst", "slab", "stair", "railing", "elevator", "roof", "solid", "foreign", "space", "grid", "refplane", "modelline", "modeltext", "dim", "tag", "draft"]
 FCat = Literal["wall", "door", "finst", "slab", "stair", "railing", "elevator", "roof", "solid", "foreign", "space"]
 Color = Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{6}$", description='선·채움 색 "#rrggbb"')]
 Weight = Annotated[float, Field(ge=K.VG_WEIGHT[0], le=K.VG_WEIGHT[1], allow_inf_nan=False, description="선 굵기(용지 mm)")]

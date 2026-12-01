@@ -141,6 +141,10 @@ def _el_parts(g, v, cfg, kind, e):
         rm = g.q(D.DR.refplane_marks, v, e)
         lines.extend(rm[0])
         texts.extend(rm[1])
+    elif kind in ("modelline", "modeltext"):   # 모델 선·모델 문자(W2 서른세 번째 PR): 투영 선분과(문자는) 읽히는 글
+        mm = g.q(D.DM.modelline_marks if kind == "modelline" else D.DM.modeltext_marks, v, e)
+        lines.extend(mm[0])
+        texts.extend(mm[1])
     elif kind == "space":
         texts.extend(g.q(D.plan_space_labels, v, e))
     return lines, fills, texts
@@ -293,6 +297,11 @@ def view_scene(g, v):
             ln, _, tx = g.q(_el_parts_q, v, "refplane", rp)
             if ln or tx:
                 groups.append(("refplane", rp, ln, (), tx))
+        for kd, ids in (("modelline", g.q(D.DM.all_modellines)), ("modeltext", g.q(D.DM.all_modeltexts))):   # 모델 선·모델 문자(W2 서른세 번째 PR): 없으면 장면은 이전과 같다
+            for me in ids:
+                ln, _, tx = g.q(_el_parts_q, v, kd, me)
+                if ln or tx:
+                    groups.append((kd, me, ln, (), tx))
     vl, vt = _view_parts(g, v, cfg)
     vdims = g.q(D.site_dims, v) + g.q(D.view_dims, v)   # 뷰가 계산해 붙이는 치수(대지 경계·계단·승강기): 요소가 아니라 뷰에 딸린다
     if vl or vt:

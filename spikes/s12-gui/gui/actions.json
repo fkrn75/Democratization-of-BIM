@@ -120,6 +120,8 @@
     {"id": "walltype.sweep.panel", "label": "벽 유형의 스윕·리빌(그 유형의 모든 벽에 자동으로 붙는다: 달기·떼기. 벽의 인스턴스 스윕이 replaces 로 대체할 수 있다)", "commands": ["walltype.sweep.set", "walltype.sweep.delete"]},
     {"id": "refplane.panel", "label": "참조 평면(평면에서 두 점으로 그린 이름 붙은 수직 평면: 평면·단면·입면에 파선으로 보이고 치수·정렬·솔리드 배치의 기준이 된다. 만들기·고치기·옮기기·지우기·목록, 정렬(벽·통심선을 평면에 맞춤), 솔리드 놓기·떼기. 범주 가시성 refplane 으로 끄고 켠다. 복사·회전·대칭은 element.*)", "commands": ["refplane.create", "refplane.set", "refplane.move", "refplane.delete", "refplane.list", "refplane.align", "refplane.host", "refplane.unhost"]},
     {"id": "workplane.panel", "label": "작업 평면(뷰별 현재 작업 평면: 레벨 또는 참조 평면. 솔리드를 놓을 때 work_view 로 그 평면에 놓는다. 평면 뷰 기본은 자기 레벨)", "commands": ["workplane.set", "workplane.get"]},
+    {"id": "modelline.panel", "label": "모델 선(작업 평면 위의 3D 선: 선분·호·꺾은선. 레벨·참조 평면·뷰의 작업 평면에 그리고 모든 뷰에 보인다. 굵기·선종류 스타일. 만들기·고치기·옮기기·지우기·목록. 복사·회전·대칭은 element.*, 범주 가시성 modelline 으로 끄고 켠다)", "commands": ["modelline.create", "modelline.set", "modelline.move", "modelline.delete", "modelline.list"]},
+    {"id": "modeltext.panel", "label": "모델 문자(작업 평면 위의 3D 글자: 글·글자 높이·깊이·정렬·재료. 3D 몸체는 외곽 상자, 도면은 상자 외곽선과 읽히는 글. 만들기·고치기·옮기기·지우기·목록. 복사·회전·대칭은 element.*, 범주 가시성 modeltext 로 끄고 켠다)", "commands": ["modeltext.create", "modeltext.set", "modeltext.move", "modeltext.delete", "modeltext.list"]},
     {"id": "rooftype.panel", "label": "지붕 유형(층 구성 유형: 목록·만들기·고치기·복제·지우기·지붕에 입히기)", "commands": ["rooftype.list", "rooftype.create", "rooftype.set", "rooftype.duplicate", "rooftype.delete", "roof.type.set"]},
     {"id": "roof.layers", "label": "지붕 층 구성(재료·두께, 윗면부터)", "command": "roof.layers"},
     {"id": "roof.eaves", "label": "처마 부속(처마 널·홈통·처마 반자, 변 번호는 그린 외곽 순서)","commands": ["roof.eaves", "roof.eaves.set"]},
