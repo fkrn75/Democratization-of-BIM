@@ -137,6 +137,10 @@ def _el_parts(g, v, cfg, kind, e):
         gm = g.q(D.grid_marks, v, e)
         lines.extend(gm[0])
         texts.extend(gm[1])
+    elif kind == "refplane":   # 참조 평면(W2 서른두 번째 PR): 파선과 이름
+        rm = g.q(D.DR.refplane_marks, v, e)
+        lines.extend(rm[0])
+        texts.extend(rm[1])
     elif kind == "space":
         texts.extend(g.q(D.plan_space_labels, v, e))
     return lines, fills, texts
@@ -285,6 +289,10 @@ def view_scene(g, v):
             ln, _, tx = g.q(_el_parts_q, v, "grid", gr)
             if ln or tx:
                 groups.append(("grid", gr, ln, (), tx))
+        for rp in g.q(D.DR.all_refplanes):   # 참조 평면(W2 서른두 번째 PR): 없으면 장면은 이전과 같다
+            ln, _, tx = g.q(_el_parts_q, v, "refplane", rp)
+            if ln or tx:
+                groups.append(("refplane", rp, ln, (), tx))
     vl, vt = _view_parts(g, v, cfg)
     vdims = g.q(D.site_dims, v) + g.q(D.view_dims, v)   # 뷰가 계산해 붙이는 치수(대지 경계·계단·승강기): 요소가 아니라 뷰에 딸린다
     if vl or vt:

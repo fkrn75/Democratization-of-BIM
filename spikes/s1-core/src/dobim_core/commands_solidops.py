@@ -51,7 +51,7 @@ def _operand_of(ctx, tid: str, target: str) -> dict:
     r = ctx.authored(tid, "solid")
     if tid == target:
         raise DobimError("CONSTRAINT", "대상 자신을 도구로 쓸 수 없다", path="/tools")
-    q = {k: v for k, v in r["params"].items() if k not in ("name", "category", "grid")}
+    q = {k: v for k, v in r["params"].items() if k not in ("name", "category", "grid", "host_plane")}
     dz = _level_z(ctx, tid) - _level_z(ctx, target)
     return C._solid_moved(q, 0.0, 0.0, dz) if dz else q
 

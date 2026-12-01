@@ -348,8 +348,24 @@ def wallsweep(p: dict, xf: Xf) -> dict:
     return q
 
 
+def refplane(p: dict, xf: Xf) -> dict:
+    """참조 평면(W2 서른두 번째 PR): 선분을 옮긴다(시작·끝 순서 그대로: 대칭이어도 평면 자체는 같은 평면의 거울상이다). 수직 범위(zr)·이름·참조 표시는 그대로다."""
+    return dict(p, line=_line(xf, p["line"], False))
+
+
+def plane_motion(old, new) -> Xf:
+    """참조 평면 선분 old 를 new 로 옮기는 강체 변환(시작점을 중심으로 돌린 뒤 옮긴다). 평면에 놓인 솔리드가 이 변환을 따라간다."""
+    from dobim_core import refplanes as RFP
+    dx, dy, deg = RFP.motion(old, new)
+    if deg == 0.0:
+        return move(dx, dy)
+    sn, cs = sincos_deg(deg)
+    cx, cy = float(old[0]), float(old[1])
+    return Xf(cs, -sn, sn, cs, cx - cs * cx + sn * cy + dx, cy - sn * cx - cs * cy + dy, kind="rotate", deg=deg)
+
+
 BY_KIND = {"wallsweep": wallsweep, "wall": wall, "slab": slab, "space": space, "stair": stair, "railing": railing, "roof": roof, "grid": grid, "solid": solid, "beam": beam, "elevator": elevator,
-           "beamsys": beamsys, "truss": truss, "foundation": foundation}
+           "beamsys": beamsys, "truss": truss, "foundation": foundation, "refplane": refplane}
 
 
 def params(kind: str, p: dict, xf: Xf) -> dict:

@@ -57,6 +57,8 @@ ROLE_TYPES = {
     "space": {"ceiling": "z"},
     # W1 1-B 2차(ANN-02): 통심선·패밀리 인스턴스(창·기둥 등)에 붙는 연관 치수. 통심선을 옮기거나 기둥·창을 옮기면 값이 따라간다
     "grid": {"line": "line", "start": "pt", "end": "pt"},
+    # W2 서른두 번째 PR(ARC-39): 참조 평면. 통심선과 같은 역할(수직 평면의 평면 선분 하나): 평면을 옮기면 치수가 따라간다
+    "refplane": {"line": "line", "start": "pt", "end": "pt"},
     "finst": {"center": "pt", "jamb.start": "pt", "jamb.end": "pt", "base": "z", "circle": "circle"},
 }
 END_ROLES = frozenset({"axis.end", "trim.end"})           # 분할 이력(succ)을 따라가는 역할
@@ -64,7 +66,8 @@ OWN_ROLE = {"own.end": "axis.end", "own.trim.end": "trim.end"}   # 이력을 따
 DIR_ROLES = {"wall": frozenset({"axis.start", "axis.end", "trim.start", "trim.end", "own.end", "own.trim.end", "face.left", "face.right"}),
              "door": frozenset({"center", "jamb.start", "jamb.end"}),
              "finst": frozenset({"jamb.start", "jamb.end"}),   # 호스팅 인스턴스의 문틀 양쪽은 호스트 벽 방향에 걸린다
-             "grid": frozenset({"line"})}   # 각도 치수는 선의 방향으로 잰다(방향이 뒤집히면 값이 180 - θ 가 된다)
+             "grid": frozenset({"line"}),   # 각도 치수는 선의 방향으로 잰다(방향이 뒤집히면 값이 180 - θ 가 된다)
+             "refplane": frozenset({"line"})}
 # W2 ARC-04: 곡선 벽의 호 역할(호 길이·반지름·지름 치수가 잰다). 축(arc)·왼쪽 면(arc.left)·오른쪽 면(arc.right)의 호를 조인 정리 범위(trim.start~trim.end)에서 잰다.
 # 직선 벽에는 없는 역할이다(target_deleted 고아: 원 단면이 없는 기둥의 circle 과 같다). ROLE_TYPES 와 따로 두어 임의 편집열 생성기(s5lib)의 역할 고르기가 그대로다
 ARC_ROLES = {"arc": "arc", "arc.left": "arc", "arc.right": "arc"}
@@ -156,7 +159,7 @@ def uses_direction(kind: str, role: str) -> bool:
 
 def dir_line(g, kind: str, eid: str):
     """방향 지문을 잡는 선분 [x1,y1,x2,y2]: 벽은 축선, 문·호스팅 인스턴스는 호스트 벽 축선, 통심선은 선분. 없으면 None(자립 인스턴스)."""
-    if kind == "grid":
+    if kind in ("grid", "refplane"):
         return Q.el(g, eid)["params"]["line"]
     if kind == "door":
         eid = g.q(Q.door_host, eid)
@@ -203,6 +206,15 @@ def ref_resolve(g, ref):
         dx, dy = x2 - x1, y2 - y1
         ln = sqrt(dx * dx + dy * dy)
         return ("line", (x1 + x2) / 2.0, (y1 + y2) / 2.0, dx / ln, dy / ln)   # 길이는 1mm 이상(grid 파라미터 검사)
+    if kind == "refplane":   # 참조 평면(W2 서른두 번째 PR): 통심선과 같다(평면 선분의 중점·단위 방향, 끝점). 직선뿐이다
+        x1, y1, x2, y2 = row["params"]["line"]
+        if role == "start":
+            return ("pt", x1, y1)
+        if role == "end":
+            return ("pt", x2, y2)
+        dx, dy = x2 - x1, y2 - y1
+        ln = sqrt(dx * dx + dy * dy)
+        return ("line", (x1 + x2) / 2.0, (y1 + y2) / 2.0, dx / ln, dy / ln)   # 길이는 1mm 이상(refplane 파라미터 검사)
     if kind == "finst":
         return _finst_ref(g, eid, role, row)
     return ("z", g.q(Q.level_info, eid)[1])
@@ -484,7 +496,7 @@ def dim_flags(g, d):
                     tail = chain_tail(g, eid)
                     if tail is not None and tail != eid and Q.el(g, tail) is not None:
                         cand.append(("wall", tail))
-            elif kind in ("door", "finst", "grid"):
+            elif kind in ("door", "finst", "grid", "refplane"):
                 cand.append((kind, eid))
         for ck, w in cand:
             ln = dir_line(g, ck, w)

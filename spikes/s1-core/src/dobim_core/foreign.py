@@ -597,6 +597,17 @@ def _restore_roof_types(rows: dict, rels: set, plan: "ImportPlan") -> None:
             plan.warnings.append(f"{g}: 지붕 유형 {str(tid)[:22]} 정의를 되살리지 못해 지붕에서 유형을 뗐다(층 구성은 남는다)")
 
 
+def _restore_host_planes(rows: dict, plan: "ImportPlan") -> None:
+    """참조 평면(W2 서른두 번째 PR, ARC-39): 저작 솔리드의 params.host_plane 이 되살린 참조 평면 정의를 가리키면 그대로 두고, 아니면 호스트만 뗀다(형상은 그 자리에 남는다)."""
+    for g in sorted(rows):
+        r = rows[g]
+        hp = r["params"].get("host_plane") if r["kind"] == "solid" and isinstance(r.get("params"), dict) else None
+        if hp is None or rows.get(hp, {}).get("kind") == "refplane":
+            continue
+        r["params"] = {k: v for k, v in r["params"].items() if k != "host_plane"}
+        r.pop("spec_hash", None)
+        plan.warnings.append(f"{g}: 참조 평면 {str(hp)[:22]} 정의를 되살리지 못해 솔리드에서 호스트를 뗐다(형상은 남는다)")
+
 def _restore_rail_types(rows: dict, rels: set, plan: "ImportPlan") -> None:
     """난간 유형(W2 열세 번째 PR): 저작 난간의 params.rltype 이 되살린 난간 유형 정의를 가리키면 타입 관계(of_type)를 잇고, 아니면 유형과 구성을 뗀다
     (높이는 남는다: railing.type.set null 과 같다)."""
@@ -854,6 +865,21 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
                 skip(eid, "같은 기호의 통심선이 더 있다")
             else:
                 ok[eid] = parsed[eid]
+    # 참조 평면(W2 서른두 번째 PR, ARC-39): 통심선처럼 참조가 없다. 이름이 겹치면 어느 쪽이 원본인지 알 수 없다(참조 평면 이름은 유일하다). 치수 참조·솔리드의 host_plane·뷰의 workplane 이 가리킬 수 있어 먼저 정한다
+    rnames: dict[str, list] = {}
+    for eid in sorted(e for e, d in parsed.items() if d["kind"] == "refplane"):
+        rnames.setdefault(parsed[eid]["params"]["name"], []).append(eid)
+    for nm, ids in sorted(rnames.items()):
+        for eid in ids:
+            if len(ids) > 1:
+                skip(eid, "같은 이름의 참조 평면이 더 있다")
+            else:
+                ok[eid] = parsed[eid]
+    for eid in sorted(e for e, d in ok.items() if d["kind"] == "view" and "workplane" in d["params"]):   # 뷰의 작업 평면: 되살린 참조 평면이거나 저작 레벨이어야 한다(아니면 작업 평면만 뗀다: 뷰는 그대로 되살린다)
+        wp = ok[eid]["params"]["workplane"]
+        if ok.get(wp, {}).get("kind") != "refplane" and state(wp) != ("level", "authored"):
+            plan.warnings.append(f"{eid[:22]}: 뷰의 작업 평면을 되살리지 못해 작업 평면 없이 되살린다")
+            ok[eid]["params"] = {k: v for k, v in ok[eid]["params"].items() if k != "workplane"}
     # 벽 스윕·리빌 인스턴스(W2 서른한 번째 PR, ARC-10): 호스트 벽이 파일에 있으면 저작 벽이어야 한다(없으면 고아로 되살린다: 그리지 않는다). 태그 대상이 될 수 있어 태그보다 먼저 정한다
     for eid in sorted(e for e, d in parsed.items() if d["kind"] == "wallsweep"):
         st = state(parsed[eid]["params"]["host"])
@@ -876,9 +902,9 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
             for k in ("a", "b"):
                 rk, rid, _role = AN.parse_ref(p[k])
                 st = state(rid)
-                if rk == "grid":   # 통심선(W1 1-B 2차): 정의로 왕복한다. 같은 파일에서 되살린 통심선이어야 하고 레벨이 없다
-                    if st is not None and ok.get(rid, {}).get("kind") != "grid":
-                        why = f"치수 참조 {k} 의 대상이 되살린 통심선이 아니다"
+                if rk in ("grid", "refplane"):   # 통심선(W1 1-B 2차)·참조 평면(W2 서른두 번째 PR): 정의로 왕복한다. 같은 파일에서 되살린 것이어야 하고 레벨이 없다
+                    if st is not None and ok.get(rid, {}).get("kind") != rk:
+                        why = f"치수 참조 {k} 의 대상이 되살린 {'통심선' if rk == 'grid' else '참조 평면'}이 아니다"
                 elif st is not None and st != (rk, "authored"):
                     why = f"치수 참조 {k} 의 대상이 저작 {rk} 가 아니다"
                 elif st is not None and vt == "plan" and level_of(rk, rid) != v["params"]["level"]:
@@ -1307,6 +1333,7 @@ def plan_import(data: bytes) -> ImportPlan:
     _restore_rail_types(rows, rels, plan)   # 난간 유형(W2 열세 번째 PR)
     _restore_beam_types(rows, rels, plan)   # 보 유형(W2 열다섯 번째 PR)
     _restore_foundation_types(rows, rels, plan)   # 기초 유형(W2 스물아홉 번째 PR)
+    _restore_host_planes(rows, plan)   # 참조 평면에 놓인 솔리드(W2 서른두 번째 PR)
     # 5) 공간 소속(on_level): 외래·분리 요소도 층에 담긴 관계를 남긴다(레벨 삭제 검사와 element.query level 필터가 쓴다)
     for p in prods:
         g = p.GlobalId

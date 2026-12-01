@@ -303,10 +303,12 @@ def solid_problem(p) -> str | None:
     if keys is None:
         return f"solid.form 은 {'/'.join(SOLID_FORMS)} 중 하나다"
     opt = {"openings"} if form == "panel" else {"holes", "grid"} if form == "plate" else set()
-    opt = opt | _EXT_OPT.get(form, set()) | {"ops"}   # W2 여섯 번째 PR: 곡면 해상도(res)·호(bulges·via)·불리언(ops). 없으면 이전과 같다
+    opt = opt | _EXT_OPT.get(form, set()) | {"ops", "host_plane"}   # W2 여섯 번째 PR: 곡면 해상도(res)·호(bulges·via)·불리언(ops). 없으면 이전과 같다. host_plane = 놓인 참조 평면 id(W2 서른두 번째 PR)
     base = {"name", "category", "form"} | keys
     if not base <= set(p) or set(p) - base - opt:
         return f"solid({form}) 의 파라미터 이름이 다르다"
+    if "host_plane" in p and not (isinstance(p["host_plane"], str) and len(p["host_plane"]) == 22 and all(c.isascii() and (c.isalnum() or c in "_$") for c in p["host_plane"])):
+        return "solid.host_plane 값이 올바르지 않다(참조 평면 id)"
     name = p["name"]
     if not isinstance(name, str) or not 1 <= len(name) <= 64 or "\x00" in name:
         return "solid.name 값이 올바르지 않다"
@@ -529,7 +531,7 @@ def _ops_mesh(p) -> tuple:
     """불리언 결과(같은 형상은 한 번만 계산한다: 도면·IFC·검사가 같은 값을 여러 번 묻는다)."""
     import json
     from dobim_core import solidops as SX
-    key = json.dumps({k: v for k, v in p.items() if k not in ("name", "category", "grid")}, sort_keys=True)
+    key = json.dumps({k: v for k, v in p.items() if k not in ("name", "category", "grid", "host_plane")}, sort_keys=True)
     hit = _CSG_CACHE.get(key)
     if hit is None:
         r = SX.boolean_mesh(_base_mesh(p), p["ops"], solid_mesh)

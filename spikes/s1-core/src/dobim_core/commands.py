@@ -1352,6 +1352,9 @@ def element_delete(ctx, a: IdArg):
         if ctx.st.by_kind.get("wallsweep"):   # 벽에 단 스윕·리빌도 함께 지운다(W2 서른한 번째 PR: Revit 의 벽 스윕과 같다)
             from dobim_core import commands_wallsweep as CWS
             gone += CWS.delete_hosted(ctx, a.id)
+    elif r["kind"] == "refplane":   # 참조 평면(W2 서른두 번째 PR): 평면에 놓인 솔리드는 호스트 없이 그 자리에 굳고, 작업 평면으로 쓰던 뷰는 작업 평면이 풀린다
+        from dobim_core import commands_refplane as CRP
+        CRP.release(ctx, a.id)
     elif r["kind"] == "view":
         gone += _cascade_view_annots(ctx, a.id)
     elif r["kind"] == "mgtype" and any(ctx.st.el[g]["params"]["type"] == a.id for g in ctx.st.by_kind.get("mgroup", ())):   # 모델 그룹 정의(W2 열한 번째 PR)
@@ -3675,6 +3678,8 @@ class SolidCreate(SolidGeom):
     level: Id = Field(description="놓인 레벨(형상의 z 는 이 레벨 높이 기준)")
     category: SoCategory = Field("proxy", description="부재 범주(IFC 분류를 정한다): " + ", ".join(f"{k}={v[0]}" + (f"({v[1]})" if v[1] else "") for k, v in K.SO.SOLID_CATEGORIES.items()))
     name: Name | None = None
+    host_plane: Id | None = Field(None, description="놓을 참조 평면(refplane.create). 형상이 평면에 닿거나 가로질러야 하고, 평면을 옮기면 이 솔리드가 따라간다. form=panel 이면 line 을 생략해 평면 위에 놓을 수 있다")
+    work_view: Id | None = Field(None, description="이 뷰의 현재 작업 평면(workplane.set)이 참조 평면이면 그 평면에 놓는다(host_plane 과 함께 줄 수 없다). 작업 평면이 레벨이면 level 과 같아야 한다")
 
 
 @command("solid.create", kind="mutation", risk="write", group="model.solid",
@@ -3689,10 +3694,20 @@ def solid_create(ctx, a: SolidCreate):
     if a.form is None:
         raise DobimError("CONSTRAINT", "solid.form 이 필요하다", path="/form")
     a.name = a.name or f"SO-{a.id[-6:]}"
-    p = _solid_checked({"name": a.name, "category": a.category, **_solid_geom(a, None)})
+    host = None
+    geom_a = a
+    if a.host_plane is not None or a.work_view is not None:   # 참조 평면·작업 평면에 놓기(W2 서른두 번째 PR, ARC-39). 없으면 이전과 같다
+        from dobim_core import commands_refplane as CRP
+        host = CRP.resolve_host(ctx, a.host_plane, a.work_view, a.level)
+        if host is not None and a.form == "panel" and a.line is None:   # 수직 판의 기준선을 생략하면 평면 위에 놓는다
+            geom_a = a.model_copy(update={"line": list(ctx.st.el[host]["params"]["line"])})
+    p = _solid_checked({"name": a.name, "category": a.category, **_solid_geom(geom_a, None)})
+    if host is not None:
+        p["host_plane"] = host
+        CRP.check_touch(ctx, host, p, a.level)
     ctx.put_el(a.id, row("solid", K.SO.SOLID_CATEGORIES[a.category][0], "solid.generic", p))
     ctx.rel("on_level", a.id, a.level, True)
-    return {"id": a.id}
+    return {"id": a.id, **({"host_plane": host} if host is not None else {})}
 
 
 class SolidSet(SolidGeom):
@@ -3700,10 +3715,11 @@ class SolidSet(SolidGeom):
     id: Id
     name: Name | None = None
     category: SoCategory | None = None
+    host_plane: Id | None = Field(None, description="참조 평면에 놓는다(W2 서른두 번째 PR, ARC-39: 형상이 평면에 닿거나 가로질러야 한다). 떼려면 refplane.unhost. 평면에 놓인 솔리드는 형상을 바꿔도 평면에 놓여 있어야 한다")
 
     @model_validator(mode="after")
     def _any(self):
-        if all(getattr(self, k) is None for k in ("name", "category", "form") + _SO_ALL):
+        if all(getattr(self, k) is None for k in ("name", "category", "form", "host_plane") + _SO_ALL):
             raise ValueError("바꿀 필드가 하나도 없다")
         return self
 
@@ -3714,10 +3730,17 @@ def solid_set(ctx, a: SolidSet):
     r = ctx.authored(a.id, "solid")
     old = r["params"]
     p = {"name": a.name or old["name"], "category": a.category or old["category"], **_solid_geom(a, old)}
+    host = a.host_plane if a.host_plane is not None else old.get("host_plane")   # 놓인 참조 평면(W2 서른두 번째 PR)은 형상을 고쳐도 이어받는다
+    if host is not None:
+        from dobim_core import commands_refplane as CRP
+        p["host_plane"] = host
     p = _solid_checked(p)
     if K.SO.SOLID_CATEGORIES[p["category"]][0] != r["ifc_class"]:   # IFC 신원(클래스)은 만들 때 정해진다
         raise DobimError("CONSTRAINT", f"범주를 바꾸면 IFC 클래스가 달라진다({r['ifc_class']} -> {K.SO.SOLID_CATEGORIES[p['category']][0]})", path="/category",
                          hint="같은 IFC 클래스의 범주로 바꾸거나, 지우고 새로 만드세요")
+    if host is not None and (a.host_plane is not None or host in ctx.st.el):   # 평면이 없는(고아) 호스트는 가두지 않는다
+        lv = ctx.rels_out("on_level", a.id)
+        CRP.check_touch(ctx, host, p, lv[0] if lv else None, "/host_plane" if a.host_plane is not None else "/line", f"솔리드 {a.id}")
     ctx.put_el(a.id, dict(r, params=p))
     return {"id": a.id}
 
@@ -3772,6 +3795,9 @@ def _solid_moved(p: dict, dx: float, dy: float, dz: float) -> dict:
 def solid_move(ctx, a: SolidMove):
     r = ctx.authored(a.id, "solid")
     p = _solid_checked(_solid_moved(r["params"], float(a.dx), float(a.dy), float(a.dz)))
+    if "host_plane" in p:   # 참조 평면에 놓인 솔리드는 평면을 따라 미끄러질 수는 있어도 평면에서 떨어지게 옮길 수 없다(W2 서른두 번째 PR)
+        from dobim_core import commands_refplane as CRP
+        CRP.check_hosted_row(ctx, a.id, p)
     ctx.put_el(a.id, dict(r, params=p))
     return {"id": a.id}
 
@@ -5110,8 +5136,8 @@ def view_affected(ctx, a: ViewAffected):
 # ================================================================ 주석: 치수·태그 (S5)
 # 주석은 의도 요소(kind dim, tag)이고 IFC 로 투영하지 않는다(IFC 해시 불변). 값은 저장하지 않고 항상 파생이다(그래프 질의).
 # 대상이 사라지면 조용히 지우지 않고 고아로 표시한다(annot.check). 뷰를 지우면 그 뷰의 주석도 같이 지운다(응답에 나열, undo 로 복귀).
-RefStr = Annotated[str, Field(pattern=r"^(wall|door|level|slab|space|grid|finst):[0-9A-Za-z_$]{22}#[a-z]{3,9}(\.[a-z]{3,9}){0,2}$", max_length=48,
-                              description="안정 참조 '종류:id#역할'. wall: axis.start axis.end(분할 뒤에도 원래 끝) own.end(이 벽 자신의 끝) trim.start trim.end own.trim.end axis face.left face.right base top arc arc.left arc.right(곡선 벽의 축·면 호: 호 길이·반지름 치수) / door: center jamb.start jamb.end sill head / level: elevation / slab: top bottom / space: ceiling(천장 마감 높이, 공간에 ceiling_height 가 있을 때) / grid: line start end(통심선) / finst: center jamb.start jamb.end(호스팅 창 개구부 양 끝) base circle(자립 기둥의 원 단면, 반지름·지름 치수)")]
+RefStr = Annotated[str, Field(pattern=r"^(wall|door|level|slab|space|grid|finst|refplane):[0-9A-Za-z_$]{22}#[a-z]{3,9}(\.[a-z]{3,9}){0,2}$", max_length=48,
+                              description="안정 참조 '종류:id#역할'. wall: axis.start axis.end(분할 뒤에도 원래 끝) own.end(이 벽 자신의 끝) trim.start trim.end own.trim.end axis face.left face.right base top arc arc.left arc.right(곡선 벽의 축·면 호: 호 길이·반지름 치수) / door: center jamb.start jamb.end sill head / level: elevation / slab: top bottom / space: ceiling(천장 마감 높이, 공간에 ceiling_height 가 있을 때) / grid: line start end(통심선) / refplane: line start end(참조 평면: 평면을 옮기면 치수가 따라간다) / finst: center jamb.start jamb.end(호스팅 창 개구부 양 끝) base circle(자립 기둥의 원 단면, 반지름·지름 치수)")]
 Off = Annotated[float, Field(allow_inf_nan=False, ge=-1e5, le=1e5)]
 _ANNOT_KINDS = ("dim", "tag")
 
@@ -5131,7 +5157,7 @@ def _level_of(ctx, kind, eid):
     """주석 대상이 놓인 레벨. 통심선은 레벨이 없다(None: 모든 평면 뷰에 보인다)."""
     if kind == "level":
         return eid
-    if kind == "grid":
+    if kind in ("grid", "refplane"):   # 참조 평면(W2 서른두 번째 PR)도 통심선처럼 레벨이 없다
         return None
     if kind in ("door", "finst"):
         h = ctx.rels_in("hosts", eid)
@@ -5215,7 +5241,7 @@ def _dir_fp(ctx, ref):
     kind, eid, role = AN.parse_ref(ref)
     if not AN.uses_direction(kind, role):
         return None
-    if kind == "grid":
+    if kind in ("grid", "refplane"):
         return AN.unit_dir(ctx.st.el[eid]["params"]["line"])
     w = eid if kind == "wall" else ctx.rels_in("hosts", eid)[0]
     return AN.unit_dir(ctx.st.el[w]["params"]["axis"])
@@ -6359,6 +6385,7 @@ from dobim_core import commands_railtype  # noqa: E402,F401   난간 유형(W2 �
 from dobim_core import commands_beam  # noqa: E402,F401   구조 보·보 유형(W2 열다섯 번째 PR, STR-02·STR-03)
 from dobim_core import commands_foundation  # noqa: E402,F401   구조 기초·기초 유형(W2 스물아홉 번째 PR, STR-05)
 from dobim_core import commands_wallsweep  # noqa: E402,F401   벽 스윕·리빌·벽 유형 스윕(W2 서른한 번째 PR, ARC-10)
+from dobim_core import commands_refplane  # noqa: E402,F401   참조 평면·작업 평면(W2 서른두 번째 PR, ARC-39)
 from dobim_core import commands_roof  # noqa: E402,F401   외곽선 지붕·지붕 유형·층 구성·처마 부속(W2 여덟 번째 PR, ARC-19·ARC-20)
 from dobim_core import commands_group  # noqa: E402,F401   모델 그룹·조립품(W2 열한 번째 PR, ARC-46·COL-11)
 from dobim_core import commands_annot_tag  # noqa: E402,F401   태그 지시선·겹침 회피 배치(W2 스물여섯 번째 PR, ANN-06 후속)

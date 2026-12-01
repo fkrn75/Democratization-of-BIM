@@ -469,6 +469,9 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
         _ok(b.run("foundation.strip.create", {"id": F.FD2, "host": F.W3, "width": 900, "thickness": 400}, project=p))
         _ok(b.run("wall.sweep.create", {"id": F.WSW1, "host": F.W3, "face": "interior", "depth": 20, "height": 120, "use": "skirting"}, project=p))   # 벽 스윕·리빌(W2 서른한 번째 PR, ARC-10)
         _ok(b.run("wall.reveal.create", {"id": F.WRV1, "host": F.W3, "face": "exterior", "depth": 15, "height": 25, "z": 1000}, project=p))
+        _ok(b.run("refplane.create", {"id": F.RP1, "name": "기준 A", "line": [-1000, -900, 8000, -900]}, project=p))   # 참조 평면·작업 평면(W2 서른두 번째 PR, ARC-39): 솔리드 SO1(y = -900)을 평면에 놓는다
+        _ok(b.run("refplane.host", {"plane": F.RP1, "ids": [F.SO1]}, project=p))
+        _ok(b.run("workplane.set", {"view": F.V1, "plane": F.RP1}, project=p))
     finally:
         b.close()
     eng = Engine(tmp_path / p, "t", create=False)
