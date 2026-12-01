@@ -28,7 +28,7 @@ from dobim_core.errors import DobimError
 
 # 편집할 수 있는 종류. 대지·레벨·뷰·주석은 뺀다. 통심선은 기호가 유일해야 해서 복사는 안 된다.
 # 승강기(W2 열일곱 번째 PR)는 회전·대칭(제자리)만 된다: 소유한 슬래브 구멍이 따라간다. 복사·배열은 구멍 소유가 겹쳐 뺀다
-EDIT_KINDS = ("wall", "slab", "space", "stair", "railing", "roof", "solid", "finst", "grid", "door", "beam", "elevator", "beamsys", "truss", "foundation", "wallsweep")   # 벽 스윕·리빌(W2 서른한 번째 PR: 호스트 벽을 따라간다)·구조 보(W2 열다섯 번째 PR)·보 시스템·트러스(W2 스물다섯 번째 PR: 자식은 다시 만든다)·구조 기초(W2 스물아홉 번째 PR: 호스트를 따라간다)
+EDIT_KINDS = ("wall", "slab", "space", "stair", "railing", "roof", "solid", "finst", "grid", "door", "beam", "elevator", "beamsys", "truss", "foundation", "wallsweep", "refplane")   # 참조 평면(W2 서른두 번째 PR: 평면에 놓인 솔리드가 함께 간다)·벽 스윕·리빌(W2 서른한 번째 PR: 호스트 벽을 따라간다)·구조 보(W2 열다섯 번째 PR)·보 시스템·트러스(W2 스물다섯 번째 PR: 자식은 다시 만든다)·구조 기초(W2 스물아홉 번째 PR: 호스트를 따라간다)
 NO_COPY_KINDS = ("grid", "elevator")
 OWNER_KINDS = ("beamsys", "truss")   # 자식 보를 소유한 요소: 복사·회전·대칭은 요소만 옮기고 자식 보는 commands_beam.owner_regenerate 가 다시 만든다
 COPY_MAX = 500          # 한 번에 만드는 요소 수 상한
@@ -161,6 +161,12 @@ def _pick(ctx, ids: list, what: str, *, copy: bool = False) -> list:
             if st.el[eid]["kind"] == "wallsweep" and st.el[eid]["params"]["host"] not in ids:
                 raise DobimError("CONSTRAINT", f"호스트 벽을 따라가는 스윕·리빌은 호스트 벽과 함께 고른다: {eid}", path=f"/ids/{i}",
                                  hint=f"호스트 {st.el[eid]['params']['host']} 를 ids 에 넣거나 wall.sweep.set 으로 고치세요")
+    if st.by_kind.get("refplane"):   # 참조 평면(W2 서른두 번째 PR): 평면을 고르면 그 평면에 놓인 솔리드가 함께 간다(복사하면 솔리드도 복사된다). 평면에 놓인 솔리드만 고르는 것은 막지 않는다(평면에서 떨어지게만 못 옮긴다)
+        got = set(out)
+        for s in sorted(st.by_kind.get("solid", ())):
+            if s not in got and st.el[s]["params"].get("host_plane") in got:
+                ctx.authored(s, what=what)
+                out.append(s)
     return out
 
 
@@ -207,6 +213,9 @@ def _transform(ctx, sel: list, xf: X.Xf) -> dict:
         if kind == "railing" and p.get("src") in s and e in followed:
             continue
         new = _check(kind, e, X.params(kind, p, xf))
+        if kind == "solid" and p.get("host_plane") is not None and p["host_plane"] not in s:   # 평면에 놓인 솔리드만 돌리면 평면에서 떨어질 수 있다(W2 서른두 번째 PR)
+            from dobim_core import commands_refplane as CRP
+            CRP.check_hosted_row(ctx, e, new)
         if kind == "wall" and xf.mirror:   # 독립 벽 개구(W2 세 번째 PR, ARC-34): 축이 뒤집히면 u -> L - u
             n = X.wall_len(p)
             C.move_wall_voids(ctx, e, lambda u: n - u)
@@ -279,7 +288,16 @@ def _copy_set(ctx, sel: list, xf: X.Xf, level, ids: list, warn_top: list) -> lis
             p.pop("top_level")   # 다른 층으로 복사하면 상단 구속을 떼고 높이를 값으로 둔다
             p.pop("top_offset", None)
             warn_top.append(nid)
-        if "name" in p and kind != "grid":
+        if kind == "solid" and "host_plane" in p:   # 평면에 놓인 솔리드: 평면도 복사했으면 새 평면에 놓이고, 아니면 같은 평면에 놓인 채 복사본이 평면에 놓여 있어야 한다(W2 서른두 번째 PR)
+            if p["host_plane"] in s:
+                p["host_plane"] = mp[p["host_plane"]]
+            elif p["host_plane"] in ctx.st.el:
+                from dobim_core import commands_refplane as CRP
+                CRP.check_touch(ctx, p["host_plane"], p, level or (ctx.rels_out("on_level", e) or [None])[0], "/ids", f"복사한 솔리드 {e}")
+        if kind == "refplane":   # 참조 평면 이름은 유일하다: 복사본은 ' 복사'·' 복사 2' 를 붙인다
+            from dobim_core import commands_refplane as CRP
+            p["name"] = CRP.unique_name(ctx, p["name"])
+        elif "name" in p and kind != "grid":
             p["name"] = _renamed(p["name"], e, nid)
         if kind in OWNER_KINDS:   # 복사본은 자식을 새로 만든다(원본 자식 id 를 가리키지 않는다)
             p["children"] = []

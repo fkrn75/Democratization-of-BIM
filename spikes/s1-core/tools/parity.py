@@ -69,6 +69,8 @@ _FD2 = ("foundation.strip.create", {"id": F.FD2, "host": F.W1, "width": 900, "th
 _WSW1 = ("wall.sweep.create", {"id": F.WSW1, "host": F.W1, "face": "interior", "depth": 20, "height": 120, "use": "skirting"})   # 벽 스윕·리빌 예시의 준비(W2 서른한 번째 PR)
 _WRV1 = ("wall.reveal.create", {"id": F.WRV1, "host": F.W1, "face": "exterior", "depth": 15, "height": 25, "z": 1000})
 _WTS = ("walltype.sweep.set", {"type": F.WT1, "name": "걸레받이", "mode": "sweep", "face": "interior", "depth": 15, "height": 100, "use": "skirting"})
+_RP1 = ("refplane.create", {"id": F.RP1, "name": "기준 A", "line": [-1000, -500, 8000, -500]})   # 참조 평면·작업 평면 예시의 준비(W2 서른두 번째 PR): 솔리드 SO1(y -900~-100)이 닿는 평면
+_RP1H = ("refplane.host", {"plane": F.RP1, "ids": [F.SO1]})
 _PP1 = ("param.define", {"pset": "Pset_ProjectCommon", "name": "Zone", "type": "text", "kinds": ["door", "wall"]})   # 프로젝트 매개변수 예시의 준비(DATA-03)
 _SI1 = ("site.create", {"id": F.SI1, "boundary": [[-6000, -6000], [18000, -6000], [18000, 14000], [-6000, 14000]], "name": "대지"})
 _SO1 = ("solid.create", {"id": F.SO1, "level": F.LV1, "category": "buttress", "form": "prism", "polygon": [[0, -900], [600, -900], [600, -100], [0, -100]], "z0": 0, "z1": 2400})   # 일반 솔리드 예시의 준비(18단계)
@@ -137,6 +139,8 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "foundation.set": [_COL1, _FD1, _FD2], "foundation.move": [_COL1, _FD1], "foundation.list": [_COL1, _FD1, _FD2],
        "wall.sweep.set": [_WSW1], "wall.sweep.delete": [_WSW1], "wall.sweep.list": [_WSW1, _WRV1], "wall.reveal.set": [_WRV1], "wall.reveal.delete": [_WRV1],   # W2 서른한 번째 PR
        "walltype.sweep.set": [_WT1], "walltype.sweep.delete": [_WT1, _WTS],
+       "refplane.set": [_RP1], "refplane.move": [_RP1], "refplane.delete": [_RP1], "refplane.list": [_RP1], "refplane.align": [_RP1], "refplane.host": [_RP1, _SO1], "refplane.unhost": [_SO1, _RP1, _RP1H],   # W2 서른두 번째 PR
+       "workplane.set": [_V1, _RP1], "workplane.get": [_V1],
        "rooftype.list": [_RT1], "roof.type.set": [_RF1, _RT1], "roof.layers": [_RF1], "roof.eaves.set": [_RF1], "roof.eaves": [_RF1],   # W2 여덟 번째 PR
        "roof.parapet.set": [_RFF], "roof.parapet": [_RFF, _RFP], "roof.drainage.set": [_RFF],   # W2 스물두 번째 PR: 평지붕 파라펫·배수
        "area.delete": [_LA1], "area.list": [_LA1], "area.legal": [_W4, _SI1, _LA1], "area.export": [_W4, _SI1, _LA1],

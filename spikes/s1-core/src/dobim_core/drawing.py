@@ -3170,6 +3170,7 @@ def view_labels(g, v):
     elif cfg[0] == "sec":
         out.extend(g.q(site_section_labels, v))
     out.extend(g.q(view_grid_labels, v))   # 통심선 기호 문자(19단계)
+    out.extend(g.q(DR.view_refplane_labels, v))   # 참조 평면 이름(W2 서른두 번째 PR)
     if len(cfg) == 6 and cfg[5] != "rcp":   # 면적 평면의 면적 이름·값·합계(W1 1-C 3차)
         from dobim_core import viewplans as VP
         out.extend(g.q(VP.area_labels, v))
@@ -6113,6 +6114,7 @@ def view_lines(g, v):
     elif cfg[0] == "sec":
         segs.extend(g.q(site_section_lines, v))
     segs.extend(g.q(view_grid_lines, v))   # 통심선(19단계): 없으면 선분은 이전과 같다
+    segs.extend(g.q(DR.view_refplane_lines, v))   # 참조 평면(W2 서른두 번째 PR): 없으면 선분은 이전과 같다
     if len(cfg) == 6:   # 반사 천장 평면의 천장선·면적 평면의 면적 경계·해치(W1 1-C 3차)
         from dobim_core import viewplans as VP
         segs.extend(g.q(VP.mode_lines, v))
@@ -6218,6 +6220,7 @@ def view_lines_hier(g, v):
     elif cfg[0] == "sec":
         segs.extend(g.q(site_section_lines, v))
     segs.extend(g.q(view_grid_lines, v))   # 통심선(19단계): 없으면 선분은 이전과 같다
+    segs.extend(g.q(DR.view_refplane_lines, v))   # 참조 평면(W2 서른두 번째 PR): 없으면 선분은 이전과 같다
     if len(cfg) == 6:   # 반사 천장 평면의 천장선·면적 평면의 면적 경계·해치(W1 1-C 3차)
         from dobim_core import viewplans as VP
         segs.extend(g.q(VP.mode_lines, v))
@@ -7500,3 +7503,10 @@ VIEW_SCOPED = VIEW_SCOPED | frozenset({scope_curtains, curtain_plan, curtain_vpa
 from dobim_core import drawing_sweep as DS  # noqa: E402
 
 VIEW_SCOPED = VIEW_SCOPED | DS.VIEW_SCOPED
+
+
+# ================================================================ 참조 평면 (W2 서른두 번째 PR, ARC-39)
+# 선·문자 질의는 부속 모듈 drawing_refplane 이 만든다(drawing_sweep 과 같다). 참조 평면이 없으면 모두 빈 값이라 도면은 이전과 같다.
+from dobim_core import drawing_refplane as DR  # noqa: E402
+
+VIEW_SCOPED = VIEW_SCOPED | DR.VIEW_SCOPED
