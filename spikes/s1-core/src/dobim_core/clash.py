@@ -421,6 +421,14 @@ def _slab_shape(g, e):
     holes = [[(float(q[0]), float(q[1])) for q in h] for h in p.get("openings", ())]
     if g.q(Q.opening_objs):
         holes += [[(float(q[0]), float(q[1])) for q in lp] for _o, _n, lp in g.q(Q.slab_voids, e)]
+    pl = g.q(Q.slab_plane, e)
+    if pl is not None:   # 경사 바닥(W2 서른네 번째 PR): 볼록 조각마다 윗면은 기운 평면, 아랫면은 두께만큼 수직으로 아래다(밑면 높이 차가 거의 없는 조각은 건너뛴다)
+        t = p["thickness"]
+        out = []
+        for q in plan_pieces(p["boundary"], holes):
+            top = [(float(x), float(y), pl[0] * x + pl[1] * y + pl[2]) for x, y in q]
+            out.append(Cx.rings([(x, y, z - t) for x, y, z in top], top))
+        return Shape(out, True)
     return Shape([prism_cx(q, zb, zt) for q in plan_pieces(p["boundary"], holes)], True)
 
 

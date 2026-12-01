@@ -2393,7 +2393,14 @@ class IfcModel:
         e.PredefinedType = {"roof": "ROOF", "foundation": "BASESLAB"}.get(spec.get("use"), "FLOOR")   # 기초 슬래브(W2 스물아홉 번째 PR)는 BASESLAB(IFC4·IFC2X3 모두 열거값이 있다)
         self._contain(eid, spec["level"])
         self._place(e, self.ents[spec["level"]].ObjectPlacement, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0))
-        self._set_body(e, self._solid(spec["boundary"], spec["thickness"], z0=spec["top_offset"] - spec["thickness"]))
+        plane = spec.get("plane")   # 경사 바닥(W2 서른네 번째 PR): 윗면 평면(레벨 기준). 몸체는 윗면 평면을 프로필로 수직 아래로 두께만큼 압출한 비스듬한 압출이다(IfcSlab 그대로, 스키마 변화 없음)
+        if plane is not None:
+            a, b, c = plane
+            self._set_body(e, self._sloped_solid([(float(q[0]), float(q[1]), a * q[0] + b * q[1] + c) for q in spec["boundary"]], spec["thickness"]))
+            tops = [a * q[0] + b * q[1] + c for q in spec["boundary"]]
+            ztop_lo, ztop_hi = min(tops), max(tops)
+        else:
+            self._set_body(e, self._solid(spec["boundary"], spec["thickness"], z0=spec["top_offset"] - spec["thickness"]))
         layers = spec.get("layers")   # 슬래브 층 구성은 윗면에서 아래로 준다. IFC 는 기준(레벨 원점)에서 +Z 방향 순서라 뒤집고, 첫 층은 솔리드 밑면에서 시작한다
         if layers:
             self._assign_layers(e, tuple(reversed(layers)), "AXIS3", "POSITIVE", spec["top_offset"] - spec["thickness"], pairs_label(layers))
@@ -2402,6 +2409,9 @@ class IfcModel:
         # 구멍(계단실·샤프트): 슬래브를 뚫는 IfcOpeningElement. 솔리드는 슬래브 두께보다 위아래로 10mm 더 길게 한다(경계면과 겹치지 않게)
         z0 = spec["top_offset"] - spec["thickness"] - 10.0
         depth = spec["thickness"] + 20.0
+        if plane is not None:   # 경사 바닥: 수직 기둥이 윗면 최고·아랫면 최저를 모두 덮는다
+            z0 = ztop_lo - spec["thickness"] - 10.0
+            depth = (ztop_hi - ztop_lo) + spec["thickness"] + 20.0
         wanted = {f"opening:{i}": {"cls": "IfcOpeningElement", "name": f"{spec['name']}-opening{i + 1}", "rel": "void",
                                    "solid": (lambda o=o: self._solid(o, depth, z0=z0))} for i, o in enumerate(spec.get("openings", ()))}
         for oid, oname, o in spec.get("voids", ()):   # 독립 수직·샤프트 개구(W2 세 번째 PR, ARC-34): 이름표 void:<개구 id>

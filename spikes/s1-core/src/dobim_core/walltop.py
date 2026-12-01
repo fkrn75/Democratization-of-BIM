@@ -200,6 +200,11 @@ def target_faces(kind: str, p: dict, face: str, dz: float) -> list:
             add([[(x, y) for x, y, _ in fc]], a, b, c - sub)
         return out
     if kind == "slab":
+        if "slope" in p:   # 경사 바닥(W2 서른네 번째 PR): 윗면(아랫면)이 기운 평면이다
+            from dobim_core.kinds import slab_top_plane
+            a, b, c = slab_top_plane(p)
+            add([p["boundary"]] + list(p.get("openings", ())), a, b, c - (0.0 if face == "top" else float(p["thickness"])))
+            return out
         z = float(p["top_offset"]) - (0.0 if face == "top" else float(p["thickness"]))
         add([p["boundary"]] + list(p.get("openings", ())), 0.0, 0.0, z)
         return out

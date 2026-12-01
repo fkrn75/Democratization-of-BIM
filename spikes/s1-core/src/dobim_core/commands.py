@@ -1398,7 +1398,7 @@ def _slab_checked(p: dict) -> dict:
     """슬래브 params 의 검사(구멍이 경계 안쪽·서로 겹치지 않음, 지붕의 물매·배수구 포함). 안 되면 CONSTRAINT."""
     why = K.row_params_error("slab", p)
     if why:
-        raise DobimError("CONSTRAINT", f"슬래브가 올바르지 않다: {why}", path="/openings")
+        raise DobimError("CONSTRAINT", f"슬래브가 올바르지 않다: {why}", path="/slope" if why.startswith("slab.slope") else "/openings")
     return p
 
 
@@ -1418,7 +1418,7 @@ class SlabParapet(A):
 
 
 def _slab_roof_params(p: dict) -> bool:
-    return "use" in p or "fall" in p or "drains" in p or "parapet" in p
+    return "use" in p or "fall" in p or "drains" in p or "parapet" in p or "slope" in p   # slope: 경사 바닥(W2 서른네 번째 PR)도 같은 검사를 거친다
 
 
 class SlabCreate(A):
@@ -1548,6 +1548,8 @@ class SlabLayers(A):
 def slab_layers(ctx, a: SlabLayers):
     r = ctx.authored(a.id, "slab", what="층 구성 지정")
     p = dict(r["params"])
+    if a.layers is not None and "slope" in p:   # 경사 바닥(W2 서른네 번째 PR): 층 구성은 수평 슬래브만(층 사용 방향이 윗면 수직이라 기운 슬래브와 맞지 않는다)
+        raise DobimError("CONSTRAINT", "경사 화살표가 있는 슬래브에는 층 구성을 줄 수 없다", path="/layers", hint="slab.slope.clear 로 경사를 먼저 떼세요")
     if a.layers is None:
         p.pop("layers", None)
     else:
@@ -1577,6 +1579,8 @@ def slab_move(ctx, a: SlabMove):
         p["openings"] = [[[x + a.dx, y + a.dy] for x, y in o] for o in p["openings"]]
     if "drains" in p:   # 배수구도 함께 옮긴다
         p["drains"] = [[x + a.dx, y + a.dy] for x, y in p["drains"]]
+    if "slope" in p:   # 경사 화살표도 함께 옮긴다(높이 오프셋은 그대로)
+        p["slope"] = dict(p["slope"], tail=[p["slope"]["tail"][0] + a.dx, p["slope"]["tail"][1] + a.dy], head=[p["slope"]["head"][0] + a.dx, p["slope"]["head"][1] + a.dy])
     rail = _follow_railings(ctx, a.id, r["params"], p)
     ctx.put_el(a.id, dict(r, params=p))
     return {"id": a.id, "boundary": b, **({"railings": rail} if rail else {})}
@@ -2498,6 +2502,8 @@ def railing_from_slab(ctx, a: RailingFromSlab):
         raise DobimError("CONSTRAINT", f"변 번호가 경계 변 수({n})를 넘는다", path="/edges")
     if not chosen:
         raise DobimError("CONSTRAINT", "변이 하나도 없다", path="/edges")
+    if "slope" in p:   # 경사 바닥(W2 서른네 번째 PR): 난간 선은 수평 윗면 높이 하나(base_offset)와 선형 오름(rise)뿐이라 기운 윗면을 따르지 못한다
+        raise DobimError("CONSTRAINT", "경사 화살표가 있는 슬래브에는 난간을 붙일 수 없다", path="/slab", hint="railing.create 로 난간선과 오름을 직접 주세요")
     top = p["top_offset"]
     runs = _slab_rail_runs(ring, chosen if len(chosen) < n else None)
     h, typ = _rail_type(ctx, a.type, a)
@@ -4161,6 +4167,9 @@ def element_get(ctx, a: ElementGet):
     elif r["kind"] == "slab":
         zb, zt = ctx.g.q(Q.slab_zrange, a.id)
         out["derived"] = {"bottom": zb, "top": zt}
+        if "slope" in r["params"]:   # 경사 바닥(W2 서른네 번째 PR): bottom·top 은 가장 낮은 밑면·가장 높은 윗면이다. 경사 화살표가 없는 슬래브의 응답은 그대로
+            from dobim_core import commands_slabslope as CSS
+            out["derived"].update({"sloped": True, "slope_pct": CSS._view(r["params"])["slope_pct"], "angle_deg": CSS._view(r["params"])["angle_deg"]})
         if r["params"].get("use") == "roof":   # 지붕 슬래브만 더해진다(일반 슬래브의 응답은 그대로)
             out["derived"].update({"roof": True, "drains": len(r["params"].get("drains", ()))})
         if "openings" in r["params"]:   # 구멍이 있으면 면적(㎡)은 구멍을 뺀 값이다(구멍 없는 슬래브의 응답은 그대로)
@@ -6393,3 +6402,4 @@ from dobim_core import commands_annot_tag  # noqa: E402,F401   태그 지시선�
 from dobim_core import commands_clash  # noqa: E402,F401   간섭 검토(W2 스물여덟 번째 PR, COL-08)
 from dobim_core import commands_viewdup  # noqa: E402,F401   뷰 복제·종속 뷰·맞춤선(W2 서른 번째 PR, VIEW-19)
 from dobim_core import viewdep_q  # noqa: E402,F401   종속 뷰·맞춤선 그림 질의(뷰 하나에 딸린 노드로 등록한다)
+from dobim_core import commands_slabslope  # noqa: E402,F401   경사 바닥(W2 서른네 번째 PR, ARC-16)
