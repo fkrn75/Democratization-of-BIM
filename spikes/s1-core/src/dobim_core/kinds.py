@@ -29,6 +29,7 @@ from dobim_core import roofflat as RFL
 from dobim_core import roofparapet as RPR
 from dobim_core import roofskel as RS
 from dobim_core import solids as SO
+from dobim_core import viewbrowser as VB
 from dobim_core import wallcut as WC
 from dobim_core import walltop as WT
 from dobim_core import walltypes as WTY
@@ -334,8 +335,12 @@ _VG_VIEW_KEYS = ("vg", "filters", "template")
 #   crop 만 자기 값이다. parent(콜아웃 뷰)와 함께 둘 수 없고 crop 이 반드시 있다(viewdefs 가 본다)
 # matchlines 맞춤선 목록(평면만): [{"label", "p1", "p2"}]. 종속 뷰는 부모의 목록을 그대로 물려받아 양쪽 뷰에 그린다
 # workplane 뷰의 현재 작업 평면(W2 서른두 번째 PR, ARC-39): 레벨 id 또는 참조 평면 id. 없으면 키가 없다(평면 뷰는 자기 레벨이 기본 작업 평면이다)
-VIEW_OPTIONAL = {"plan": ("crop", "dims") + _VG_VIEW_KEYS + ("parent", "dependent_of", "matchlines", "rcp", "area", "workplane"), "section": ("with_site", "crop", "dims") + _VG_VIEW_KEYS + ("parent", "dependent_of", "workplane"),
-                 "elevation": ("crop", "finish") + _VG_VIEW_KEYS + ("parent", "dependent_of", "workplane"), "site": _VG_VIEW_KEYS + ("dependent_of",), "legend": (), "drafting": ()}
+# discipline·subdiscipline·view_group 뷰 분류 속성(W2 서른여섯 번째 PR, VIEW-18): 모든 뷰 종류가 가진다. 분류하지 않은 뷰는 키가 없다(viewbrowser.py)
+VIEW_CLASS_KEYS = VB.CLASS_KEYS
+VIEW_OPTIONAL = {"plan": ("crop", "dims") + _VG_VIEW_KEYS + ("parent", "dependent_of", "matchlines", "rcp", "area", "workplane") + VIEW_CLASS_KEYS,
+                 "section": ("with_site", "crop", "dims") + _VG_VIEW_KEYS + ("parent", "dependent_of", "workplane") + VIEW_CLASS_KEYS,
+                 "elevation": ("crop", "finish") + _VG_VIEW_KEYS + ("parent", "dependent_of", "workplane") + VIEW_CLASS_KEYS, "site": _VG_VIEW_KEYS + ("dependent_of",) + VIEW_CLASS_KEYS,
+                 "legend": VIEW_CLASS_KEYS, "drafting": VIEW_CLASS_KEYS}
 AREA_SCHEMES = ("gross", "rooms", "legal")
 LEGEND_KINDS = ("symbols", "materials")
 MATCHLINES_MAX = 20
@@ -355,7 +360,8 @@ def matchlines_ok(v) -> bool:
 
 
 _VIEW_OPT_CHECK = {"with_site": _TRUE, "crop": _crop_ok, "dims": _TRUE, "finish": _TRUE, "vg": vg_ok, "filters": vg_filters_ok, "template": id_ok, "parent": id_ok,
-                   "dependent_of": id_ok, "matchlines": matchlines_ok, "rcp": _TRUE, "area": lambda v: v in AREA_SCHEMES, "workplane": id_ok}
+                   "dependent_of": id_ok, "matchlines": matchlines_ok, "rcp": _TRUE, "area": lambda v: v in AREA_SCHEMES, "workplane": id_ok,
+                   "discipline": VB.discipline_ok, "subdiscipline": VB.text_ok, "view_group": VB.text_ok}
 
 
 def _view_params(p):
@@ -374,9 +380,9 @@ def _view_params(p):
         return _check_opt("view", p, {"name": _name, "type": lambda v: v == "elevation", "dir": lambda v: v in ("N", "E", "S", "W"),
                                       "scale": _SCALE}, {k: _VIEW_OPT_CHECK[k] for k in VIEW_OPTIONAL["elevation"]})
     if t == "legend":   # 범례 뷰(W1 1-C 3차): 모델을 자르지 않는다
-        return _check_opt("view", p, {"name": _name, "type": lambda v: v == "legend", "legend": lambda v: v in LEGEND_KINDS, "scale": _SCALE}, {})
+        return _check_opt("view", p, {"name": _name, "type": lambda v: v == "legend", "legend": lambda v: v in LEGEND_KINDS, "scale": _SCALE}, {k: _VIEW_OPT_CHECK[k] for k in VIEW_OPTIONAL["legend"]})
     if t == "drafting":   # 제도 뷰(W1 연장 VIEW-07): 모델 없이 2D 작도만 담는다
-        return _check_opt("view", p, {"name": _name, "type": lambda v: v == "drafting", "scale": _SCALE}, {})
+        return _check_opt("view", p, {"name": _name, "type": lambda v: v == "drafting", "scale": _SCALE}, {k: _VIEW_OPT_CHECK[k] for k in VIEW_OPTIONAL["drafting"]})
     if t == "site":   # 배치도: 모델 전체를 위에서 본 뷰라 레벨·절단 높이가 없다
         return _check_opt("view", p, {"name": _name, "type": lambda v: v == "site", "scale": _SCALE}, {k: _VIEW_OPT_CHECK[k] for k in VIEW_OPTIONAL["site"]})
     return "view 의 종류가 올바르지 않다"
@@ -3009,6 +3015,11 @@ def _assembly_params(p):
     return _check_fields("assembly", p, {"name": _name, "type": _name, "members": _grp_ids_ok})
 
 
+def _borg_params(p):
+    """브라우저 조직 행(viewbrowser.org_error): 이름·묶음 필드(최대 3)·정렬 필드·방향·필터 조건 + 선택 current(참일 때만 키가 있다)."""
+    return VB.org_error(p)
+
+
 # ---------------------------------------------------------------- 요소 종류
 class ElementKind(NamedTuple):
     name: str
@@ -3112,6 +3123,8 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     ElementKind("mgroup", False, None, False, 7, _mgroup_params, refs=(("type", "id", None), ("members", "ids", None), ("level", "id", None)),
                 ref_kinds=(("type", ("mgtype",)), ("level", ("level",)))),
     ElementKind("assembly", False, None, False, 7, _assembly_params, refs=(("members", "ids", None),)),
+    # 브라우저 조직(W2 서른여섯 번째 PR, VIEW-18): 뷰를 묶고 정렬하고 거르는 규칙. 참조가 없는 비 IFC 의도 요소(뷰 템플릿과 같은 짜임, 정의는 DoBIM_Defs)
+    ElementKind("borg", False, None, False, 5, _borg_params),
 )}
 
 NON_IFC_KINDS = frozenset(k for k, v in ELEMENT_KINDS.items() if not v.ifc)      # 신원·속성셋·재료가 없는 의도 요소(뷰 정의, 치수·태그)

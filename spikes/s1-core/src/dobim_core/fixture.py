@@ -48,6 +48,7 @@ WSW1, WRV1 = _id("9", 74), _id("9", 75)   # 벽 스윕·리빌 예시용 고정 
 RP1, RP2 = _id("9", 76), _id("9", 77)   # 참조 평면 예시용 고정 id(W2 서른두 번째 PR ARC-39, SCRIPT 에는 넣지 않는다)
 ML1, MT1 = _id("9", 78), _id("9", 79)   # 모델 선·모델 문자 예시용 고정 id(W2 서른세 번째 PR ARC-45, SCRIPT 에는 넣지 않는다)
 PD1 = _id("6", 9)   # 건물 패드 예시용 고정 id(W2 서른다섯 번째 PR ARC-42, SCRIPT 에는 넣지 않는다)
+BO1, BO2 = _id("9", 81), _id("9", 82)   # 브라우저 조직 예시용 고정 id(W2 서른여섯 번째 PR VIEW-18, SCRIPT 에는 넣지 않는다)
 GUID = "5d0b1a50-0000-4a00-8000-0d0b1a5000f1"
 
 SCRIPT: list[tuple[str, dict]] = [

@@ -16,6 +16,7 @@ from pydantic import Field, model_validator
 
 from dobim_core import commands as C
 from dobim_core import fixture as F
+from dobim_core import kinds as K
 from dobim_core import viewref as VR
 from dobim_core.commands import A, Id, Name, _fresh_id, command, row
 from dobim_core.errors import DobimError
@@ -53,6 +54,9 @@ def view_callout(ctx, a: ViewCallout):
     _fresh_id(ctx, a, "view")
     C._view_name_free(ctx, a.name)
     params = {"name": a.name, "type": pp["type"], **{k: pp[k] for k in _COPY[pp["type"]] if k in pp}, "scale": a.scale, "crop": list(a.rect), "parent": a.parent}
+    for k in K.VIEW_CLASS_KEYS:   # 분류 속성(W2 서른여섯 번째 PR, VIEW-18): 부모가 분류돼 있으면 같은 분류로 만든다(분류가 없으면 키가 없다)
+        if k in pp:
+            params[k] = pp[k]
     if pp.get("template") is not None:   # 부모가 따르는 뷰 템플릿을 그대로 따른다(가시성·필터가 같다). 템플릿 축척은 콜아웃 축척을 덮지 않는다
         params["template"] = pp["template"]
     ctx.put_el(a.id, row("view", "", "view.basic", params))

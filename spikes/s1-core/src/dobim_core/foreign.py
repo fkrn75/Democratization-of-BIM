@@ -1023,6 +1023,23 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
                     skip(eid, f"같은 이름의 {what}이 더 있다")
                 else:
                     ok[eid] = parsed[eid]
+    # 브라우저 조직(W2 서른여섯 번째 PR, VIEW-18): 참조가 없다. 조직 이름은 유일하다(browser.org.create 의 규칙): 겹치면 어느 쪽이 원본인지 알 수 없다.
+    # 현재 조직(current)은 많아야 하나다: 여럿이면 id 가 가장 작은 것만 현재로 남긴다(병합이 읽는 규칙 viewbrowser.current_id 와 같다)
+    bnames: dict[str, list] = {}
+    for eid in sorted(e for e, d in parsed.items() if d["kind"] == "borg"):
+        bnames.setdefault(parsed[eid]["params"]["name"], []).append(eid)
+    cur_seen = False
+    for eid in sorted(e for ids in bnames.values() if len(ids) == 1 for e in ids):
+        d = parsed[eid]
+        if d["params"].get("current"):
+            if cur_seen:
+                plan.warnings.append(f"{eid[:22]}: 현재 브라우저 조직이 둘 이상이라 id 가 가장 작은 하나만 현재로 남긴다")
+                d["params"] = {k: v for k, v in d["params"].items() if k != "current"}
+            cur_seen = True
+        ok[eid] = d
+    for ids in bnames.values():
+        for eid in ids if len(ids) > 1 else ():
+            skip(eid, "같은 이름의 브라우저 조직이 더 있다")
     # 법정 면적 객체(W1 연장, ARC-36): 바닥면적 대상은 가리키는 레벨이 저작 레벨이어야 한다(평면 뷰와 같은 규칙). 레벨이 파일에 없으면 고아로 되살린다
     for eid in sorted(e for e, d in parsed.items() if d["kind"] == "larea"):
         lv = parsed[eid]["params"].get("level")

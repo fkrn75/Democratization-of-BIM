@@ -162,7 +162,7 @@ def _fresh_id(ctx, a, kind):
     if _in_split_history(ctx, a.id):   # 지워진 벽의 id 를 다시 쓰면 분할 이력을 따라가는 참조가 엉뚱한 새 벽을 가리킨다
         raise DobimError("CONSTRAINT", f"벽 분할 이력에 쓰인 id 라 다시 쓸 수 없다: {a.id}", path="/id",
                          hint="새 id 를 쓰거나 생략하세요")
-    if kind in ("view", "dim", "tag", "sheet", "grid", "draft", "revision", "vtemplate", "larea", "opening", "wallsweep") and ctx.external_def(a.id):   # 가져온 파일에 되살리지 않은 외부 정의가 이 id 로 있다
+    if kind in ("view", "dim", "tag", "sheet", "grid", "draft", "revision", "vtemplate", "larea", "opening", "wallsweep", "borg") and ctx.external_def(a.id):   # 가져온 파일에 되살리지 않은 외부 정의가 이 id 로 있다
         ctx.warn(f"가져온 파일에 이 id 의 {kind} 정의가 되살려지지 않은 채 남아 있다: 새 정의가 그 속성을 덮어쓴다(지우거나 되돌리면 원래 정의가 돌아온다)")
     return a.id
 
@@ -6414,3 +6414,4 @@ from dobim_core import commands_viewdup  # noqa: E402,F401   뷰 복제·종속 
 from dobim_core import viewdep_q  # noqa: E402,F401   종속 뷰·맞춤선 그림 질의(뷰 하나에 딸린 노드로 등록한다)
 from dobim_core import commands_slabslope  # noqa: E402,F401   경사 바닥(W2 서른네 번째 PR, ARC-16)
 from dobim_core import commands_pad  # noqa: E402,F401   건물 패드(W2 서른다섯 번째 PR, ARC-42)
+from dobim_core import commands_viewbrowser  # noqa: E402,F401   뷰 분류·브라우저 조직·뷰 트리(W2 서른여섯 번째 PR, VIEW-18)

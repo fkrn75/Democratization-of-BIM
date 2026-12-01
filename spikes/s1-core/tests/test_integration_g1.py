@@ -476,6 +476,9 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
         _ok(b.run("modelline.create", {"level": F.LV1, "host_plane": F.RP1, "pts": [[500, 0], [2500, 2000]], "weight": "medium"}, project=p))
         _ok(b.run("modeltext.create", {"id": F.MT1, "level": F.LV1, "text": "기계실", "at": [1500, 1500], "angle": 30, "align": "center", "material": "스테인리스"}, project=p))
         _ok(b.run("modeltext.create", {"level": F.LV1, "host_plane": F.RP1, "text": "A-A", "at": [1000, 1200]}, project=p))
+        _ok(b.run("view.classify", {"views": [F.V1], "discipline": "architectural", "view_group": "1단계"}, project=p))   # 뷰 분류·브라우저 조직(W2 서른여섯 번째 PR, VIEW-18)
+        _ok(b.run("browser.org.create", {"id": F.BO1, "name": "분야별", "group_by": ["discipline", "kind"], "filters": [{"field": "on_sheet", "op": "eq", "value": "false"}]}, project=p))
+        _ok(b.run("browser.org.use", {"id": F.BO1}, project=p))
     finally:
         b.close()
     eng = Engine(tmp_path / p, "t", create=False)

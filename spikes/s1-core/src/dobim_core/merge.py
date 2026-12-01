@@ -640,6 +640,20 @@ def violations(view: View) -> list[dict]:
             for v2 in names_v[nm][i + 1:]:
                 out.append(_v("VIEW_NAME_DUPLICATE", (v1, v2), f"같은 이름의 뷰가 둘이다: {nm}", {"name": nm},
                               focus=(_pu(v1, "name"), _pu(v2, "name"))))
+    # 8) 브라우저 조직(W2 서른여섯 번째 PR, VIEW-18): 조직 이름은 유일하고(browser.org.create 의 규칙) 현재 조직은 많아야 하나다
+    names_b: dict = {}
+    cur_b: list = []
+    for b in view.ids("borg"):
+        names_b.setdefault(view.p(b).get("name"), []).append(b)
+        if view.p(b).get("current"):
+            cur_b.append(b)
+    for nm in _order(n for n in names_b if n is not None):
+        for i, b1 in enumerate(names_b[nm]):
+            for b2 in names_b[nm][i + 1:]:
+                out.append(_v("BORG_NAME_DUPLICATE", (b1, b2), f"같은 이름의 브라우저 조직이 둘이다: {nm}", {"name": nm}, focus=(_pu(b1, "name"), _pu(b2, "name"))))
+    for i, b1 in enumerate(cur_b):
+        for b2 in cur_b[i + 1:]:
+            out.append(_v("BORG_CURRENT_DUPLICATE", (b1, b2), "현재 브라우저 조직이 둘이다(한쪽만 현재로 둔다)", {}, focus=(_pu(b1, "current"), _pu(b2, "current"))))
     out.sort(key=lambda v: (v["rule"], v["elements"], v["disc"]))
     return out
 
