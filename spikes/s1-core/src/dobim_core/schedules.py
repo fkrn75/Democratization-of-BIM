@@ -14,6 +14,7 @@ from math import sqrt
 
 from dobim_core import beams as BM
 from dobim_core import kinds as K
+from dobim_core import padq as PQ
 from dobim_core import queries as Q
 from dobim_core import solids as SO
 
@@ -22,6 +23,7 @@ from dobim_core import solids as SO
 CATEGORIES = {
     "walls": "벽", "doors": "문", "windows": "창", "floors": "바닥(슬래브)", "roofs": "지붕", "ceilings": "천장",
     "finishes": "마감(바닥 마감·외장·단열)", "stairs": "계단", "railings": "난간", "columns": "기둥", "beams": "보", "foundations": "기초(독립·줄·기초 슬래브)",
+    "pads": "건물 패드(지형 절토·성토)",
     "rooms": "실(공간)", "elevators": "승강기", "plumbing_fixtures": "위생기구", "furniture": "가구",
     "piping": "배관", "ducts": "덕트·공조 단말", "mechanical": "기계 설비", "electrical": "전기·조명·감지기",
     "fire_protection": "소방", "generic": "일반 모델",
@@ -57,9 +59,9 @@ FIELD_UNIT = {"elevation": "len", "length": "len", "width": "len", "height": "le
               "sill": "len", "offset": "len", "top_offset": "len", "riser_height": "len", "tread": "len", "ceiling_height": "len",
               "rise": "len", "depth": "len", "area": "area", "gross_area": "area", "volume": "vol",
               "parapet_length": "len", "parapet_volume": "vol", "sweep_length": "len", "sweep_volume": "vol", "reveal_length": "len", "reveal_volume": "vol",
-              "sloped_area": "area"}   # 경사 바닥의 윗면 넓이(W2 서른네 번째 PR)
+              "sloped_area": "area", "cut_volume": "vol", "fill_volume": "vol", "net_volume": "vol"}   # 경사 바닥의 윗면 넓이(W2 서른네 번째 PR), 건물 패드 절토·성토 체적(W2 서른다섯 번째 PR)
 # 합계를 내는 필드(가산량). 폭·높이 같은 치수는 더하지 않는다
-ADDITIVE = ("count", "length", "perimeter", "area", "gross_area", "volume", "parapet_length", "parapet_volume", "sweep_length", "sweep_volume", "reveal_length", "reveal_volume", "sloped_area")
+ADDITIVE = ("count", "length", "perimeter", "area", "gross_area", "volume", "parapet_length", "parapet_volume", "sweep_length", "sweep_volume", "reveal_length", "reveal_volume", "sloped_area", "cut_volume", "fill_volume", "net_volume")
 # 범주마다 쓸 수 있는 고유 필드(공통 필드 뒤에 붙는다)
 CATEGORY_FIELDS = {
     "walls": ("length", "height", "thickness", "area", "volume", "doors", "status", "sweep_length", "sweep_volume", "reveal_length", "reveal_volume"),   # 스윕·리빌(W2 서른한 번째 PR): 달린 벽만 값이 있다
@@ -74,6 +76,7 @@ CATEGORY_FIELDS = {
     "columns": ("width", "length", "height", "volume"),
     "beams": ("width", "depth", "length", "volume"),
     "foundations": ("form", "width", "length", "thickness", "top_offset", "area", "perimeter", "volume", "openings", "host", "sloped_area", "slope_pct"),   # 구조 기초·기초 슬래브(slab.use = foundation, W2 스물아홉 번째 PR)
+    "pads": ("thickness", "top_offset", "area", "perimeter", "volume", "openings", "sloped_area", "slope_pct", "site", "cut_volume", "fill_volume", "net_volume"),   # 건물 패드(slab.use = pad, W2 서른다섯 번째 PR): 절토·성토는 호스트 대지가 있을 때만 값이 있다
     "rooms": ("number", "area", "perimeter", "height", "ceiling_height", "volume"),
     "elevators": ("width", "length", "rise"),
     "plumbing_fixtures": ("width", "length", "height", "volume"),
@@ -96,6 +99,7 @@ DEFAULT_FIELDS = {
     "stairs": ("name", "level", "width", "height", "risers", "riser_height", "tread"),
     "railings": ("name", "level", "height", "length"),
     "foundations": ("name", "level", "type", "form", "width", "length", "thickness", "area", "volume", "material"),
+    "pads": ("name", "level", "elevation", "thickness", "area", "cut_volume", "fill_volume", "net_volume"),
 }
 
 
@@ -166,7 +170,7 @@ def category_of(g, e) -> str | None:
     if kind == "door":
         return "doors"
     if kind == "slab":
-        return {"roof": "roofs", "foundation": "foundations"}.get(p.get("use"), "floors")   # 기초 슬래브(W2 스물아홉 번째 PR)는 기초 범주
+        return {"roof": "roofs", "foundation": "foundations", "pad": "pads"}.get(p.get("use"), "floors")   # 기초 슬래브(W2 스물아홉 번째 PR)는 기초 범주
     if kind == "roof":
         return "roofs"
     if kind == "stair":
@@ -243,6 +247,12 @@ def element_row(g, e) -> dict:
         if "slope" in p:   # 경사 바닥(W2 서른네 번째 PR): area·volume 은 평면 투영 기준 그대로(부피는 수직 두께 x 투영 넓이로 정확하다). 윗면의 실제 넓이 = 투영 넓이 x sqrt(1 + 기울기²)를 새 필드로. 수평 슬래브는 값이 없다
             k = K.slab_slope_tan(p["slope"])
             out.update(sloped_area=area * sqrt(1.0 + k * k), slope_pct=round(abs(k) * 100.0, 6))
+        if p.get("use") == "pad":   # 건물 패드(W2 서른다섯 번째 PR): 호스트 대지 이름과 절토·성토·순 체적(호스트 대지가 없으면 비어 있다). 다른 슬래브는 이 가지를 타지 않는다
+            site = g.q(PQ.pad_site, e)
+            out["site"] = Q.el(g, site)["params"]["name"] if site is not None else None
+            cf = g.q(PQ.pad_cutfill, e)
+            if cf is not None:
+                out.update(cut_volume=cf[1], fill_volume=cf[2], net_volume=cf[1] - cf[2])
         if lelev is not None:
             out["elevation"] = lelev + p["top_offset"]
     elif kind == "roof":

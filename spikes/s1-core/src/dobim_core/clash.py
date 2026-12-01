@@ -621,6 +621,8 @@ def build_shape(g, e):
     fn = _BUILDERS.get(row["kind"])
     if fn is None or row["origin"] != "authored":
         return None
+    if row["kind"] == "slab" and row["params"].get("use") == "pad":   # 건물 패드(W2 서른다섯 번째 PR)는 지형이라 간섭 검토에서 뺀다(건물 기초·벽이 패드를 뚫고 서는 것이 정상)
+        return None
     try:
         sh = fn(g, e)
     except (KeyError, ValueError, ZeroDivisionError, IndexError, TypeError, AttributeError):   # 오류 상태(깨진 패밀리 값 등)의 요소는 형상이 없다

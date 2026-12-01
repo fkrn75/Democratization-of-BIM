@@ -2390,7 +2390,11 @@ class IfcModel:
         """슬래브: 레벨 좌표계 원점에 경계 프로필을 압출한다. 윗면 = 레벨 + top_offset 이므로 솔리드는 (top_offset - 두께)에서 두께만큼 +Z 로 올린다."""
         e = self.ents[eid]
         e.Name = spec["name"]
-        e.PredefinedType = {"roof": "ROOF", "foundation": "BASESLAB"}.get(spec.get("use"), "FLOOR")   # 기초 슬래브(W2 스물아홉 번째 PR)는 BASESLAB(IFC4·IFC2X3 모두 열거값이 있다)
+        e.PredefinedType = {"roof": "ROOF", "foundation": "BASESLAB", "pad": "USERDEFINED"}.get(spec.get("use"), "FLOOR")   # 기초 슬래브(W2 스물아홉 번째 PR)는 BASESLAB(IFC4·IFC2X3 모두 열거값이 있다)
+        if spec.get("use") == "pad":   # 건물 패드(W2 서른다섯 번째 PR, ARC-42): IfcSlabTypeEnum 에 패드 값이 없어 USERDEFINED + ObjectType(IFC4·IFC2X3 의 WHERE 규칙이 ObjectType 을 요구한다)
+            e.ObjectType = "BUILDING_PAD"
+        elif getattr(e, "ObjectType", None) == "BUILDING_PAD":   # 패드였다가 바뀐 슬래브: 낡은 분류를 뗀다
+            e.ObjectType = None
         self._contain(eid, spec["level"])
         self._place(e, self.ents[spec["level"]].ObjectPlacement, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0))
         plane = spec.get("plane")   # 경사 바닥(W2 서른네 번째 PR): 윗면 평면(레벨 기준). 몸체는 윗면 평면을 프로필로 수직 아래로 두께만큼 압출한 비스듬한 압출이다(IfcSlab 그대로, 스키마 변화 없음)

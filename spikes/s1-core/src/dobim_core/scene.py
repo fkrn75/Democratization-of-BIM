@@ -102,6 +102,8 @@ def _el_parts(g, v, cfg, kind, e):
         if plan:
             texts.extend(g.q(D.plan_roof_marks, v, e)[1])
             texts.extend(g.q(D.plan_slope_marks, v, e)[1])   # 경사 바닥의 경사 문자(W2 서른네 번째 PR)
+            if Q.el(g, e)["params"].get("use") == "pad":   # 건물 패드의 윗면 높이·절토·성토 문자(W2 서른다섯 번째 PR)
+                texts.extend(g.q(D.plan_pad_marks, v, e)[1])
     elif kind == "stair":
         lines.extend(g.q(D.stair_lines, v, e))
         if not plan:

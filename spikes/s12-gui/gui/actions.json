@@ -128,6 +128,7 @@
     {"id": "roof.parapet", "label": "평지붕 파라펫(높이·두께·변 선택, 변 번호는 그린 외곽 순서)", "commands": ["roof.parapet", "roof.parapet.set"]},
     {"id": "roof.drainage", "label": "평지붕 배수(배수 물매·배수구)", "command": "roof.drainage.set"},
     {"id": "slab.slope", "label": "경사 바닥(슬래브 경사 화살표: 꼬리·머리 두 점 + 머리 높이 오프셋 또는 기울기 %·경사각, 또는 경계 한 변을 기준으로 안쪽으로 기울이기. 평면에 경사 화살표·문자, 단면·입면에 기운 윗면·아랫면. 지우기로 수평 슬래브로 되돌린다)", "commands": ["slab.slope.set", "slab.slope.edge", "slab.slope.clear"]},
+    {"id": "pad.panel", "label": "건물 패드(대지 지형 위 경계 다각형 + 레벨 기준 윗면 높이 + 두께: 지형 면이 패드 안에서 패드 윗면으로 바뀌고 절토·성토 체적을 낸다. 평면에 윤곽·해치·높이·절성토 문자, 대지 단면 지반선이 패드에서 꺾임, 배치도에 윤곽. 일람표 범주 pads)", "commands": ["pad.create", "pad.set", "pad.move", "pad.delete", "pad.list"]},
     {"id": "material.panel", "label": "재료 외관(색·투명도·광택: 목록·정의·라이브러리·지우기)", "commands": ["material.list", "material.define", "material.library", "material.delete"]},
     {"id": "material.scene", "label": "3D 장면 재료 외관(요소별 색·투명도)", "command": "material.appearance"},
     {"id": "area.legal_panel", "label": "법정 면적표(건축면적·연면적·건폐율·용적률)·면적 객체", "commands": ["area.legal", "area.list", "area.define", "area.delete"]},

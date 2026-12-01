@@ -20,7 +20,7 @@ from dobim_core import schedules as S
 from dobim_core.commands import A, Name, Text, command
 from dobim_core.errors import DobimError
 
-Category = Literal["walls", "doors", "windows", "floors", "roofs", "ceilings", "finishes", "stairs", "railings", "columns", "beams", "foundations",
+Category = Literal["walls", "doors", "windows", "floors", "roofs", "ceilings", "finishes", "stairs", "railings", "columns", "beams", "foundations", "pads",
                    "rooms", "elevators", "plumbing_fixtures", "furniture", "piping", "ducts", "mechanical", "electrical",
                    "fire_protection", "generic"]
 FieldName = Name
