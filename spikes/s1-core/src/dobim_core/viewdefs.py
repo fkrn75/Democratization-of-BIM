@@ -17,6 +17,7 @@ import hashlib
 import json
 
 from dobim_core import annot as AN
+from dobim_core import dimcons as DC
 from dobim_core import kinds as K
 from dobim_core.family.recipe import FamilyError, load_json_text
 
@@ -126,6 +127,13 @@ def _dim_values(p: dict) -> None:
         raise ValueError("치수 at 이 올바르지 않다")
     if "dl" in p and (vertical or not _pt(p["dl"], MAX_POS)):   # 연속·기준선 치수(W1 연장 ANN-02): 평면 치수만, 원 참조 없음(measure 없음은 kinds 가 본다)
         raise ValueError("치수 dl 이 올바르지 않다")
+    if "lock" in p or "eq" in p:   # 치수 구속(W2 서른일곱 번째 PR, ANN-05): 구속할 수 있는 참조(벽 선·통심선·참조 평면 선·레벨 높이)만, 평면 잠금은 방향 u 가 있고 높이 잠금은 없다
+        if DC.owner_of(p["a"]) is None or DC.owner_of(p["b"]) is None or (p["a"] == p["b"] and "lock" in p):
+            raise ValueError("구속할 수 없는 참조의 치수에 잠금·균등이 있다")
+        if "lock" in p and vertical == ("u" in p["lock"]):
+            raise ValueError("치수 잠금의 방향(u)이 평면·높이 종류와 맞지 않는다")
+        if "eq" in p and vertical == ("along" in p):   # 평면 칸은 along(투영 방향)이 있고 높이 칸은 없다
+            raise ValueError("균등 치수는 연속 치수 묶음의 칸이어야 한다")
 
 
 def _tag_values(p: dict) -> None:

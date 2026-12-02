@@ -401,7 +401,21 @@ def unit_ok(v) -> bool:
     return _pt_ok(v) and abs(v[0] * v[0] + v[1] * v[1] - 1.0) <= 1e-6
 
 
+DIM_EQ_SHOWS = ("eq", "value")   # 균등(EQ) 치수의 도면 글: eq = 칸 값 대신 "EQ", value = 값 그대로(dimcons.EQ_SHOWS 와 같다)
+
+
+def _lock_ok(v) -> bool:
+    """치수 잠금(W2 서른일곱 번째 PR): {"d": 거리, "u": 단위 방향}(평면: d >= 0) 또는 {"d": 높이차}(높이)."""
+    if not isinstance(v, dict) or set(v) not in ({"d"}, {"d", "u"}) or not num_ok(v["d"]) or abs(v["d"]) > 1e9:
+        return False
+    return unit_ok(v["u"]) and v["d"] >= 0 if "u" in v else True
+
+
 def _dim_params(p):
+    if isinstance(p, dict) and ("lock" in p or "eq" in p):   # 치수 구속(W2 서른일곱 번째 PR, ANN-05): 선택 키. eq 는 연속(chain) 묶음의 칸만 가진다. 구속된 치수는 각도·반지름·지름·호 길이 치수가 아니다
+        if ("lock" in p and (not _lock_ok(p["lock"]) or "measure" in p)) or ("eq" in p and (p["eq"] not in DIM_EQ_SHOWS or type(p["eq"]) is not str or p.get("gk") != "chain" or "measure" in p)):
+            return "dim.lock·eq 값이 올바르지 않다"
+        p = {k: v for k, v in p.items() if k not in ("lock", "eq")}
     if isinstance(p, dict) and ("along" in p or "dl" in p):   # W1 연장(ANN-02): 연속·기준선 치수의 한 칸(평면 선형 치수만, measure·at 과 함께 둘 수 없다)
         if not ("along" in p and "dl" in p) or "measure" in p or "at" in p or not unit_ok(p["along"]) or not _pt_ok(p["dl"]):
             return "dim.along·dl 값이 올바르지 않다"
