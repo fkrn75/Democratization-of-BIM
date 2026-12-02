@@ -102,6 +102,7 @@
     {"id": "schedule.key", "label": "키 일람표(키 이름 -> 여러 속성 값 표: 만들기·지우기·목록, 키 행 더하기·고치기·지우기, 실·벽·문·바닥에 키 지정·해제, 어긋난 요소 다시 맞추기)", "commands": ["schedule.key.create", "schedule.key.delete", "schedule.key.list", "schedule.key.row.add", "schedule.key.row.set", "schedule.key.row.delete", "schedule.key.assign", "schedule.key.sync"]},
     {"id": "global.param", "label": "글로벌 매개변수(프로젝트 전역 값·식: 만들기·고치기·지우기·목록, 벽 높이·바닥 오프셋·문 문턱·레벨 고도 연결·풀기·다시 맞추기)", "commands": ["gparam.create", "gparam.set", "gparam.delete", "gparam.list", "gparam.bind", "gparam.unbind", "gparam.sync"]},
     {"id": "browser.tree","label": "프로젝트 탐색기 트리(현재 조직으로 묶은 뷰·시트 번호 접두로 묶은 시트)", "commands": ["view.tree", "sheet.tree"]},
+    {"id": "detail.component", "label": "상세 구성요소·반복 상세(부품 모양을 한 번 정의해 뷰의 점에 놓거나 경로를 따라 되풀이: 유형 만들기·고치기·지우기·목록·2D 요소에서 거두기, 놓기·반복 놓기·값 바꾸기·목록·보통 2D 요소로 풀기)", "commands": ["dcomp.type.create", "dcomp.type.from_draft", "dcomp.type.set", "dcomp.type.delete", "dcomp.type.list", "dcomp.place", "dcomp.repeat", "dcomp.set", "dcomp.list", "dcomp.explode"]},
     {"id": "draft.layers", "label": "층 패널", "commands": ["draft.layer.list", "draft.layer.set", "draft.layer.delete"]},
     {"id": "edit.delete", "label": "지우기", "commands": ["element.delete", "draft.delete"]},
     {"id": "edit.undo", "label": "되돌리기", "command": "history.undo"},

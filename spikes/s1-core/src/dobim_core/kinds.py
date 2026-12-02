@@ -19,6 +19,7 @@ from typing import Callable, NamedTuple
 from dobim_core import arcgeom as AG
 from dobim_core import beams as BM
 from dobim_core import curtain as CW
+from dobim_core import detailcomp as DCP
 from dobim_core import foundations as FD
 from dobim_core import gparams as GP
 from dobim_core import keyscheds as KS
@@ -2423,12 +2424,13 @@ def _foreign_params(p):
 # dlayer = 2D 요소 층의 스타일(선굵기·선종류·색). 요소의 weight·linetype·color 가 null 이면 층 스타일을 따른다(bylayer).
 DRAFT_SHAPES = ("line", "polyline", "arc", "circle", "text", "region", "dim",
                 "dim_angle", "dim_radius", "dim_diameter", "dim_arc", "dim_chain", "dim_base",   # W1 1-B 치수 종류
-                "spot_elev", "spot_coord", "spot_slope", "mask", "cloud")                          # 표고·좌표·경사, 마스킹 영역, 리비전 구름
+                "spot_elev", "spot_coord", "spot_slope", "mask", "cloud",                          # 표고·좌표·경사, 마스킹 영역, 리비전 구름
+                "dcomp", "drep")                                                                   # 상세 구성요소 배치·반복 상세(W2 마흔 번째 PR, ANN-14): detailcomp.py
 DRAFT_PTS_NEED = {"line": (2, 2), "polyline": (2, 256), "region": (3, 256), "arc": (1, 1), "circle": (1, 1), "text": (1, 1), "dim": (2, 2),
                   "dim_angle": (3, 3), "dim_radius": (1, 1), "dim_diameter": (1, 1), "dim_arc": (1, 1), "dim_chain": (2, 256), "dim_base": (2, 256),
-                  "spot_elev": (2, 2), "spot_coord": (2, 2), "spot_slope": (2, 2), "mask": (3, 256), "cloud": (3, 256)}
+                  "spot_elev": (2, 2), "spot_coord": (2, 2), "spot_slope": (2, 2), "mask": (3, 256), "cloud": (3, 256), "dcomp": (1, 1), "drep": (2, 256)}
 _DRAFT_R = frozenset({"arc", "circle", "dim_angle", "dim_radius", "dim_diameter", "dim_arc"})   # 반지름 r > 0 이 필요한 모양(cloud 는 0 = 기본 호 크기)
-_DRAFT_A0 = frozenset({"text", "dim_radius", "dim_diameter", "dim_chain", "dim_base"})          # a0 하나만 쓰는 모양(회전각·방향)
+_DRAFT_A0 = frozenset({"text", "dim_radius", "dim_diameter", "dim_chain", "dim_base", "dcomp", "drep"})   # a0 하나만 쓰는 모양(회전각·방향. dcomp 는 회전각, drep 는 경로 방향에 더하는 각)
 _DRAFT_TEXT = frozenset({"text", "dim", "dim_angle", "dim_radius", "dim_diameter", "dim_arc", "spot_elev", "spot_coord", "spot_slope", "cloud"})
 _DRAFT_OFF = frozenset({"dim", "dim_arc", "dim_chain", "dim_base"})
 _DRAFT_POLY = frozenset({"region", "mask", "cloud"})
@@ -2471,8 +2473,17 @@ def draft_shape_problem(p) -> str | None:
         return f"{s} 의 두 점이 같다"
     if s == "dim_angle" and (same(pts[0], pts[1]) or same(pts[0], pts[2])):
         return "각도 치수의 재는 점이 꼭짓점과 같다"
-    if s == "polyline" and any(pts[i] == pts[i + 1] for i in range(len(pts) - 1)):
-        return "폴리선에 이어진 같은 점이 있다"
+    if s in ("polyline", "drep") and any(pts[i] == pts[i + 1] for i in range(len(pts) - 1)):
+        return "폴리선에 이어진 같은 점이 있다" if s == "polyline" else "반복 상세 경로에 이어진 같은 점이 있다"
+    if s in ("dcomp", "drep"):   # 상세 구성요소 배치(W2 마흔 번째 PR, ANN-14): 유형 참조와 반복 규칙은 이 모양에만 있고, 반드시 있다
+        if "dtype" not in p or "mirror" not in p:
+            return f"{s} 에는 dtype(상세 구성요소 유형)과 mirror 가 있어야 한다"
+        if s == "dcomp" and any(k in p for k in ("layout", "spacing", "count")):
+            return "layout·spacing·count 는 반복 상세(drep)에만 쓴다"
+        if s == "drep" and (err := DCP.repeat_problem(p)) is not None:
+            return err
+    elif any(k in p for k in DCP.DETAIL_KEYS):
+        return "dtype·mirror·layout·spacing·count 는 상세 구성요소 배치(dcomp·drep)에만 쓴다"
     if s in _DRAFT_POLY and (err := polygon_problem(pts)) is not None:
         return f"{s} 경계: {err}"
     if s in _DRAFT_R and not p["r"] > 0:
@@ -2526,8 +2537,11 @@ def _sin_deg(v):
     return sin(radians(v))
 
 
+DRAFT_SPACING_MIN = 1.0   # 반복 상세 간격 하한(mm)
+
+
 def _draft_params(p):
-    err = _check_fields("draft", p, {
+    err = _check_opt("draft", p, {
         "name": _name, "view": id_ok, "shape": lambda v: v in DRAFT_SHAPES,
         "pts": lambda v: isinstance(v, list) and all(_dpt(x) for x in v),
         "closed": lambda v: type(v) is bool, "r": lambda v: num_ok(v) and 0 <= v <= DRAFT_COORD_MAX,
@@ -2536,8 +2550,45 @@ def _draft_params(p):
         "fill": lambda v: v in DRAFT_FILLS, "align": lambda v: v in DRAFT_ALIGNS,
         "layer": layer_name_ok, "weight": lambda v: v is None or v in DRAFT_WEIGHTS,
         "linetype": lambda v: v is None or v in DRAFT_LINETYPES, "color": lambda v: v is None or color_ok(v),
-        "group": lambda v: v is None or _name(v)})
+        "group": lambda v: v is None or _name(v)},
+        {"dtype": id_ok, "mirror": lambda v: type(v) is bool, "layout": lambda v: v in DCP.LAYOUTS,   # 상세 구성요소 배치(W2 마흔 번째 PR, ANN-14)에만 있는 키
+         "spacing": lambda v: num_ok(v) and DRAFT_SPACING_MIN <= v <= DRAFT_COORD_MAX, "count": lambda v: type(v) is int and 2 <= v <= DCP.REPEAT_MAX})
     return err or draft_shape_problem(p)
+
+
+# ---------------------------------------------------------------- 상세 구성요소 유형(W2 마흔 번째 PR, ANN-14)
+# dctype = Revit 의 상세 구성요소(Detail Component) 패밀리 유형: 이름 + 부품 모양(2D 항목 목록, 부품 좌표 = 삽입점 기준 뷰 mm) + 선택 pitch(fill_available 피치).
+#          배치(dcomp)·반복 상세(drep)는 2D 작도 행이고 dtype 으로 이 유형을 가리킨다. 비 IFC 의도 요소라 DoBIM_Defs 로 IFC 를 왕복한다.
+def dctype_item_problem(it) -> str | None:
+    """부품 항목 하나의 검사(안 되면 이유). 2D 작도 요소와 같은 모양 규칙(draft_shape_problem)을 쓰고 부품이 될 수 없는 모양·층·그룹은 거른다."""
+    if not isinstance(it, dict) or set(it) != set(DCP.ITEM_KEYS):
+        return "항목의 키가 다르다"
+    if it["shape"] not in DCP.ITEM_SHAPES:
+        return f"부품 항목의 모양은 {'·'.join(DCP.ITEM_SHAPES)} 만 된다"
+    probe = {**it, "off": 0.0, "name": "x", "view": "0" * ID_LEN, "layer": "L", "group": None}
+    err = _check_fields("dctype.item", probe, {
+        "name": _name, "view": id_ok, "shape": lambda v: True, "pts": lambda v: isinstance(v, list) and all(_dpt(x) for x in v),
+        "closed": lambda v: type(v) is bool, "r": lambda v: num_ok(v) and 0 <= v <= DRAFT_COORD_MAX, "a0": num_ok, "a1": num_ok,
+        "text": lambda v: text_ok(v, 0, DRAFT_TEXT_MAX), "size": lambda v: num_ok(v) and 0.5 <= v <= 100, "off": num_ok,
+        "fill": lambda v: v in DRAFT_FILLS, "align": lambda v: v in DRAFT_ALIGNS, "layer": layer_name_ok,
+        "weight": lambda v: v is None or v in DRAFT_WEIGHTS, "linetype": lambda v: v is None or v in DRAFT_LINETYPES,
+        "color": lambda v: v is None or color_ok(v), "group": lambda v: v is None})
+    return err or draft_shape_problem(probe)
+
+
+def _dctype_params(p):
+    err = _check_opt("dctype", p, {"name": _name, "items": lambda v: isinstance(v, list) and 1 <= len(v) <= DCP.ITEMS_MAX}, {"pitch": _pos})
+    if err is not None:
+        return err
+    for i, it in enumerate(p["items"]):
+        if (e := dctype_item_problem(it)) is not None:
+            return f"dctype.items[{i}]: {e}"
+    if "pitch" in p and (type(p["pitch"]) is not float or p["pitch"] > DRAFT_COORD_MAX):
+        return "dctype.pitch 는 0 보다 크고 상한 이하인 실수다"
+    import json
+    if len(json.dumps(p, sort_keys=True, separators=(",", ":"))) > DCP.PARAMS_CHARS_MAX:
+        return f"상세 구성요소 유형의 정의가 너무 크다(JSON {DCP.PARAMS_CHARS_MAX}자 상한)"
+    return None
 
 
 def _dlayer_params(p):
@@ -3104,7 +3155,7 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
                 ref_kinds=(("key_plan", ("view",)),)),
     # 2D 작도(27단계): 뷰에 속한 2D 요소(관계 annot_of 로 뷰를 지울 때 함께 지운다)와 층 스타일. 정의는 DoBIM_Defs 로 왕복한다
     ElementKind("dlayer", False, None, False, 6, _dlayer_params),
-    ElementKind("draft", False, None, False, 7, _draft_params, refs=(("view", "id", "annot_of"),), ref_kinds=(("view", ("view",)),)),
+    ElementKind("draft", False, None, False, 7, _draft_params, refs=(("view", "id", "annot_of"), ("dtype", "id", None)), ref_kinds=(("view", ("view",)), ("dtype", ("dctype",)))),
     # 리비전·키노트(W1 1-B 3차): 시트처럼 비 IFC 의도 요소다. 리비전이 싣는 시트는 목록이라 관계로 묻지 않는다(지운 시트는 일정표에서 빠진다)
     ElementKind("revision", False, None, False, 9, _revision_params, refs=(("sheets", "ids", None),)),
     ElementKind("keynote", False, None, False, 6, _keynote_params),
@@ -3155,6 +3206,8 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     ElementKind("gparam", False, None, False, 5, _gparam_params, refs=(("binds", "refs", None),)),
     # 키 일람표(W2 서른아홉 번째 PR, DOC-11): 키 행(키 -> 속성 값들)과 키를 지정한 요소 목록. 비 IFC 의도 요소(정의는 DoBIM_Defs). assign 은 {키: 요소 id 목록} 이라 병합이 id 를 새로 매길 때 함께 옮긴다
     ElementKind("keysched", False, None, False, 5, _keysched_params, refs=(("assign", "keyids", None),)),
+    # 상세 구성요소 유형(W2 마흔 번째 PR, ANN-14): 부품 모양 + 선택 pitch. 2D 작도 행(dcomp·drep)이 dtype 으로 가리킨다. 비 IFC 의도 요소(정의는 DoBIM_Defs)
+    ElementKind("dctype", False, None, False, 5, _dctype_params),
 )}
 
 NON_IFC_KINDS = frozenset(k for k, v in ELEMENT_KINDS.items() if not v.ifc)      # 신원·속성셋·재료가 없는 의도 요소(뷰 정의, 치수·태그)

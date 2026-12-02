@@ -972,10 +972,23 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
                 skip(eid, "같은 이름의 2D 층 스타일이 더 있다")
             else:
                 ok[eid] = parsed[eid]
+    # 상세 구성요소 유형(W2 마흔 번째 PR, ANN-14): 이름은 유일하다(dcomp.type.create 의 규칙). 같은 이름이 둘이면 어느 쪽이 원본인지 알 수 없어 둘 다 되살리지 않는다
+    tnames: dict[str, list] = {}
+    for eid in sorted(e for e, d in parsed.items() if d["kind"] == "dctype"):
+        tnames.setdefault(parsed[eid]["params"]["name"], []).append(eid)
+    for nm, ids in sorted(tnames.items()):
+        for eid in ids:
+            if len(ids) > 1:
+                skip(eid, "같은 이름의 상세 구성요소 유형이 더 있다")
+            else:
+                ok[eid] = parsed[eid]
     for eid in sorted(e for e, d in parsed.items() if d["kind"] == "draft"):
         v = ok.get(parsed[eid]["params"]["view"])
+        dt = parsed[eid]["params"].get("dtype")   # 상세 구성요소 배치(dcomp·drep)는 유형이 되살려져야 한다
         if v is None or v["kind"] != "view":
             skip(eid, "2D 요소가 속한 뷰가 없거나 되살려지지 않았다")
+        elif dt is not None and ok.get(dt, {}).get("kind") != "dctype":
+            skip(eid, "상세 구성요소 배치의 유형이 없거나 되살려지지 않았다")
         else:
             ok[eid] = parsed[eid]
     # 리비전·키노트(W1 1-B 3차): 표기·순번·키가 겹치면 어느 쪽이 원본인지 알 수 없다. 리비전이 싣는 시트는 되살린 시트이거나 파일에 없는 id(지운 시트)여야 한다
