@@ -116,8 +116,14 @@ class State:
         self.count: dict[str, int] = {}
         self.by_kind: dict[str, set] = {}
         self.origins: dict[str, int] = {}   # authored / foreign / detached 별 요소 수
+        self.cons: set[str] = set()         # 잠금(params.lock)·균등(params.eq) 구속이 있는 치수 id(W2 서른일곱 번째 PR). 비어 있으면 구속 해석을 건너뛴다
 
     def apply_el(self, eid, old, new):
+        if (new if new is not None else old)["kind"] == "dim":   # 치수 구속 색인(효과를 되돌리는 경로도 모두 여기를 지난다)
+            if new is not None and ("lock" in new["params"] or "eq" in new["params"]):
+                self.cons.add(eid)
+            else:
+                self.cons.discard(eid)
         if old is not None:
             self.origins[old["origin"]] -= 1
         if new is not None:
@@ -947,6 +953,9 @@ class Engine:
                 ctx = Ctx(self, seq, self.actor, dry_run)
                 try:
                     res = cmd.func(ctx, model)
+                    if self.st.cons:   # 치수 잠금·균등 구속(W2 서른일곱 번째 PR): 구속이 없는 프로젝트는 이 분기를 타지 않는다
+                        from dobim_core import dimcons
+                        dimcons.enforce(ctx, cmd.name)
                 except DobimError as ex:
                     if len(cmds) > 1:   # 배치(원자적 script 포함)에서는 몇 번째 항목이 실패했는지 경로로 알린다(파싱 오류의 /commands/i 와 같은 꼴)
                         ex.path = f"/commands/{i}{ex.path or ''}"

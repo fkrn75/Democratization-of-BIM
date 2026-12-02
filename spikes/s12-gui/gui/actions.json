@@ -98,6 +98,7 @@
     {"id": "view.matchline", "label": "맞춤선 긋기·지우기(종속 뷰끼리 잇기)", "commands": ["view.matchline.create", "view.matchline.delete"]},
     {"id": "view.classify", "label": "뷰 분류(분야·하위 분야·뷰 그룹 지정·떼기)", "command": "view.classify"},
     {"id": "browser.org", "label": "프로젝트 탐색기 조직(뷰를 묶고 정렬하고 거르는 규칙: 만들기·고치기·지우기·목록·현재 조직 정하기)", "commands": ["browser.org.create", "browser.org.set", "browser.org.delete", "browser.org.list", "browser.org.use"]},
+    {"id": "dim.constraint", "label": "치수 잠금·균등(EQ) 구속(자물쇠로 거리 고정, 한쪽을 옮기면 다른 쪽이 따라 움직임·구속 목록)", "commands": ["annot.dim.lock", "annot.dim.unlock", "annot.dim.eq.set", "constraint.list"]},
     {"id": "browser.tree", "label": "프로젝트 탐색기 트리(현재 조직으로 묶은 뷰·시트 번호 접두로 묶은 시트)", "commands": ["view.tree", "sheet.tree"]},
     {"id": "draft.layers", "label": "층 패널", "commands": ["draft.layer.list", "draft.layer.set", "draft.layer.delete"]},
     {"id": "edit.delete", "label": "지우기", "commands": ["element.delete", "draft.delete"]},

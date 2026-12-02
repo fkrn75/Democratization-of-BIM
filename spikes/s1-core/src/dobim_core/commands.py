@@ -5579,6 +5579,9 @@ def annot_rebind(ctx, a: AnnotRebind):
     if r["kind"] == "dim":
         if a.target is not None or a.fields is not None:
             raise DobimError("CONSTRAINT", "치수에는 a, b 만 쓴다", path="/target")
+        if "lock" in p or "eq" in p:   # 구속된 치수(W2 서른일곱 번째 PR): 잠근 거리·균등 간격이 옛 참조 기준이라 다시 묶으면 구속의 뜻이 바뀐다
+            raise DobimError("DIM_CONSTRAINT", "잠그거나 균등으로 묶인 치수는 다시 묶을 수 없다", path="/id", hint="annot.dim.unlock·annot.dim.eq.set on=false 로 구속을 풀고 다시 묶은 뒤 다시 잠그세요",
+                             details={"reason": "constrained"})
         p["a"], p["b"] = a.a or p["a"], a.b or p["b"]
         if p.get("measure") in ("radius", "diameter", "arc") and a.a is not None and a.b is None:
             p["b"] = p["a"]   # 반지름·지름은 원 참조 하나(a = b)
@@ -5606,6 +5609,10 @@ def annot_delete(ctx, a: IdArg):
     r = ctx.row(a.id)
     if r["kind"] not in _ANNOT_KINDS:
         raise DobimError("CONSTRAINT", f"주석이 아니다: {r['kind']}", path="/id")
+    if r["kind"] == "dim" and "eq" in r["params"]:   # 균등(W2 서른일곱 번째 PR)은 묶음 전체의 성질이라 칸 하나를 지우면 나머지 칸의 균등도 푼다(끊긴 묶음이 반쪽 구속으로 남지 않게)
+        for d in sorted(ctx.st.cons):
+            if d != a.id and ctx.st.el[d]["params"].get("group") == r["params"].get("group") and "eq" in ctx.st.el[d]["params"]:
+                ctx.put_el(d, dict(ctx.st.el[d], params={k: v for k, v in ctx.st.el[d]["params"].items() if k != "eq"}))
     _delete_one(ctx, a.id)
     return {"deleted": [a.id]}
 
@@ -5622,6 +5629,10 @@ def _annot_item(ctx, aid):
             out["measure"] = p["measure"]
         if "group" in p:   # 연속·기준선 치수 묶음(W1 연장 ANN-02)
             out.update(group=p["group"], chain=p["gk"])
+        if "lock" in p:   # 치수 구속(W2 서른일곱 번째 PR): 쓴 치수에만 나온다
+            out["lock"] = dict(p["lock"])
+        if "eq" in p:
+            out["eq"] = p["eq"]
     else:
         out.update(target=p["target"], fields=p["fields"])
         if any(k in p for k in ("leader", "side", "pin")):   # 지시선·글 맞춤·고정(W2 스물여섯 번째 PR): 쓴 태그에만 나온다
@@ -6415,3 +6426,4 @@ from dobim_core import viewdep_q  # noqa: E402,F401   종속 뷰·맞춤선 그�
 from dobim_core import commands_slabslope  # noqa: E402,F401   경사 바닥(W2 서른네 번째 PR, ARC-16)
 from dobim_core import commands_pad  # noqa: E402,F401   건물 패드(W2 서른다섯 번째 PR, ARC-42)
 from dobim_core import commands_viewbrowser  # noqa: E402,F401   뷰 분류·브라우저 조직·뷰 트리(W2 서른여섯 번째 PR, VIEW-18)
+from dobim_core import commands_dimcons  # noqa: E402,F401   치수 잠금·균등(EQ) 구속(W2 서른일곱 번째 PR, ANN-05)

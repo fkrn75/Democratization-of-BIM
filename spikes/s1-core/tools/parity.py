@@ -98,6 +98,9 @@ _CWM = ("curtain.merge", {"id": F.CW1, "keys": ["P0:0", "P1500:1500"]})   # 칸 
 _VX1 = ("view.duplicate", {"id": F.V1, "mode": "dependent", "crop": [-1000, -1000, 3500, 5000], "new_id": F.VX1})   # 종속 뷰 예시의 준비(W2 서른 번째 PR)
 _ML1 = ("view.matchline.create", {"view": F.V1, "p1": [3000, -1000], "p2": [3000, 5000], "label": "M1"})   # 맞춤선 지우기 예시의 준비(W2 서른 번째 PR)
 _BORG1 = ("browser.org.create", {"id": F.BO1, "name": "분야별", "group_by": ["discipline", "kind"]})   # 브라우저 조직 예시의 준비(W2 서른여섯 번째 PR, VIEW-18)
+_DL1 = ("annot.dim.create", {"id": F.DL1, "view": F.V1, "a": f"wall:{F.W1}#axis", "b": f"wall:{F.W3}#axis"})   # 치수 잠금 예시의 준비(W2 서른일곱 번째 PR, ANN-05): 평행한 두 벽 축선 사이 4000
+_GL2 = ("grid.create", {"id": "g" + "0" * 20 + "2", "name": "G2", "line": [2000, -2000, 2000, 6000]})   # 균등 예시의 준비: 통심선 G0(x=-1000)·G2(x=2000)·벽 W2 축선(x=6000)
+_DC1 = ("annot.dim.chain", {"id": F.DC1, "view": F.V1, "refs": ["grid:" + "g" + "0" * 21 + "#line", "grid:" + "g" + "0" * 20 + "2#line", f"wall:{F.W2}#axis"]})
 _DRAFT_PRE = {"draft.create": [_V1], "draft.set": [_V1, _DR1], "draft.move": [_V1, _DR1], "draft.copy": [_V1, _DR1], "draft.rotate": [_V1, _DR1],
               "draft.mirror": [_V1, _DR1], "draft.delete": [_V1, _DR1], "draft.offset": [_V1, _DR1], "draft.trim": [_V1, _DR1, _DR2],
               "draft.extend": [_V1, _DR1, _DR3], "draft.group": [_V1, _DR1], "draft.list": [_V1, _DR1], "draft.layer.delete": [_DRL],
@@ -165,7 +168,9 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "view.duplicate": [_V1, _A1],   # 뷰 복제·종속 뷰·맞춤선(W2 서른 번째 PR, VIEW-19): 원본 뷰와 상세 복제가 복사할 주석
        "view.dependent.detach": [_V1, _A1, _VX1], "view.matchline.create": [_V1], "view.matchline.delete": [_V1, _ML1],
        "view.classify": [_V1], "browser.org.set": [_BORG1], "browser.org.delete": [_BORG1], "browser.org.use": [_BORG1], "browser.org.list": [_V1, _BORG1],
-       "view.tree": [_V1, _BORG1], "sheet.tree": [_V1, _SH1]}   # 뷰 분류·브라우저 조직·뷰 트리(W2 서른여섯 번째 PR, VIEW-18)
+       "view.tree": [_V1, _BORG1], "sheet.tree": [_V1, _SH1],   # 뷰 분류·브라우저 조직·뷰 트리(W2 서른여섯 번째 PR, VIEW-18)
+       "annot.dim.lock": [_V1, _DL1], "annot.dim.unlock": [_V1, _DL1, ("annot.dim.lock", {"id": F.DL1})], "annot.dim.eq.set": [_V1, _GR1, _GL2, _DC1],   # 치수 잠금·균등(W2 서른일곱 번째 PR, ANN-05)
+       "constraint.list": [_V1, _DL1, ("annot.dim.lock", {"id": F.DL1})]}
 ERROR_CASES = [
     ("없는 커맨드", "no.such.command", {}, {}),
     ("스키마 오류(타입)", "wall.move", {"id": F.W1, "dx": "abc"}, {}),

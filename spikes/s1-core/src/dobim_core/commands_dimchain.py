@@ -31,6 +31,7 @@ MAX_REFS = 64   # 한 묶음의 참조 수 상한(칸은 63개)
 
 
 class DimChain(A):
+    id: Id | None = Field(None, description="첫 칸(= 묶음)의 id. 생략하면 자동. 묶음 id 로 균등·잠금 커맨드가 묶음을 가리킬 수 있다(나머지 칸 id 는 자동)")
     view: Id = Field(description="치수를 그릴 뷰. 평면 참조는 평면 뷰, 높이 참조(level·slab·space·wall base/top·door sill/head)는 단면·입면 뷰")
     refs: Annotated[list[RefStr], Field(min_length=2, max_length=MAX_REFS, description="잴 참조를 순서대로(2~64개). 점(벽 끝·문틀·창 개구부 끝·기둥 중심·통심선 끝)과 선(벽 면·축선, 통심선)을 섞을 수 있다")]
     mode: Literal["chain", "baseline"] = Field("chain", description="chain = 이웃한 참조 사이(연속 치수), baseline = 첫 참조에서 각 참조까지(기준선 치수)")
@@ -99,7 +100,7 @@ def annot_dim_chain(ctx, a: DimChain):
     out, gid = [], None
     for i, ((ra, rb), (_vt, res_a, res_b, g2)) in enumerate(zip(pairs, checked)):
         step = side * a.spacing * i if a.mode == "baseline" else 0.0
-        sa = SimpleNamespace(id=None, view=a.view)
+        sa = SimpleNamespace(id=a.id if i == 0 else None, view=a.view)
         _fresh_id(ctx, sa, "dim")
         gid = gid or sa.id
         params = {"name": f"{a.name}-{i + 1}" if a.name else f"DIM-{sa.id[-6:]}", "view": a.view, "a": ra, "b": rb,

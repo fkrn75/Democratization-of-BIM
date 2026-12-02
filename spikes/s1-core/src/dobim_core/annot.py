@@ -941,7 +941,7 @@ def annot_draw(g, a):
         e0, e1, line, tpos, u = along_geometry(p, ra, rb) if "along" in p else dim_geometry(g, p, ra, rb)
         if not all(isfinite(v) for part in (e0, e1, line, tpos, u) for v in part):   # 값은 유한해도 보조선 계산이 넘칠 수 있다
             return ("invalid", a, kind, "non_finite", *_r(*p["home"]))
-        return ("dim", a, e0, e1, line, fmt_num(st[1]), tpos, u)
+        return ("dim", a, e0, e1, line, "EQ" if p.get("eq") == "eq" else fmt_num(st[1]), tpos, u)   # 균등(EQ) 치수(W2 서른일곱 번째 PR): 칸 값 대신 EQ(show=value 면 값). 잠금 자물쇠는 그리지 않는다(Revit 도 인쇄하지 않는다)
     sec = g.q(view_type, p["view"]) in SECTION_VIEW_TYPES   # 단면·입면 뷰의 태그(W2 스물일곱 번째 PR): 대표점은 뷰의 (가로, 높이)이고 보이지 않으면 그리지 않는다
     if sec:
         anc = g.q(tag_view_anchor, p["view"], p["target"])
