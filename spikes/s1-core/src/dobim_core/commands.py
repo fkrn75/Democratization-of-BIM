@@ -1272,6 +1272,9 @@ def _delete_one(ctx, eid):
     if ctx.st.by_kind.get("mgroup") or ctx.st.by_kind.get("assembly"):   # 모델 그룹·조립품 부속에서 뺀다(W2 열한 번째 PR). 없으면 아무 효과도 없다
         from dobim_core import commands_group as CG
         CG.unlink(ctx, eid)
+    if ctx.st.gb:   # 글로벌 매개변수에 연결된 요소를 지우면 연결도 뺀다(W2 서른여덟 번째 PR). 연결이 없으면 아무 효과도 없다
+        from dobim_core import gparams as GP
+        GP.unlink(ctx, eid)
     return released
 
 
@@ -1357,6 +1360,8 @@ def element_delete(ctx, a: IdArg):
         CRP.release(ctx, a.id)
     elif r["kind"] == "view":
         gone += _cascade_view_annots(ctx, a.id)
+    elif r["kind"] == "gparam":   # 글로벌 매개변수(W2 서른여덟 번째 PR): 다른 글로벌의 식이 부르거나 요소가 연결한 것을 규칙 없이 지우지 못하게 gparam.delete 로만 지운다
+        raise DobimError("CONSTRAINT", "글로벌 매개변수는 gparam.delete 로 지운다", path="/id", hint="식이 부르거나 연결된 요소가 있으면 gparam.delete 가 이유를 알린다(unbind: true 로 연결을 값으로 풀 수 있다)")
     elif r["kind"] == "mgtype" and any(ctx.st.el[g]["params"]["type"] == a.id for g in ctx.st.by_kind.get("mgroup", ())):   # 모델 그룹 정의(W2 열한 번째 PR)
         raise DobimError("CONSTRAINT", "배치가 있는 모델 그룹 정의는 지울 수 없다", path="/id", hint="mgroup.ungroup 으로 배치를 푸세요")
     released = _delete_one(ctx, a.id)
@@ -6427,3 +6432,4 @@ from dobim_core import commands_slabslope  # noqa: E402,F401   경사 바닥(W2 
 from dobim_core import commands_pad  # noqa: E402,F401   건물 패드(W2 서른다섯 번째 PR, ARC-42)
 from dobim_core import commands_viewbrowser  # noqa: E402,F401   뷰 분류·브라우저 조직·뷰 트리(W2 서른여섯 번째 PR, VIEW-18)
 from dobim_core import commands_dimcons  # noqa: E402,F401   치수 잠금·균등(EQ) 구속(W2 서른일곱 번째 PR, ANN-05)
+from dobim_core import commands_gparam  # noqa: E402,F401   글로벌 매개변수·요소 연결(W2 서른여덟 번째 PR, DATA-04)

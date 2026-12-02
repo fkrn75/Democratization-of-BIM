@@ -6,6 +6,11 @@ from __future__ import annotations
 EXIT_CODES: dict[str, int] = {
     "CONSTRAINT": 1,
     "DIM_CONSTRAINT": 1,    # 치수 구속(잠금·균등)을 어기는 편집이라 거절했다(W2 서른일곱 번째 PR): details.reason 이 이유(violated·overconstrained·follower_blocked 등), 아무것도 바꾸지 않았다
+    "GPARAM_CYCLE": 1,      # 글로벌 매개변수의 식이 순환한다(W2 서른여덟 번째 PR, DATA-04): details.cycle 이 순환 고리, 아무것도 바꾸지 않았다
+    "GPARAM_EXPR": 1,       # 글로벌 매개변수의 식 오류(문법·없는 이름·허용하지 않는 함수·0 으로 나눔 등): details.expr_code 가 식 평가기의 오류 코드
+    "GPARAM_TYPE": 1,       # 글로벌 매개변수의 값·식 결과가 형식에 맞지 않는다(길이·각도·수·정수·문자·참거짓)
+    "GPARAM_BOUND": 1,      # 글로벌 매개변수에 연결된 요소 매개변수를 직접 바꾸려 했다(또 이미 연결됐다): details.global·element·property
+    "GPARAM_IN_USE": 1,     # 다른 글로벌 매개변수의 식이 부르거나 요소가 연결한 글로벌 매개변수를 지우려 했다
     "MERGE_CONFLICT": 1,    # 병합 충돌이 남아 합치지 않았다(S8): merge.preview 의 충돌 키로 명시적으로 해결해야 한다
     "FAMILY_INVALID": 1,    # 패밀리 레시피·값이 검증을 통과하지 못했다(S4). details.issues 에 경로·이유·힌트가 있다
     "NOTHING_TO_UNDO": 1,

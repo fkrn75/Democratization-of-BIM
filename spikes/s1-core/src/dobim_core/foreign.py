@@ -1040,6 +1040,33 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
     for ids in bnames.values():
         for eid in ids if len(ids) > 1 else ():
             skip(eid, "같은 이름의 브라우저 조직이 더 있다")
+    # 글로벌 매개변수(W2 서른여덟 번째 PR, DATA-04): 이름은 유일하다(gparam.create 의 규칙). 식은 풀려야 한다: 없는 이름·순환·형식 불일치인 정의와 그것을 부르는 정의는 되살리지 않는다.
+    # 연결(binds)은 되살린 저작 요소(벽·문·레벨)만 남기고, 같은 요소 매개변수가 여러 글로벌에 연결돼 있으면 이름이 앞선 글로벌만 남긴다(길이 형식이 아니면 연결을 모두 뗀다)
+    from dobim_core import gparams as GPM
+    gkeys: dict = {}
+    for eid in sorted(e for e, d in parsed.items() if d["kind"] == "gparam"):
+        gkeys.setdefault(parsed[eid]["params"]["name"], []).append(eid)
+    gcand: dict = {}
+    for nm, ids in sorted(gkeys.items()):
+        for eid in ids:
+            if len(ids) > 1:
+                skip(eid, "같은 이름의 글로벌 매개변수가 더 있다")
+        if len(ids) == 1:
+            gcand[nm] = ids[0]
+    gbad = GPM.bad_names({nm: parsed[eid]["params"] for nm, eid in gcand.items()})
+    gtaken: set = set()
+    for nm, eid in sorted(gcand.items()):
+        if nm in gbad:
+            skip(eid, "글로벌 매개변수의 식을 풀 수 없다(없는 이름·순환·형식 불일치)")
+            continue
+        d = parsed[eid]
+        binds = [r for r in d["params"].get("binds", ()) if rows.get(GPM.parse_ref(r)[1], {}).get("kind") == GPM.parse_ref(r)[0]
+                 and rows[GPM.parse_ref(r)[1]]["origin"] == "authored" and r not in gtaken]
+        if len(binds) != len(d["params"].get("binds", ())):
+            plan.warnings.append(f"{eid[:22]}: 글로벌 매개변수에 연결된 요소 {len(d['params']['binds']) - len(binds)}개를 되살리지 못해 연결에서 뺀다(저작 요소가 아니거나 다른 글로벌에 연결돼 있다)")
+            d["params"] = {**{k: v for k, v in d["params"].items() if k != "binds"}, **({"binds": binds} if binds else {})}
+        gtaken |= set(binds)
+        ok[eid] = d
     # 법정 면적 객체(W1 연장, ARC-36): 바닥면적 대상은 가리키는 레벨이 저작 레벨이어야 한다(평면 뷰와 같은 규칙). 레벨이 파일에 없으면 고아로 되살린다
     for eid in sorted(e for e, d in parsed.items() if d["kind"] == "larea"):
         lv = parsed[eid]["params"].get("level")

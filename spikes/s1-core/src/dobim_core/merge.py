@@ -654,6 +654,24 @@ def violations(view: View) -> list[dict]:
     for i, b1 in enumerate(cur_b):
         for b2 in cur_b[i + 1:]:
             out.append(_v("BORG_CURRENT_DUPLICATE", (b1, b2), "현재 브라우저 조직이 둘이다(한쪽만 현재로 둔다)", {}, focus=(_pu(b1, "current"), _pu(b2, "current"))))
+    # 9) 글로벌 매개변수(W2 서른여덟 번째 PR, DATA-04): 이름은 유일하고(gparam.create 의 규칙) 식은 풀려야 한다(양쪽이 각자 고친 식이 합쳐져 순환·없는 이름이 되는 경우)
+    from dobim_core import gparams as GPM
+    names_g: dict = {}
+    for gp in view.ids("gparam"):
+        names_g.setdefault(view.p(gp).get("name"), []).append(gp)
+    for nm in _order(n for n in names_g if n is not None):
+        for i, g1 in enumerate(names_g[nm]):
+            for g2 in names_g[nm][i + 1:]:
+                out.append(_v("GPARAM_NAME_DUPLICATE", (g1, g2), f"같은 이름의 글로벌 매개변수가 둘이다: {nm}", {"name": nm}, focus=(_pu(g1, "name"), _pu(g2, "name"))))
+    if names_g and all(len(v) == 1 for v in names_g.values()):   # 이름이 겹치면 식의 이름 해석이 모호하니 겹침만 알린다
+        grows = {nm: view.p(ids[0]) for nm, ids in names_g.items() if nm is not None}
+        try:
+            bad = sorted(GPM.bad_names(grows))
+        except (KeyError, TypeError):
+            bad = []   # 모양이 깨진 행은 다른 검사가 거른다
+        for nm in bad:
+            out.append(_v("GPARAM_UNSOLVABLE", (names_g[nm][0],), f"글로벌 매개변수의 식을 풀 수 없다(없는 이름·순환·형식 불일치): {nm}", {"name": nm},
+                          focus=(_pu(names_g[nm][0], "expr" if "expr" in grows[nm] else "value"),)))
     out.sort(key=lambda v: (v["rule"], v["elements"], v["disc"]))
     return out
 
