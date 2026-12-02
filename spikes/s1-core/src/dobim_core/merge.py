@@ -672,6 +672,28 @@ def violations(view: View) -> list[dict]:
         for nm in bad:
             out.append(_v("GPARAM_UNSOLVABLE", (names_g[nm][0],), f"글로벌 매개변수의 식을 풀 수 없다(없는 이름·순환·형식 불일치): {nm}", {"name": nm},
                           focus=(_pu(names_g[nm][0], "expr" if "expr" in grows[nm] else "value"),)))
+    # 10) 키 일람표(W2 서른아홉 번째 PR, DOC-11): 이름은 유일하고(schedule.key.create 의 규칙) 한 요소의 같은 속성을 정하는 키 일람표는 하나다(양쪽이 각자 만든 일람표가 같은 요소·속성을 정하게 되는 경우)
+    names_k: dict = {}
+    for ks in view.ids("keysched"):
+        names_k.setdefault(view.p(ks).get("name"), []).append(ks)
+    for nm in _order(n for n in names_k if n is not None):
+        for i, k1 in enumerate(names_k[nm]):
+            for k2 in names_k[nm][i + 1:]:
+                out.append(_v("KEYSCHED_NAME_DUPLICATE", (k1, k2), f"같은 이름의 키 일람표가 둘이다: {nm}", {"name": nm}, focus=(_pu(k1, "name"), _pu(k2, "name"))))
+    owner: dict = {}   # (요소, 속성셋, 속성) -> 처음 정한 키 일람표 id
+    for ks in view.ids("keysched"):
+        kp = view.p(ks)
+        try:
+            props = [(c["pset"], c["prop"]) for c in kp["columns"]]
+            members = sorted({e for ids in kp.get("assign", {}).values() for e in ids})
+        except (KeyError, TypeError, AttributeError):
+            continue   # 모양이 깨진 행은 다른 검사가 거른다
+        for e in members:
+            for pp in props:
+                first = owner.setdefault((e, *pp), ks)
+                if first != ks:
+                    out.append(_v("KEYSCHED_PROP_DUPLICATE", (first, ks), f"한 요소의 같은 속성을 정하는 키 일람표가 둘이다: {e[:22]} {pp[0]}.{pp[1]}", {"element": e, "property": f"{pp[0]}.{pp[1]}"},
+                                  focus=(_pu(first, "assign"), _pu(ks, "assign")), disc=f"{e}:{pp[0]}.{pp[1]}"))
     out.sort(key=lambda v: (v["rule"], v["elements"], v["disc"]))
     return out
 

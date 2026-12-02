@@ -103,6 +103,8 @@ _GL2 = ("grid.create", {"id": "g" + "0" * 20 + "2", "name": "G2", "line": [2000,
 _DC1 = ("annot.dim.chain", {"id": F.DC1, "view": F.V1, "refs": ["grid:" + "g" + "0" * 21 + "#line", "grid:" + "g" + "0" * 20 + "2#line", f"wall:{F.W2}#axis"]})
 _GP1 = ("gparam.create", {"name": "FloorH", "type": "length", "value": 3000})   # 글로벌 매개변수 예시의 준비(W2 서른여덟 번째 PR, DATA-04): 길이 글로벌 하나
 _GB1 = ("gparam.bind", {"name": "FloorH", "id": F.W1, "property": "height"})   # 연결 해제·목록·동기화 예시의 준비: 벽 W1 높이를 FloorH 에 연결
+_KS1 = ("schedule.key.create", {"name": "실 마감", "category": "rooms", "key_field": "마감 키", "columns": [{"name": "바닥", "pset": "Pset_SpaceCoveringRequirements", "prop": "FloorCovering", "type": "text"}, {"name": "벽", "pset": "Pset_SpaceCoveringRequirements", "prop": "WallCovering", "type": "text"}], "rows": [{"key": "A", "values": {"바닥": "타일", "벽": "도장"}}]})   # 키 일람표 예시의 준비(W2 서른아홉 번째 PR, DOC-11): 실 마감 키 A 하나
+_KA1 = ("schedule.key.assign", {"name": "실 마감", "ids": [F.SP1], "key": "A"})   # 키 행 고치기·목록·맞추기 예시의 준비: 실 SP1 에 키 A 지정
 _DRAFT_PRE = {"draft.create": [_V1], "draft.set": [_V1, _DR1], "draft.move": [_V1, _DR1], "draft.copy": [_V1, _DR1], "draft.rotate": [_V1, _DR1],
               "draft.mirror": [_V1, _DR1], "draft.delete": [_V1, _DR1], "draft.offset": [_V1, _DR1], "draft.trim": [_V1, _DR1, _DR2],
               "draft.extend": [_V1, _DR1, _DR3], "draft.group": [_V1, _DR1], "draft.list": [_V1, _DR1], "draft.layer.delete": [_DRL],
@@ -173,7 +175,9 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "view.tree": [_V1, _BORG1], "sheet.tree": [_V1, _SH1],   # 뷰 분류·브라우저 조직·뷰 트리(W2 서른여섯 번째 PR, VIEW-18)
        "annot.dim.lock": [_V1, _DL1], "annot.dim.unlock": [_V1, _DL1, ("annot.dim.lock", {"id": F.DL1})], "annot.dim.eq.set": [_V1, _GR1, _GL2, _DC1],   # 치수 잠금·균등(W2 서른일곱 번째 PR, ANN-05)
        "constraint.list": [_V1, _DL1, ("annot.dim.lock", {"id": F.DL1})],
-       "gparam.set": [_GP1], "gparam.delete": [_GP1], "gparam.bind": [_GP1], "gparam.unbind": [_GP1, _GB1], "gparam.list": [_GP1, _GB1], "gparam.sync": [_GP1, _GB1]}   # 글로벌 매개변수(W2 서른여덟 번째 PR, DATA-04)
+       "gparam.set": [_GP1], "gparam.delete": [_GP1], "gparam.bind": [_GP1], "gparam.unbind": [_GP1, _GB1], "gparam.list": [_GP1, _GB1], "gparam.sync": [_GP1, _GB1],   # 글로벌 매개변수(W2 서른여덟 번째 PR, DATA-04)
+       "schedule.key.delete": [_KS1], "schedule.key.row.add": [_KS1], "schedule.key.row.set": [_KS1, _SP1, _KA1], "schedule.key.row.delete": [_KS1], "schedule.key.assign": [_SP1, _KS1],
+       "schedule.key.sync": [_SP1, _KS1, _KA1], "schedule.key.list": [_SP1, _KS1, _KA1]}   # 키 일람표(W2 서른아홉 번째 PR, DOC-11)
 ERROR_CASES = [
     ("없는 커맨드", "no.such.command", {}, {}),
     ("스키마 오류(타입)", "wall.move", {"id": F.W1, "dx": "abc"}, {}),

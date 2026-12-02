@@ -23,6 +23,9 @@ from dobim_core.errors import DobimError
 Category = Literal["walls", "doors", "windows", "floors", "roofs", "ceilings", "finishes", "stairs", "railings", "columns", "beams", "foundations", "pads",
                    "rooms", "elevators", "plumbing_fixtures", "furniture", "piping", "ducts", "mechanical", "electrical",
                    "fire_protection", "generic"]
+TableCategory = Literal["walls", "doors", "windows", "floors", "roofs", "ceilings", "finishes", "stairs", "railings", "columns", "beams", "foundations", "pads",
+                        "rooms", "elevators", "plumbing_fixtures", "furniture", "piping", "ducts", "mechanical", "electrical",
+                        "fire_protection", "generic", "multi"]   # multi: 다중 범주 일람표(W2 서른아홉 번째 PR, DOC-11)
 FieldName = Name
 
 
@@ -43,7 +46,9 @@ class SortKey(A):
 
 
 class TableSpec(A):
-    category: Category = Field(description="일람표 범주(schedule.categories 가 목록·요소 수를 준다)")
+    category: TableCategory = Field(description="일람표 범주(schedule.categories 가 목록·요소 수를 준다). multi 는 여러 범주를 한 표에 모으는 다중 범주 일람표로 categories 가 필요하고 "
+                                                "모든 범주가 공유하는 필드(id·kind·category·ifc_class·name·type·level·elevation·material·fire_rating·is_external·count)만 쓴다")
+    categories: list[Category] | None = Field(None, min_length=2, max_length=23, description="category 가 multi 일 때 한 표에 모을 범주(둘 이상, 중복 없음). multi 가 아니면 주지 않는다")
     fields: list[FieldName] | None = Field(None, max_length=30, description="열(순서대로). 비우면 범주 기본 필드. 계산 필드 이름도 쓸 수 있다")
     calc: list[CalcField] = Field(default_factory=list, max_length=10, description="계산 필드(앞의 계산 필드를 뒤에서 쓸 수 있다)")
     filters: list[Filter] = Field(default_factory=list, max_length=10, description="모두 만족하는 행만(AND)")
@@ -54,6 +59,13 @@ class TableSpec(A):
 
     @model_validator(mode="after")
     def _check(self):
+        if self.category == S.MULTI:
+            if not self.categories:
+                raise ValueError("다중 범주 일람표(category multi)는 categories(둘 이상의 범주)가 필요하다")
+            if len(set(self.categories)) != len(self.categories):
+                raise ValueError("categories 에 같은 범주가 겹쳐 있다")
+        elif self.categories is not None:
+            raise ValueError("categories 는 category 가 multi 일 때만 준다")
         known = set(S.fields_of(self.category))
         for c in self.calc:
             if c.name in known:
@@ -65,6 +77,8 @@ class TableSpec(A):
             known.add(c.name)
         used = list(self.fields or ()) + [f.field for f in self.filters] + [s.field for s in self.sort] + list(self.group_by)
         bad = sorted({f for f in used if f not in known})
+        if bad and self.category == S.MULTI:
+            raise ValueError(f"다중 범주 일람표는 모든 범주가 공유하는 필드만 쓸 수 있다(범주별 필드는 고를 수 없다): {', '.join(bad)} (쓸 수 있는 필드: {', '.join(S.fields_of(self.category))})")
         if bad:
             raise ValueError(f"{self.category} 범주에 없는 필드다: {', '.join(bad)} (쓸 수 있는 필드: {', '.join(S.fields_of(self.category))})")
         if not self.itemize and not self.group_by:
@@ -81,7 +95,7 @@ def compute(ctx, a: TableSpec) -> tuple[list, dict]:
     g = ctx.g
     trees = [(c.name, S.parse_expr(c.expr, set(S.fields_of(a.category)) | {x.name for x in a.calc})) for c in a.calc]
     rows = []
-    for e in g.q(S.category_ids, a.category):
+    for e in (g.q(S.multi_ids, tuple(sorted(a.categories))) if a.category == S.MULTI else g.q(S.category_ids, a.category)):
         r = S.convert_units(g.q(S.element_row, e), a.units, S.FIELD_UNIT)
         r = dict(r)
         for name, t in trees:
@@ -120,7 +134,9 @@ def schedule_categories(ctx, a: ScheduleCategories):
     counts = ctx.g.q(S.category_counts)
     return {"items": [{"category": c, "label": S.CATEGORIES[c], "count": counts.get(c, 0), "fields": list(S.fields_of(c)),
                        "default_fields": list(S.default_fields(c))} for c in S.CATEGORIES],
-            "additive": list(S.ADDITIVE)}
+            "additive": list(S.ADDITIVE),
+            "multi": {"label": "다중 범주(여러 범주를 한 표에: category multi + categories)", "fields": list(S.MULTI_FIELDS),
+                      "default_fields": list(S.MULTI_DEFAULT_FIELDS), "additive": ["count"], "categories": list(S.CATEGORIES)}}
 
 
 # ---------------------------------------------------------------- schedule.table
@@ -145,12 +161,15 @@ def _clip_cells(ctx, items):
          args=ScheduleTable, idempotent=True, since="0.9",
          examples=[{"category": "walls", "fields": ["name", "level", "length", "area", "area_x"], "calc": [{"name": "area_x", "expr": "area * 1.1"}],
                     "filters": [{"field": "length", "op": "gt", "value": 1000}], "sort": [{"field": "length", "desc": True}],
-                    "group_by": ["level"], "units": "m"}])
+                    "group_by": ["level"], "units": "m"},
+                   {"category": "multi", "categories": ["walls", "doors", "windows"], "fields": ["category", "name", "type", "level", "count"], "group_by": ["category"], "itemize": False}])
 def schedule_table(ctx, a: ScheduleTable):
     cols, t = compute(ctx, a)
     window = [list(r) for r in t["rows"][a.offset:a.offset + a.limit]]
     _clip_cells(ctx, window)
     base = {"category": a.category, "columns": cols, "units": a.units, "totals": t["totals"], "groups": t["groups"]}
+    if a.category == S.MULTI:   # 다중 범주 일람표: 모은 범주(정렬)를 알린다. 단일 범주 응답은 이전과 같다(키가 없다)
+        base["categories"] = sorted(a.categories)
     items, cut = C._fit(window, base=base, cursor_of=lambda i: str(a.offset + i + 1))
     end = a.offset + len(items)
     nxt = str(end) if end < len(t["rows"]) else None
@@ -282,6 +301,7 @@ def build_schedule_sheet(spec: dict, title: str, header: list, lines: list):
 @command("schedule.export", kind="session", risk="destructive", group="schedule",
          summary="일람표·재료 물량을 CSV·시트로 내보내기", args=ScheduleExport, since="0.9", preview=_export_preview,
          examples=[{"path": "schedule-walls.csv", "table": {"category": "walls", "group_by": ["level"]}, "overwrite": True},
+                   {"path": "schedule-multi.csv", "table": {"category": "multi", "categories": ["walls", "doors"], "group_by": ["category"]}, "overwrite": True},
                    {"path": "schedule-takeoff.svg", "takeoff": {"categories": ["walls"]}, "project_name": "예시 프로젝트", "date": "2026-01-01", "overwrite": True}])
 def schedule_export(ctx, a: ScheduleExport):
     import datetime
@@ -293,7 +313,7 @@ def schedule_export(ctx, a: ScheduleExport):
         cols, t = compute(ctx, a.table)
         raw = display_lines(cols, t, a.table.itemize, list(a.table.group_by))
         header, units = cols, a.table.units
-        title = a.title or f"{S.CATEGORIES[a.table.category]} 일람표"
+        title = a.title or ("다중 범주 일람표" if a.table.category == S.MULTI else f"{S.CATEGORIES[a.table.category]} 일람표")
         nrows = len(t["rows"])
     else:
         rows = takeoff_rows(ctx, a.takeoff)

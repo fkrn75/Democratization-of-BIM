@@ -11,6 +11,8 @@ EXIT_CODES: dict[str, int] = {
     "GPARAM_TYPE": 1,       # 글로벌 매개변수의 값·식 결과가 형식에 맞지 않는다(길이·각도·수·정수·문자·참거짓)
     "GPARAM_BOUND": 1,      # 글로벌 매개변수에 연결된 요소 매개변수를 직접 바꾸려 했다(또 이미 연결됐다): details.global·element·property
     "GPARAM_IN_USE": 1,     # 다른 글로벌 매개변수의 식이 부르거나 요소가 연결한 글로벌 매개변수를 지우려 했다
+    "KEYSCHED_BOUND": 1,   # 키 일람표가 정하는 요소 속성을 직접 바꾸려 했다(W2 서른아홉 번째 PR, DOC-11): details.schedule·key·element·property, 아무것도 바꾸지 않았다
+    "KEYSCHED_IN_USE": 1,  # 키를 지정한 요소가 있는 키 행·키 일람표를 지우려 했다(release: true 로 지정을 풀고 지운다)
     "MERGE_CONFLICT": 1,    # 병합 충돌이 남아 합치지 않았다(S8): merge.preview 의 충돌 키로 명시적으로 해결해야 한다
     "FAMILY_INVALID": 1,    # 패밀리 레시피·값이 검증을 통과하지 못했다(S4). details.issues 에 경로·이유·힌트가 있다
     "NOTHING_TO_UNDO": 1,

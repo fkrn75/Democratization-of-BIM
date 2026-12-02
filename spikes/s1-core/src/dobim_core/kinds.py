@@ -21,6 +21,7 @@ from dobim_core import beams as BM
 from dobim_core import curtain as CW
 from dobim_core import foundations as FD
 from dobim_core import gparams as GP
+from dobim_core import keyscheds as KS
 from dobim_core import modelgeom as MG
 from dobim_core import refplanes as RFP
 from dobim_core import roofpoly as RP
@@ -3040,6 +3041,11 @@ def _gparam_params(p):
     return GP.params_error(p)
 
 
+def _keysched_params(p):
+    """키 일람표 행(W2 서른아홉 번째 PR, DOC-11, keyscheds.params_error): 이름·대상 범주·키 열 이름·열 목록·키 행 목록 + 선택 assign(키별 요소 id 목록, 쓸 때만 키가 있다)."""
+    return KS.params_error(p)
+
+
 # ---------------------------------------------------------------- 요소 종류
 class ElementKind(NamedTuple):
     name: str
@@ -3147,6 +3153,8 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     ElementKind("borg", False, None, False, 5, _borg_params),
     # 글로벌 매개변수(W2 서른여덟 번째 PR, DATA-04): 요소와 무관한 프로젝트 전역 값·식. 비 IFC 의도 요소(정의는 DoBIM_Defs). binds 는 연결된 요소 매개변수 참조 목록이라 병합이 id 를 새로 매길 때 함께 옮긴다
     ElementKind("gparam", False, None, False, 5, _gparam_params, refs=(("binds", "refs", None),)),
+    # 키 일람표(W2 서른아홉 번째 PR, DOC-11): 키 행(키 -> 속성 값들)과 키를 지정한 요소 목록. 비 IFC 의도 요소(정의는 DoBIM_Defs). assign 은 {키: 요소 id 목록} 이라 병합이 id 를 새로 매길 때 함께 옮긴다
+    ElementKind("keysched", False, None, False, 5, _keysched_params, refs=(("assign", "keyids", None),)),
 )}
 
 NON_IFC_KINDS = frozenset(k for k, v in ELEMENT_KINDS.items() if not v.ifc)      # 신원·속성셋·재료가 없는 의도 요소(뷰 정의, 치수·태그)
@@ -3166,6 +3174,8 @@ def _remap_ref(form: str, v, m: dict):
         return [m.get(x, x) if isinstance(x, str) else x for x in v] if isinstance(v, list) else v
     if form == "refs":   # 주석 참조 문자열 목록(글로벌 매개변수의 연결 "종류:id#매개변수"): 하나씩 "ref" 형태로 옮긴다(목록 순서는 병합 뒤 정렬 규칙을 다시 따른다)
         return sorted(_remap_ref("ref", x, m) if isinstance(x, str) else x for x in v) if isinstance(v, list) and all(isinstance(x, str) for x in v) else v
+    if form == "keyids":   # {키: 요소 id 목록}(키 일람표의 키 지정): 키는 그대로 두고 id 만 옮긴다(목록은 정렬을 다시 따른다)
+        return {k: sorted(m.get(x, x) if isinstance(x, str) else x for x in ids) if isinstance(ids, list) and all(isinstance(x, str) for x in ids) else ids for k, ids in v.items()} if isinstance(v, dict) else v
     if not isinstance(v, str):
         return v
     if form == "id":

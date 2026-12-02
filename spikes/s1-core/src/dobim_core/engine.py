@@ -118,6 +118,7 @@ class State:
         self.origins: dict[str, int] = {}   # authored / foreign / detached 별 요소 수
         self.cons: set[str] = set()         # 잠금(params.lock)·균등(params.eq) 구속이 있는 치수 id(W2 서른일곱 번째 PR). 비어 있으면 구속 해석을 건너뛴다
         self.gb: set[str] = set()           # 요소 매개변수가 연결된(params.binds) 글로벌 매개변수 id(W2 서른여덟 번째 PR). 비어 있으면 연결 점검을 건너뛴다
+        self.ks: set[str] = set()           # 키를 지정한 요소가 있는(params.assign) 키 일람표 id(W2 서른아홉 번째 PR). 비어 있으면 키 점검을 건너뛴다
 
     def apply_el(self, eid, old, new):
         kind0 = (new if new is not None else old)["kind"]
@@ -131,6 +132,11 @@ class State:
                 self.gb.add(eid)
             else:
                 self.gb.discard(eid)
+        elif kind0 == "keysched":   # 키 일람표 지정 색인(같은 이유로 되돌리기·다시 열기 경로도 여기를 지난다)
+            if new is not None and "assign" in new["params"]:
+                self.ks.add(eid)
+            else:
+                self.ks.discard(eid)
         if old is not None:
             self.origins[old["origin"]] -= 1
         if new is not None:
@@ -966,6 +972,9 @@ class Engine:
                     if self.st.gb:   # 글로벌 매개변수 연결(W2 서른여덟 번째 PR): 연결이 없는 프로젝트는 이 분기를 타지 않는다
                         from dobim_core import gparams
                         gparams.enforce(ctx, cmd.name)
+                    if self.st.ks:   # 키 일람표 지정(W2 서른아홉 번째 PR): 키를 지정한 요소가 없는 프로젝트는 이 분기를 타지 않는다
+                        from dobim_core import keyscheds
+                        keyscheds.enforce(ctx, cmd.name)
                 except DobimError as ex:
                     if len(cmds) > 1:   # 배치(원자적 script 포함)에서는 몇 번째 항목이 실패했는지 경로로 알린다(파싱 오류의 /commands/i 와 같은 꼴)
                         ex.path = f"/commands/{i}{ex.path or ''}"

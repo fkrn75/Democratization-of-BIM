@@ -21,11 +21,11 @@ from dobim_core import dimcons as DC
 from dobim_core import kinds as K
 from dobim_core.family.recipe import FamilyError, load_json_text
 
-DEF_KINDS = ("view", "dim", "tag", "sheet", "grid", "dlayer", "draft", "revision", "keynote", "vtemplate", "pparam", "larea", "opening", "matdef", "walltype", "rooftype", "mgtype", "mgroup", "assembly", "railtype", "beamtype", "fndtype", "wallsweep", "refplane", "modelline", "modeltext", "borg", "gparam")   # 정의를 IFC 에 싣는 종류(kinds.NON_IFC_KINDS 와 같은 집합)
+DEF_KINDS = ("view", "dim", "tag", "sheet", "grid", "dlayer", "draft", "revision", "keynote", "vtemplate", "pparam", "larea", "opening", "matdef", "walltype", "rooftype", "mgtype", "mgroup", "assembly", "railtype", "beamtype", "fndtype", "wallsweep", "refplane", "modelline", "modeltext", "borg", "gparam", "keysched")   # 정의를 IFC 에 싣는 종류(kinds.NON_IFC_KINDS 와 같은 집합)
 FAMILY_ID = {"view": "view.basic", "dim": "annot.dim", "tag": "annot.tag", "sheet": "sheet.basic", "grid": "grid.basic",
              "dlayer": "draft.layer", "draft": "draft.basic", "revision": "revision.basic", "keynote": "keynote.basic",
              "vtemplate": "view.template", "pparam": "project.param", "larea": "area.legal", "opening": "opening.void", "matdef": "material.def", "walltype": "wall.type", "rooftype": "roof.type",
-             "mgtype": "group.type", "mgroup": "group.model", "assembly": "assembly.basic", "railtype": "railing.type", "beamtype": "beam.type", "fndtype": "foundation.type", "wallsweep": "wall.sweep", "refplane": "ref.plane", "modelline": "model.line", "modeltext": "model.text", "borg": "browser.org", "gparam": "global.param"}   # 커맨드가 만드는 행의 family_id
+             "mgtype": "group.type", "mgroup": "group.model", "assembly": "assembly.basic", "railtype": "railing.type", "beamtype": "beam.type", "fndtype": "foundation.type", "wallsweep": "wall.sweep", "refplane": "ref.plane", "modelline": "model.line", "modeltext": "model.text", "borg": "browser.org", "gparam": "global.param", "keysched": "key.schedule"}   # 커맨드가 만드는 행의 family_id
 DEFS_PSET = "DoBIM_Defs"                                                # IfcProject 의 예약 속성셋 이름
 MAX_DEF_CHARS = 16 * 1024                                               # 정의 하나의 텍스트 상한(정상 정의는 1KB 안팎)
 MAX_DEFS = 100_000                                                      # 한 파일에서 읽는 정의 수 상한(넘으면 나머지는 읽지 않고 경고)
@@ -189,6 +189,8 @@ def parse_def(eid: str, text) -> dict:
         if kind == "vtemplate":   # 뷰 템플릿(W1 1-C): 값 범위는 kinds 의 파라미터 검사가 커맨드 범위로 본다
             pass
         elif kind == "gparam":   # 글로벌 매개변수(W2 서른여덟 번째 PR, DATA-04): 값 범위·식 문법은 kinds 의 파라미터 검사(gparams.params_error)가 커맨드 범위로 본다(글·식에 짝 없는 서로게이트가 없음도 거기서 본다)
+            pass
+        elif kind == "keysched":   # 키 일람표(W2 서른아홉 번째 PR, DOC-11): 값 범위·열·행 검사는 kinds 의 파라미터 검사(keyscheds.params_error)가 커맨드 범위로 본다. 짝 없는 서로게이트는 거기서 막는다
             pass
         elif kind == "borg":   # 브라우저 조직(W2 서른여섯 번째 PR): 값 범위는 kinds 의 파라미터 검사(viewbrowser.org_error)가 커맨드 범위로 본다. 필터 값의 짝 없는 서로게이트만 막는다
             if not _strs_ok(params["filters"]):
