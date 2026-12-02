@@ -117,13 +117,20 @@ class State:
         self.by_kind: dict[str, set] = {}
         self.origins: dict[str, int] = {}   # authored / foreign / detached 별 요소 수
         self.cons: set[str] = set()         # 잠금(params.lock)·균등(params.eq) 구속이 있는 치수 id(W2 서른일곱 번째 PR). 비어 있으면 구속 해석을 건너뛴다
+        self.gb: set[str] = set()           # 요소 매개변수가 연결된(params.binds) 글로벌 매개변수 id(W2 서른여덟 번째 PR). 비어 있으면 연결 점검을 건너뛴다
 
     def apply_el(self, eid, old, new):
-        if (new if new is not None else old)["kind"] == "dim":   # 치수 구속 색인(효과를 되돌리는 경로도 모두 여기를 지난다)
+        kind0 = (new if new is not None else old)["kind"]
+        if kind0 == "dim":   # 치수 구속 색인(효과를 되돌리는 경로도 모두 여기를 지난다)
             if new is not None and ("lock" in new["params"] or "eq" in new["params"]):
                 self.cons.add(eid)
             else:
                 self.cons.discard(eid)
+        elif kind0 == "gparam":   # 글로벌 매개변수 연결 색인(같은 이유로 되돌리기·다시 열기 경로도 여기를 지난다)
+            if new is not None and "binds" in new["params"]:
+                self.gb.add(eid)
+            else:
+                self.gb.discard(eid)
         if old is not None:
             self.origins[old["origin"]] -= 1
         if new is not None:
@@ -956,6 +963,9 @@ class Engine:
                     if self.st.cons:   # 치수 잠금·균등 구속(W2 서른일곱 번째 PR): 구속이 없는 프로젝트는 이 분기를 타지 않는다
                         from dobim_core import dimcons
                         dimcons.enforce(ctx, cmd.name)
+                    if self.st.gb:   # 글로벌 매개변수 연결(W2 서른여덟 번째 PR): 연결이 없는 프로젝트는 이 분기를 타지 않는다
+                        from dobim_core import gparams
+                        gparams.enforce(ctx, cmd.name)
                 except DobimError as ex:
                     if len(cmds) > 1:   # 배치(원자적 script 포함)에서는 몇 번째 항목이 실패했는지 경로로 알린다(파싱 오류의 /commands/i 와 같은 꼴)
                         ex.path = f"/commands/{i}{ex.path or ''}"

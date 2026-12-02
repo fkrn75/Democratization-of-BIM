@@ -479,6 +479,8 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
         _ok(b.run("view.classify", {"views": [F.V1], "discipline": "architectural", "view_group": "1단계"}, project=p))   # 뷰 분류·브라우저 조직(W2 서른여섯 번째 PR, VIEW-18)
         _ok(b.run("browser.org.create", {"id": F.BO1, "name": "분야별", "group_by": ["discipline", "kind"], "filters": [{"field": "on_sheet", "op": "eq", "value": "false"}]}, project=p))
         _ok(b.run("browser.org.use", {"id": F.BO1}, project=p))
+        _ok(b.run("gparam.create", {"name": "FloorH", "type": "length", "value": 3000}, project=p))   # 글로벌 매개변수·연결(W2 서른여덟 번째 PR, DATA-04)
+        _ok(b.run("gparam.bind", {"name": "FloorH", "id": F.W3, "property": "height"}, project=p))
     finally:
         b.close()
     eng = Engine(tmp_path / p, "t", create=False)

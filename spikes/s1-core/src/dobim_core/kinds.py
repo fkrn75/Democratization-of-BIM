@@ -20,6 +20,7 @@ from dobim_core import arcgeom as AG
 from dobim_core import beams as BM
 from dobim_core import curtain as CW
 from dobim_core import foundations as FD
+from dobim_core import gparams as GP
 from dobim_core import modelgeom as MG
 from dobim_core import refplanes as RFP
 from dobim_core import roofpoly as RP
@@ -3034,6 +3035,11 @@ def _borg_params(p):
     return VB.org_error(p)
 
 
+def _gparam_params(p):
+    """글로벌 매개변수 행(W2 서른여덟 번째 PR, DATA-04, gparams.params_error): 이름·형식·value 또는 expr + 선택 group·desc·binds(연결 참조, 쓸 때만 키가 있다)."""
+    return GP.params_error(p)
+
+
 # ---------------------------------------------------------------- 요소 종류
 class ElementKind(NamedTuple):
     name: str
@@ -3139,6 +3145,8 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     ElementKind("assembly", False, None, False, 7, _assembly_params, refs=(("members", "ids", None),)),
     # 브라우저 조직(W2 서른여섯 번째 PR, VIEW-18): 뷰를 묶고 정렬하고 거르는 규칙. 참조가 없는 비 IFC 의도 요소(뷰 템플릿과 같은 짜임, 정의는 DoBIM_Defs)
     ElementKind("borg", False, None, False, 5, _borg_params),
+    # 글로벌 매개변수(W2 서른여덟 번째 PR, DATA-04): 요소와 무관한 프로젝트 전역 값·식. 비 IFC 의도 요소(정의는 DoBIM_Defs). binds 는 연결된 요소 매개변수 참조 목록이라 병합이 id 를 새로 매길 때 함께 옮긴다
+    ElementKind("gparam", False, None, False, 5, _gparam_params, refs=(("binds", "refs", None),)),
 )}
 
 NON_IFC_KINDS = frozenset(k for k, v in ELEMENT_KINDS.items() if not v.ifc)      # 신원·속성셋·재료가 없는 의도 요소(뷰 정의, 치수·태그)
@@ -3156,6 +3164,8 @@ def _remap_ref(form: str, v, m: dict):
     """참조 값 하나에서 id 를 m(옛 id -> 새 id)으로 바꾼다. 모양이 다른 값은 그대로 둔다(검사는 다른 곳의 일이다)."""
     if form == "ids":   # id 목록(시트가 올린 뷰)
         return [m.get(x, x) if isinstance(x, str) else x for x in v] if isinstance(v, list) else v
+    if form == "refs":   # 주석 참조 문자열 목록(글로벌 매개변수의 연결 "종류:id#매개변수"): 하나씩 "ref" 형태로 옮긴다(목록 순서는 병합 뒤 정렬 규칙을 다시 따른다)
+        return sorted(_remap_ref("ref", x, m) if isinstance(x, str) else x for x in v) if isinstance(v, list) and all(isinstance(x, str) for x in v) else v
     if not isinstance(v, str):
         return v
     if form == "id":

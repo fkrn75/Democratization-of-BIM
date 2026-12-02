@@ -101,6 +101,8 @@ _BORG1 = ("browser.org.create", {"id": F.BO1, "name": "분야별", "group_by": [
 _DL1 = ("annot.dim.create", {"id": F.DL1, "view": F.V1, "a": f"wall:{F.W1}#axis", "b": f"wall:{F.W3}#axis"})   # 치수 잠금 예시의 준비(W2 서른일곱 번째 PR, ANN-05): 평행한 두 벽 축선 사이 4000
 _GL2 = ("grid.create", {"id": "g" + "0" * 20 + "2", "name": "G2", "line": [2000, -2000, 2000, 6000]})   # 균등 예시의 준비: 통심선 G0(x=-1000)·G2(x=2000)·벽 W2 축선(x=6000)
 _DC1 = ("annot.dim.chain", {"id": F.DC1, "view": F.V1, "refs": ["grid:" + "g" + "0" * 21 + "#line", "grid:" + "g" + "0" * 20 + "2#line", f"wall:{F.W2}#axis"]})
+_GP1 = ("gparam.create", {"name": "FloorH", "type": "length", "value": 3000})   # 글로벌 매개변수 예시의 준비(W2 서른여덟 번째 PR, DATA-04): 길이 글로벌 하나
+_GB1 = ("gparam.bind", {"name": "FloorH", "id": F.W1, "property": "height"})   # 연결 해제·목록·동기화 예시의 준비: 벽 W1 높이를 FloorH 에 연결
 _DRAFT_PRE = {"draft.create": [_V1], "draft.set": [_V1, _DR1], "draft.move": [_V1, _DR1], "draft.copy": [_V1, _DR1], "draft.rotate": [_V1, _DR1],
               "draft.mirror": [_V1, _DR1], "draft.delete": [_V1, _DR1], "draft.offset": [_V1, _DR1], "draft.trim": [_V1, _DR1, _DR2],
               "draft.extend": [_V1, _DR1, _DR3], "draft.group": [_V1, _DR1], "draft.list": [_V1, _DR1], "draft.layer.delete": [_DRL],
@@ -170,7 +172,8 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "view.classify": [_V1], "browser.org.set": [_BORG1], "browser.org.delete": [_BORG1], "browser.org.use": [_BORG1], "browser.org.list": [_V1, _BORG1],
        "view.tree": [_V1, _BORG1], "sheet.tree": [_V1, _SH1],   # 뷰 분류·브라우저 조직·뷰 트리(W2 서른여섯 번째 PR, VIEW-18)
        "annot.dim.lock": [_V1, _DL1], "annot.dim.unlock": [_V1, _DL1, ("annot.dim.lock", {"id": F.DL1})], "annot.dim.eq.set": [_V1, _GR1, _GL2, _DC1],   # 치수 잠금·균등(W2 서른일곱 번째 PR, ANN-05)
-       "constraint.list": [_V1, _DL1, ("annot.dim.lock", {"id": F.DL1})]}
+       "constraint.list": [_V1, _DL1, ("annot.dim.lock", {"id": F.DL1})],
+       "gparam.set": [_GP1], "gparam.delete": [_GP1], "gparam.bind": [_GP1], "gparam.unbind": [_GP1, _GB1], "gparam.list": [_GP1, _GB1], "gparam.sync": [_GP1, _GB1]}   # 글로벌 매개변수(W2 서른여덟 번째 PR, DATA-04)
 ERROR_CASES = [
     ("없는 커맨드", "no.such.command", {}, {}),
     ("스키마 오류(타입)", "wall.move", {"id": F.W1, "dx": "abc"}, {}),
