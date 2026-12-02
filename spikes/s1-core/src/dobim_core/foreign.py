@@ -1067,6 +1067,34 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
             d["params"] = {**{k: v for k, v in d["params"].items() if k != "binds"}, **({"binds": binds} if binds else {})}
         gtaken |= set(binds)
         ok[eid] = d
+    # 키 일람표(W2 서른아홉 번째 PR, DOC-11): 이름은 유일하다(schedule.key.create 의 규칙): 겹치면 어느 쪽이 원본인지 알 수 없다. 키를 지정한 요소(assign)는 되살린 저작 요소로
+    # 대상 범주에 드는 것만 남기고, 같은 요소의 같은 속성을 이미 이름이 앞선 다른 키 일람표가 정하고 있으면 뒤 일람표의 그 지정은 뺀다(요소 속성마다 정하는 일람표는 하나다)
+    from dobim_core import keyscheds as KSM
+    kskeys: dict = {}
+    for eid in sorted(e for e, d in parsed.items() if d["kind"] == "keysched"):
+        kskeys.setdefault(parsed[eid]["params"]["name"], []).append(eid)
+    for eid in (e for ids in kskeys.values() if len(ids) > 1 for e in ids):
+        skip(eid, "같은 이름의 키 일람표가 더 있다")
+    kstaken: set = set()
+    for nm, ids in sorted(kskeys.items()):
+        if len(ids) != 1:
+            continue
+        eid = ids[0]
+        d = parsed[eid]
+        p = d["params"]
+        props = [(c["pset"], c["prop"]) for c in p["columns"]]
+        asg: dict = {}
+        dropped = 0
+        for key, members in sorted(p.get("assign", {}).items()):
+            keep = [x for x in members if x in rows and rows[x]["origin"] == "authored" and KSM.in_category(rows[x], p["category"]) and not any((x, *pp) in kstaken for pp in props)]
+            dropped += len(members) - len(keep)
+            if keep:
+                asg[key] = keep
+                kstaken |= {(x, *pp) for x in keep for pp in props}
+        if dropped:
+            plan.warnings.append(f"{eid[:22]}: 키 일람표에 키가 지정된 요소 {dropped}개를 되살리지 못해 지정에서 뺀다(저작 요소가 아니거나 대상 범주에 들지 않거나 다른 키 일람표가 같은 속성을 정한다)")
+            d["params"] = KSM.with_assign(p, asg)
+        ok[eid] = d
     # 법정 면적 객체(W1 연장, ARC-36): 바닥면적 대상은 가리키는 레벨이 저작 레벨이어야 한다(평면 뷰와 같은 규칙). 레벨이 파일에 없으면 고아로 되살린다
     for eid in sorted(e for e, d in parsed.items() if d["kind"] == "larea"):
         lv = parsed[eid]["params"].get("level")

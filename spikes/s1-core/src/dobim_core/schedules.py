@@ -103,11 +103,23 @@ DEFAULT_FIELDS = {
 }
 
 
+# 다중 범주 일람표(W2 서른아홉 번째 PR, DOC-11): 여러 범주의 요소를 한 표에 모은다. 열은 모든 범주가 공유하는 필드(COMMON_FIELDS)만 고를 수 있다.
+# 근거: 범주마다 있는 고유 필드(길이·면적·체적 등)는 범주에 따라 있거나 없어서(문에는 체적이 없고 난간에는 면적이 없다) 한 열이 어떤 범주에서는 의미가 다르거나 비어 버린다.
+# 모든 범주에 있는 열만 허용하면 한 열의 뜻이 어느 행에서나 같다(시험이 CATEGORIES 전체의 필드 교집합이 이 집합과 같음을 고정한다). 합계는 개수(count)뿐이다
+MULTI = "multi"
+MULTI_FIELDS = COMMON_FIELDS
+MULTI_DEFAULT_FIELDS = ("category", "name", "type", "level", "count")
+
+
 def fields_of(category: str) -> tuple:
+    if category == MULTI:
+        return MULTI_FIELDS
     return COMMON_FIELDS + CATEGORY_FIELDS[category]
 
 
 def default_fields(category: str) -> tuple:
+    if category == MULTI:
+        return MULTI_DEFAULT_FIELDS
     return DEFAULT_FIELDS.get(category, ("name", "level", "type") + CATEGORY_FIELDS[category])
 
 
@@ -353,6 +365,18 @@ def category_ids(g, category: str) -> tuple:
         for b in range(Q.NB):
             for e in Q.bucket_ids(g, kind, b):
                 if g.q(category_of, e) == category:
+                    out.append(e)
+    return tuple(sorted(out))
+
+
+def multi_ids(g, categories: tuple) -> tuple:
+    """여러 범주(categories 는 정렬된 범주 이름 튜플)에 드는 요소 id(정렬). 모든 요소를 한 번만 훑는다."""
+    want = set(categories)
+    out = []
+    for kind in ROW_KINDS:
+        for b in range(Q.NB):
+            for e in Q.bucket_ids(g, kind, b):
+                if g.q(category_of, e) in want:
                     out.append(e)
     return tuple(sorted(out))
 

@@ -481,6 +481,7 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
         _ok(b.run("browser.org.use", {"id": F.BO1}, project=p))
         _ok(b.run("gparam.create", {"name": "FloorH", "type": "length", "value": 3000}, project=p))   # 글로벌 매개변수·연결(W2 서른여덟 번째 PR, DATA-04)
         _ok(b.run("gparam.bind", {"name": "FloorH", "id": F.W3, "property": "height"}, project=p))
+        _ok(b.run("schedule.key.create", {"name": "실 마감", "category": "rooms", "key_field": "마감 키", "columns": [{"name": "바닥", "pset": "Pset_SpaceCoveringRequirements", "prop": "FloorCovering", "type": "text"}], "rows": [{"key": "A", "values": {"바닥": "타일"}}]}, project=p))   # 키 일람표(W2 서른아홉 번째 PR, DOC-11)
     finally:
         b.close()
     eng = Engine(tmp_path / p, "t", create=False)
