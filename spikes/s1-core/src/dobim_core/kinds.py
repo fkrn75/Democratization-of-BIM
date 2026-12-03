@@ -422,7 +422,16 @@ def _lock_ok(v) -> bool:
     return unit_ok(v["u"]) and v["d"] >= 0 if "u" in v else True
 
 
+def dim_fmt_ok(measure, v) -> bool:
+    """치수 하나의 형식 덮어쓰기 fmt(W2 마흔네 번째 PR): 그 치수의 측정 종류(measure = length·angle)의 설정 하나(punits.override_error)."""
+    return PUN.override_error(measure, v) is None
+
+
 def _dim_params(p):
+    if isinstance(p, dict) and "fmt" in p:   # 치수 형식 덮어쓰기(W2 마흔네 번째 PR): 선택 키. 각도 치수는 각도 단위, 나머지(선형·높이·반지름·지름·호 길이)는 길이 단위
+        if not dim_fmt_ok("angle" if p.get("measure") == "angle" else "length", p["fmt"]):
+            return "dim.fmt 값이 올바르지 않다"
+        p = {k: v for k, v in p.items() if k != "fmt"}
     if isinstance(p, dict) and ("lock" in p or "eq" in p):   # 치수 구속(W2 서른일곱 번째 PR, ANN-05): 선택 키. eq 는 연속(chain) 묶음의 칸만 가진다. 구속된 치수는 각도·반지름·지름·호 길이 치수가 아니다
         if ("lock" in p and (not _lock_ok(p["lock"]) or "measure" in p)) or ("eq" in p and (p["eq"] not in DIM_EQ_SHOWS or type(p["eq"]) is not str or p.get("gk") != "chain" or "measure" in p)):
             return "dim.lock·eq 값이 올바르지 않다"
@@ -2549,7 +2558,14 @@ def _sin_deg(v):
 DRAFT_SPACING_MIN = 1.0   # 반복 상세 간격 하한(mm)
 
 
+DRAFT_DIM_SHAPES = ("dim", "dim_angle", "dim_radius", "dim_diameter", "dim_arc", "dim_chain", "dim_base")   # 형식 덮어쓰기(fmt)를 쓸 수 있는 2D 치수 모양
+
+
 def _draft_params(p):
+    if isinstance(p, dict) and "fmt" in p:   # 치수 형식 덮어쓰기(W2 마흔네 번째 PR): 2D 치수 모양만. 각도 치수는 각도 단위, 나머지는 길이 단위
+        if p.get("shape") not in DRAFT_DIM_SHAPES or not dim_fmt_ok("angle" if p["shape"] == "dim_angle" else "length", p["fmt"]):
+            return "draft.fmt 값이 올바르지 않다(치수 모양에만 쓰고 단위는 그 치수의 측정 종류에 맞아야 한다)"
+        p = {k: v for k, v in p.items() if k != "fmt"}
     err = _check_opt("draft", p, {
         "name": _name, "view": id_ok, "shape": lambda v: v in DRAFT_SHAPES,
         "pts": lambda v: isinstance(v, list) and all(_dpt(x) for x in v),
