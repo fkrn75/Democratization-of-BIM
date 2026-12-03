@@ -28,6 +28,7 @@ TITLE_H = 16.0         # 제목 블록 높이 mm
 FONT = "'Malgun Gothic','Noto Sans KR','Apple SD Gothic Neo',sans-serif"
 STYLE = {"cut": (0.50, "#000000"), "proj": (0.18, "#000000"), "symbol": (0.25, "#333333"), "hatch": (0.09, "#555555")}
 LINE_ORDER = ("hatch", "proj", "symbol", "cut")                   # 굵은 선이 위로 온다
+HIDDEN_DASH = (2.4, 1.2)                                          # 숨은 선 파선의 (마디, 간격) 용지 mm(sheet.HIDDEN_DASH 와 같다)
 DATUM_W = 0.13
 
 
@@ -42,6 +43,8 @@ def _frame(data):
     scale = float(data["scale"])
     pts = [(ln[1], ln[2]) for ln in lines] + [(ln[3], ln[4]) for ln in lines]
     for poly in data["fills"]:
+        pts += list(poly)
+    for _col, poly in data.get("shade", ()):   # 음영 스타일(W2 마흔두 번째 PR): 없으면 범위는 이전과 같다
         pts += list(poly)
     for it in data.get("annots", ()):
         pts += _annot_pts(it)
@@ -250,6 +253,12 @@ def render_svg(data) -> bytes:
         for poly in data["fills"]:
             out.append('<polygon points="' + " ".join(f"{tx(x):.3f},{ty(y):.3f}" for x, y in poly) + '"/>')
         out.append("</g>")
+    shade = data.get("shade", ())
+    if shade:   # 음영 스타일(W2 마흔두 번째 PR): 면마다 요소 색. 먼 면부터 칠하는 순서 그대로(뒤에 오는 것이 위를 덮는다)
+        out.append('<g id="shade" stroke="none">')
+        for col, poly in shade:
+            out.append(f'<polygon fill="{col}" points="' + " ".join(f"{tx(x):.3f},{ty(y):.3f}" for x, y in poly) + '"/>')
+        out.append("</g>")
     if datums:
         out.append(f'<g id="datums" stroke="#555555" stroke-width="{DATUM_W}" stroke-dasharray="3 1.5" fill="#555555" font-size="2.6">')
         for name, z in datums:
@@ -263,6 +272,13 @@ def render_svg(data) -> bytes:
         wd, col = STYLE[cls]
         out.append(f'<g id="lines-{cls}" stroke="{col}" stroke-width="{wd}" stroke-linecap="round" fill="none">')
         for _, x0, y0, x1, y1 in sel:
+            out.append(f'<line x1="{tx(x0):.3f}" y1="{ty(y0):.3f}" x2="{tx(x1):.3f}" y2="{ty(y1):.3f}"/>')
+        out.append("</g>")
+    hid = [ln for ln in data["lines"] if ln[0] == "hid"]
+    if hid:   # 숨은 선(와이어프레임 스타일): 보이는 선(proj)과 같은 굵기의 파선(시트와 같은 마디·간격)
+        wd, col = STYLE["proj"]
+        out.append(f'<g id="lines-hid" stroke="{col}" stroke-width="{wd}" stroke-linecap="round" stroke-dasharray="{HIDDEN_DASH[0]:g} {HIDDEN_DASH[1]:g}" fill="none">')
+        for _, x0, y0, x1, y1 in hid:
             out.append(f'<line x1="{tx(x0):.3f}" y1="{ty(y0):.3f}" x2="{tx(x1):.3f}" y2="{ty(y1):.3f}"/>')
         out.append("</g>")
     labels = data.get("labels", ())
@@ -308,6 +324,8 @@ def render_pdf(data, font=None) -> tuple[bytes, bool]:
         c.append("0.81 g")
         for poly in data["fills"]:
             c.append(f"{px(poly[0][0])} {py(poly[0][1])} m " + " ".join(f"{px(x)} {py(y)} l" for x, y in poly[1:]) + " h f")
+    for col, poly in data.get("shade", ()):   # 음영 스타일(W2 마흔두 번째 PR): 면마다 요소 색
+        c.append(f"{_pdf_rgb(col)} rg {px(poly[0][0])} {py(poly[0][1])} m " + " ".join(f"{px(x)} {py(y)} l" for x, y in poly[1:]) + " h f")
     c.append("0 g")
     if datums:
         c += [f"{DATUM_W * k:.3f} w", "0.33 G", "[8 4] 0 d"]
@@ -326,6 +344,12 @@ def render_pdf(data, font=None) -> tuple[bytes, bool]:
         c.append(f"{STYLE[cls][0] * k:.3f} w")
         for _, x0, y0, x1, y1 in sel:
             c.append(f"{px(x0)} {py(y0)} m {px(x1)} {py(y1)} l S")
+    hid = [ln for ln in data["lines"] if ln[0] == "hid"]
+    if hid:   # 숨은 선(와이어프레임 스타일): 보이는 선(proj)과 같은 굵기의 파선
+        c.append(f"{STYLE['proj'][0] * k:.3f} w [{HIDDEN_DASH[0] * k:.3f} {HIDDEN_DASH[1] * k:.3f}] 0 d")
+        for _, x0, y0, x1, y1 in hid:
+            c.append(f"{px(x0)} {py(y0)} m {px(x1)} {py(y1)} l S")
+        c.append("[] 0 d")
     for x, y, text, size, _anchor in data.get("labels", ()):
         c.append(f"BT /F1 {size * k:.2f} Tf {(tx(x) - label_width(text, size) / 2.0) * k:.2f} {(h - ty(y)) * k:.2f} Td {txt(text)} Tj ET")
     if data.get("drafts"):   # 2D 작도(27단계): 없으면 PDF 바이트는 이전과 같다
