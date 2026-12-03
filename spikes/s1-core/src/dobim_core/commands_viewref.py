@@ -10,7 +10,7 @@ view.refs          : 뷰가 놓인 시트·상세 번호 참조·부모·콜아�
 """
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
@@ -70,16 +70,23 @@ class ViewportSet(A):
     number: Name | None = Field(None, max_length=8, description="상세 번호(시트 안에서 겹치지 않고, 한 뷰에는 한 시트만 번호를 준다)")
     title: Name | None = Field(None, description="시트 위 제목. 생략하면 뷰 이름")
     clear: bool = Field(False, description="참이면 이 뷰의 뷰포트 설정을 뺀다(자동 배치·뷰 이름 제목으로 돌아간다). at·number·title 과 함께 못 쓴다")
+    snap: bool = Field(False, description="참이면 at 을 시트의 안내 격자선에 붙인다(guidegrid.assign 으로 격자를 지정한 시트). at 이 필요하다. 기본 끔")
+    anchor: Literal["frame", "origin"] | None = Field(None, description="snap 일 때 격자선에 붙일 점. frame(기본) = 뷰 틀의 왼쪽 위(at), origin = 뷰 좌표 원점(평면은 모델 원점, 단면·입면은 s=0·z=0)")
 
     @model_validator(mode="after")
     def _one(self):
-        if self.clear and (self.at is not None or self.number is not None or self.title is not None):
-            raise ValueError("clear 는 at·number·title 과 함께 쓸 수 없다")
+        if self.clear and (self.at is not None or self.number is not None or self.title is not None or self.snap):
+            raise ValueError("clear 는 at·number·title·snap 과 함께 쓸 수 없다")
+        if self.snap and self.at is None:
+            raise ValueError("snap 은 at 과 함께 준다")
+        if self.anchor is not None and not self.snap:
+            raise ValueError("anchor 는 snap 과 함께 준다")
         return self
 
 
-@command("sheet.viewport.set", kind="mutation", risk="write", group="view", summary="시트의 뷰포트(위치·상세 번호·제목)를 정한다",
-         args=ViewportSet, since="0.10", examples=[{"id": F.SH1, "view": F.V1, "at": [40, 40], "number": "1", "title": "1층 평면도"}])
+@command("sheet.viewport.set", kind="mutation", risk="write", group="view", summary="시트의 뷰포트(위치·상세 번호·제목)를 정한다. snap 을 주면 위치를 시트의 안내 격자선에 붙인다(기본 끔)",
+         args=ViewportSet, since="0.10", examples=[{"id": F.SH1, "view": F.V1, "at": [40, 40], "number": "1", "title": "1층 평면도"},
+                                                    {"id": F.SH1, "view": F.V1, "at": [43, 47], "snap": True, "anchor": "origin"}])   # 안내 격자 스냅(W2 마흔세 번째 PR, DOC-03)
 def sheet_viewport_set(ctx, a: ViewportSet):
     """뷰 하나의 뷰포트 설정을 통째로 바꾼다(준 값만 남는다). 시트 파일은 sheet.render 로 다시 낸다."""
     from dobim_core import commands_sheet as CS
@@ -88,8 +95,12 @@ def sheet_viewport_set(ctx, a: ViewportSet):
     if a.view not in p["views"]:
         raise DobimError("CONSTRAINT", "이 뷰는 시트에 없다(sheet.define 으로 먼저 올린다)", path="/view")
     vps = [dict(x) for x in p.get("viewports") or () if x["view"] != a.view]
+    at, snapped = a.at, None
+    if a.snap:   # 안내 격자 스냅(W2 마흔세 번째 PR, DOC-03): 기본 끔
+        from dobim_core import commands_guidegrid as CG
+        at, snapped = CG.snap_viewport(ctx, p, a.view, a.at, a.anchor or "frame")
     if not a.clear:
-        new = C.SheetViewport(**{k: getattr(a, k) for k in ("view", "at", "number", "title") if getattr(a, k) is not None}).model_dump(mode="json", exclude_none=True)
+        new = C.SheetViewport(**{k: v for k, v in (("view", a.view), ("at", at), ("number", a.number), ("title", a.title)) if v is not None}).model_dump(mode="json", exclude_none=True)
         old = [x["view"] for x in p.get("viewports") or ()]
         vps.insert(old.index(a.view) if a.view in old else len(vps), new)   # 자리를 지킨다(저장 형식이 흔들리지 않게)
     if (err := VR.viewports_error(p["views"], vps)) is not None:
@@ -100,7 +111,7 @@ def sheet_viewport_set(ctx, a: ViewportSet):
         p.pop("viewports", None)
     VR.check_numbered_once(ctx.st, a.id, p)
     ctx.put_el(a.id, dict(r, params=CS.stored_params(p)))
-    return {"id": a.id, "view": a.view, "viewports": len(vps)}
+    return {"id": a.id, "view": a.view, "viewports": len(vps), **({"at": at, "snap": snapped} if snapped is not None else {})}
 
 
 class ViewRefs(A):

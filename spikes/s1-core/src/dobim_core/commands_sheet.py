@@ -240,8 +240,10 @@ def _sheet_def_check(self):
 
 
 def stored_params(d: dict) -> dict:
-    """저장하는 시트 정의의 모양: 뷰포트(W1 1-C 2차)가 없으면 키를 두지 않고(이전 시트 정의의 저장 형식·해시 그대로),
+    """저장하는 시트 정의의 모양: 뷰포트(W1 1-C 2차)·안내 격자(W2 마흔세 번째 PR)가 없으면 키를 두지 않고(이전 시트 정의의 저장 형식·해시 그대로),
     뷰포트 안의 값이 없는 항목(null)은 생략한다(커맨드 입력은 null 을 받지 않는다)."""
+    if d.get("guide_grid") is None:   # 안내 격자(W2 마흔세 번째 PR, DOC-03): 지정하지 않은 시트는 키를 두지 않는다
+        d = {k: v for k, v in d.items() if k != "guide_grid"}
     if d.get("viewports") is None:
         return {k: v for k, v in d.items() if k != "viewports"}
     return dict(d, viewports=[{k: v for k, v in x.items() if v is not None} for x in d["viewports"]])
@@ -251,7 +253,8 @@ NOT_STORED = ("path", "overwrite", "profile", "detail", "dims", "max_px", "crop"
 _DEF_FIELDS = {n: (f.annotation, f) for n, f in C.SheetExport.model_fields.items() if n not in NOT_STORED}
 SheetDef = create_model(
     "SheetDef", __base__=A, __validators__={"_chk": model_validator(mode="after")(_sheet_def_check)},
-    name=(Name, Field(description="시트 이름(시트끼리 겹치지 않는다)")), **_DEF_FIELDS)
+    name=(Name, Field(description="시트 이름(시트끼리 겹치지 않는다)")),
+    guide_grid=(Id | None, Field(None, description="안내 격자 id(guidegrid.create). 시트에 지정한다. 생략하면 격자 없음(이미 있는 시트를 통째로 바꿀 때 생략하면 지정이 풀린다)")), **_DEF_FIELDS)
 
 
 class SheetDefine(SheetDef):
@@ -289,6 +292,8 @@ def sheet_define(ctx, a: SheetDefine):
         params["north_angle"] = C.site_north(ctx)
     _sheet_name_free(ctx, a.name, sid if r else None)
     _check_sheet_views(ctx, params)
+    if params.get("guide_grid") is not None:
+        ctx.row(params["guide_grid"], "guidegrid")   # 없는 격자는 거절한다
     from dobim_core import viewref as VR
     VR.check_numbered_once(ctx.st, sid, params)
     ctx.put_el(sid, C.row("sheet", "", "sheet.basic", params) if r is None else dict(r, params=params))
@@ -322,8 +327,11 @@ def sheet_list(ctx, a: SheetList):
     for s in sorted(st.by_kind.get("sheet", ())):
         p = st.el[s]["params"]
         used = list(p["views"]) + ([p["key_plan"]] if p["key_plan"] else [])
-        items.append({"id": s, "name": p["name"], "sheet_number": p["sheet_number"], "paper": p["paper"], "views": list(p["views"]),
-                      "missing_views": sorted({v for v in used if v not in st.el or st.el[v]["kind"] != "view"})})
+        it = {"id": s, "name": p["name"], "sheet_number": p["sheet_number"], "paper": p["paper"], "views": list(p["views"]),
+              "missing_views": sorted({v for v in used if v not in st.el or st.el[v]["kind"] != "view"})}
+        if "guide_grid" in p:   # 안내 격자를 지정한 시트만 키가 있다(쓰지 않으면 응답은 이전과 같다)
+            it["guide_grid"] = p["guide_grid"]
+        items.append(it)
     return {"items": items, "count": len(items)}
 
 
@@ -338,7 +346,7 @@ class SheetRender(A):
 
 def _export_args(ctx, a: SheetRender):
     """저장된 정의 -> sheet.export 인자(같은 값이라 같은 파일이 나온다). 뷰가 사라졌으면 CONSTRAINT."""
-    p = {k: v for k, v in ctx.row(a.id, "sheet")["params"].items() if k != "name" and v is not None}   # 없는 선택 값(null)은 생략으로 낸다(sheet.export 가 null 을 받지 않는다)
+    p = {k: v for k, v in ctx.row(a.id, "sheet")["params"].items() if k not in ("name", "guide_grid") and v is not None}   # 안내 격자는 시트 정의에만 있고 내보내기 인자가 아니다(격자는 출력에 나오지 않는다). 없는 선택 값(null)은 생략으로 낸다(sheet.export 가 null 을 받지 않는다)
     missing = [v for v in [*p["views"], *([p["key_plan"]] if p.get("key_plan") else [])] if v not in ctx.st.el or ctx.st.el[v]["kind"] != "view"]
     if missing:
         raise DobimError("CONSTRAINT", f"시트가 올린 뷰가 없다: {', '.join(sorted(set(missing)))}", path="/id", hint="sheet.define 으로 시트를 고치세요")
@@ -450,6 +458,7 @@ SheetImageBase = create_model(
     "SheetImageBase", __base__=A,
     id=(Id | None, Field(None, description="저장된 시트 정의의 id(sheet.define). 주면 sheet.export 인자(views 등)는 쓰지 않는다")),
     views=(list[Id] | None, Field(None, min_length=1, max_length=12, description="id 없이 시트를 바로 그릴 때 올릴 뷰 id 목록(sheet.export 와 같은 인자)")),
+    guide_grid=(bool, Field(False, description="참이면 미리보기에만 시트의 안내 격자선을 연하게 겹쳐 그린다(id 로 고른 시트에 격자를 지정했을 때). 격자는 파일 출력(sheet.export·render)에는 나오지 않는다")),
     **_IMG_FIELDS)
 
 
@@ -463,16 +472,22 @@ class SheetImage(SheetImageBase):
 
 @command("sheet.image", kind="query", risk="read", group="view",
          summary="시트를 PNG 이미지로 본다(파일 안 씀)",
-         args=SheetImage, idempotent=True, examples=[{"views": [F.V1], "paper": "A3", "project_name": "예시 프로젝트", "sheet_number": "A-101", "max_px": 800}])
+         args=SheetImage, idempotent=True, examples=[{"views": [F.V1], "paper": "A3", "project_name": "예시 프로젝트", "sheet_number": "A-101", "max_px": 800},
+                   {"id": F.SH1, "max_px": 800, "guide_grid": True}])   # 안내 격자 미리보기(W2 마흔세 번째 PR, DOC-03)
 def sheet_image(ctx, a: SheetImage):
     """시트를 PNG 로 그린다. id 를 주면 저장된 정의(sheet.render 와 같은 값), 아니면 sheet.export 와 같은 인자로 그린다. 큰 시트도 max_px 안으로 줄인다."""
     if a.id is not None:
         exp = _export_args(ctx, SheetRender(id=a.id, path="image.png"))
         exp = C.SheetExport.model_validate({**exp.model_dump(mode="json", exclude={"max_px", "crop"}, exclude_none=True), "max_px": a.max_px, **({"crop": a.crop} if a.crop is not None else {})})
     else:
-        exp = C.SheetExport.model_validate({**a.model_dump(mode="json", exclude={"id"}, exclude_none=True), "path": "image.png"})
+        exp = C.SheetExport.model_validate({**a.model_dump(mode="json", exclude={"id", "guide_grid"}, exclude_none=True), "path": "image.png"})
     for v in exp.views:
         ctx.row(v, "view")
     sh, _spec = C.build_sheet_for(ctx, exp, a.id)
+    if a.guide_grid:   # 안내 격자 미리보기(W2 마흔세 번째 PR, DOC-03): 선택(기본 끔). 파일 출력은 격자를 그리지 않는다
+        if a.id is None:
+            raise DobimError("CONSTRAINT", "guide_grid 는 저장된 시트(id)에서만 쓴다", path="/guide_grid", hint="id 로 시트를 고르고 guidegrid.assign 으로 격자를 지정하세요")
+        from dobim_core import commands_guidegrid as CG
+        CG.draw_preview(ctx, sh, ctx.row(a.id, "sheet")["params"])
     rr = C.png_of(ctx, sh, exp)
     return _image_result(ctx, rr, {"id": a.id, "paper": exp.paper, "sheet_number": exp.sheet_number, "views": sh.placed})

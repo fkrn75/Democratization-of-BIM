@@ -111,6 +111,10 @@ _DCT2 = ("dcomp.type.create", {"name": "기호", "items": [{"shape": "circle", "
 _DCP1 = ("dcomp.place", {"id": F.DR1, "type": "기호", "view": F.V1, "at": [0, 0]})
 _VS1 = ("view.style.set", {"id": F.V1, "style": "shaded"})   # 뷰 시각 스타일 예시의 준비(W2 마흔두 번째 PR, VIS-04): 설정한 뷰의 view.style.get 과 view.export 결과를 본다
 _UN1 = ("units.set", {"measure": "length", "unit": "ft", "decimals": 2, "symbol": True})   # 프로젝트 단위 예시의 준비(W2 마흔한 번째 PR, DATA-07): 설정한 뒤의 units.get 과 일람표 단위 결과를 본다
+_GG1 = ("guidegrid.create", {"id": F.GG1, "name": "A3 격자 10", "spacing": 10})   # 안내 격자 예시의 준비(W2 마흔세 번째 PR, DOC-03): 격자 하나와 그것을 지정한 시트
+_GA1 = ("guidegrid.assign", {"grid": "A3 격자 10", "sheets": [F.SH1]})
+_SH2 = ("sheet.define", {"id": F.SH2, "name": "A-102 1층 평면 2", "views": [F.V1], "paper": "A3", "project_name": "예시 프로젝트", "sheet_number": "A-102", "date": "2026-01-01", "viewports": [{"view": F.V1, "at": [100, 60]}]})
+_GA2 = ("guidegrid.assign", {"grid": "A3 격자 10", "sheets": [F.SH1, F.SH2]})
 _DRAFT_PRE = {"draft.create": [_V1], "draft.set": [_V1, _DR1], "draft.move": [_V1, _DR1], "draft.copy": [_V1, _DR1], "draft.rotate": [_V1, _DR1],
               "draft.mirror": [_V1, _DR1], "draft.delete": [_V1, _DR1], "draft.offset": [_V1, _DR1], "draft.trim": [_V1, _DR1, _DR2],
               "draft.extend": [_V1, _DR1, _DR3], "draft.group": [_V1, _DR1], "draft.list": [_V1, _DR1], "draft.layer.delete": [_DRL],
@@ -129,7 +133,7 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "space.set": [_SP1], "space.move": [_SP1], "space.delete": [_SP1], "space.from_walls": [_W4],
        "site.set": [_SI1], "site.delete": [_SI1],
        "sheet.export": [_V1], "sheet.define": [_V1], "sheet.delete": [_V1, _SH1], "sheet.list": [_V1, _SH1], "sheet.render": [_V1, _SH1], "sheet.render_set": [_V1, _SH1],
-       "view.image": [_V1], "sheet.image": [_V1], "drawing.check": [_V1, _SH1],
+       "view.image": [_V1], "sheet.image": [_V1, _SH1, _GG1, _GA1], "drawing.check": [_V1, _SH1],
        "solid.set": [_SO1], "solid.move": [_SO1], "solid.delete": [_SO1],
        "solid.boolean": [_SO1], "solid.boolean.remove": [_SO1, _SB1],   # 솔리드 불리언(W2 여섯 번째 PR)
        "grid.set": [_GR1], "grid.move": [_GR1], "grid.delete": [_GR1],
@@ -138,7 +142,7 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "keynote.delete": [_KN1], "keynote.assign": [_KN1], "keynote.legend": [_V1, _KN1],
        "view.vg.set": [_V1], "view.vg.get": [_V1], "view.filter.set": [_V1], "view.filter.delete": [_V1, _VF1],
        "view.template.set": [_VT1], "view.template.delete": [_VT1], "view.template.apply": [_V1, _VT1],
-       "view.callout": [_V1], "sheet.viewport.set": [_V1, _SH1], "view.refs": [_V1, _SH1],
+       "view.callout": [_V1], "sheet.viewport.set": [_V1, _SH1, _GG1, _GA1], "view.refs": [_V1, _SH1],
        "view.areas": [("view.area_plan", {"id": F.VA1, "name": "1F 바닥면적", "level": F.LV1, "scheme": "gross"})],
        "param.delete": [_PP1], "param.list": [_PP1],
        "material.delete": [_MD1], "material.list": [_MD1], "material.appearance": [_MD1],
@@ -188,7 +192,9 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "dcomp.place": [_V1, _DCT1, _DCT2], "dcomp.repeat": [_V1, _DCT1, _DCT2], "dcomp.set": [_V1, _DCT1, _DCT2, _DCP1], "dcomp.list": [_V1, _DCT1, _DCT2, _DCP1],
        "dcomp.explode": [_V1, _DCT1, _DCT2, _DCP1],   # 상세 구성요소·반복 상세(W2 마흔 번째 PR, ANN-14)
        "units.get": [_UN1], "schedule.table": [_UN1], "schedule.takeoff": [_UN1],   # 프로젝트 단위·정밀도(W2 마흔한 번째 PR, DATA-07)
-       "view.style.set": [_V1], "view.style.get": [_V1, _VS1]}   # 뷰 시각 스타일(W2 마흔두 번째 PR, VIS-04)
+       "view.style.set": [_V1], "view.style.get": [_V1, _VS1],   # 뷰 시각 스타일(W2 마흔두 번째 PR, VIS-04)
+       "guidegrid.set": [_GG1], "guidegrid.delete": [_V1, _SH1, _GG1, _GA1], "guidegrid.list": [_V1, _SH1, _GG1, _GA1], "guidegrid.assign": [_V1, _SH1, _GG1],
+       "guidegrid.unassign": [_V1, _SH1, _GG1, _GA1], "sheet.viewport.align": [_V1, _SH1, _SH2, _GG1, _GA2]}   # 시트 안내 격자·뷰포트 맞춤(W2 마흔세 번째 PR, DOC-03)
 ERROR_CASES = [
     ("없는 커맨드", "no.such.command", {}, {}),
     ("스키마 오류(타입)", "wall.move", {"id": F.W1, "dx": "abc"}, {}),

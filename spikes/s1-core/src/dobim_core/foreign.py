@@ -947,6 +947,16 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
             skip(eid, why)
             continue
         ok[eid] = d
+    # 안내 격자(W2 마흔세 번째 PR, DOC-03): 이름은 유일하다(guidegrid.create 의 규칙). 겹치면 어느 쪽이 원본인지 알 수 없어 둘 다 되살리지 않는다. 시트보다 먼저 정한다(시트가 가리킨다)
+    ggnames: dict[str, list] = {}
+    for eid in sorted(e for e, d in parsed.items() if d["kind"] == "guidegrid"):
+        ggnames.setdefault(parsed[eid]["params"]["name"], []).append(eid)
+    for nm, ids in sorted(ggnames.items()):
+        for eid in ids:
+            if len(ids) > 1:
+                skip(eid, "같은 이름의 안내 격자가 더 있다")
+            else:
+                ok[eid] = parsed[eid]
     # 시트 정의: 올린 뷰가 모두 되살려진 뷰여야 하고(하나라도 없으면 시트 전체를 되살리지 않는다: 일부만 남기면 다른 도면이 된다), 이름이 겹치지 않는다
     snames: dict[str, list] = {}
     for eid in sorted(e for e, d in parsed.items() if d["kind"] == "sheet"):
@@ -961,6 +971,10 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
             elif p["key_plan"] is not None and (ok.get(p["key_plan"]) is None or ok[p["key_plan"]]["kind"] != "view" or ok[p["key_plan"]]["params"]["type"] != "plan"):
                 skip(eid, "키 플랜이 평면 뷰가 아니거나 되살려지지 않았다")
             else:
+                gg = p.get("guide_grid")   # 안내 격자 지정: 되살린 격자가 아니면 지정만 뺀다(시트는 격자 없이 되살린다)
+                if gg is not None and ok.get(gg, {}).get("kind") != "guidegrid":
+                    plan.warnings.append(f"{eid[:22]}: 시트가 지정한 안내 격자가 없거나 되살려지지 않아 지정에서 뺀다")
+                    parsed[eid]["params"] = {k: v for k, v in p.items() if k != "guide_grid"}
                 ok[eid] = parsed[eid]
     # 2D 작도(27단계): 층 스타일은 이름이 겹치면 어느 쪽이 원본인지 알 수 없다. 2D 요소는 속한 뷰가 되살려진 뷰여야 한다(참조는 뷰 하나뿐)
     lnames: dict[str, list] = {}
