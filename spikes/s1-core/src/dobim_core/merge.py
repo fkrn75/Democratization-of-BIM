@@ -694,6 +694,19 @@ def violations(view: View) -> list[dict]:
                 if first != ks:
                     out.append(_v("KEYSCHED_PROP_DUPLICATE", (first, ks), f"한 요소의 같은 속성을 정하는 키 일람표가 둘이다: {e[:22]} {pp[0]}.{pp[1]}", {"element": e, "property": f"{pp[0]}.{pp[1]}"},
                                   focus=(_pu(first, "assign"), _pu(ks, "assign")), disc=f"{e}:{pp[0]}.{pp[1]}"))
+    # 11) 상세 구성요소(W2 마흔 번째 PR, ANN-14): 유형 이름은 유일하고(dcomp.type.create 의 규칙) 배치(dcomp·drep)가 가리키는 유형이 있어야 한다(한쪽이 유형을 지우고 다른 쪽이 그 유형으로 배치를 더한 경우)
+    names_t: dict = {}
+    for dt in view.ids("dctype"):
+        names_t.setdefault(view.p(dt).get("name"), []).append(dt)
+    for nm in _order(n for n in names_t if n is not None):
+        for i, t1 in enumerate(names_t[nm]):
+            for t2 in names_t[nm][i + 1:]:
+                out.append(_v("DCTYPE_NAME_DUPLICATE", (t1, t2), f"같은 이름의 상세 구성요소 유형이 둘이다: {nm}", {"name": nm}, focus=(_pu(t1, "name"), _pu(t2, "name"))))
+    types_t = set(view.ids("dctype"))
+    for d in view.ids("draft"):
+        tref = view.p(d).get("dtype")
+        if tref is not None and tref not in types_t:
+            out.append(_v("DCTYPE_MISSING", (d,), "상세 구성요소 배치의 유형이 없다", {"type": tref}, focus=(_pu(d, "dtype"),)))
     out.sort(key=lambda v: (v["rule"], v["elements"], v["disc"]))
     return out
 

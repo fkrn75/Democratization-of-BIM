@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from math import atan2, ceil, cos, degrees, hypot, radians, sin, sqrt
 
+from dobim_core import detailcomp as DCP
 from dobim_core import drawing as D
 from dobim_core import kinds as K
 from dobim_core import queries as Q
@@ -210,6 +211,19 @@ def draft_items(g, d):
     vr = Q.el(g, p["view"])
     if vr is None or vr["kind"] != "view":
         return ()
+    if p["shape"] in ("dcomp", "drep"):   # 상세 구성요소 배치·반복 상세(W2 마흔 번째 PR, ANN-14): 유형의 부품 항목을 배치 틀로 옮겨 보통 2D 요소처럼 그린다
+        ty = Q.el(g, p["dtype"])
+        if ty is None or ty["kind"] != "dctype":
+            return ()
+        out = []
+        for vp in DCP.expand(p, ty["params"]["items"], ty["params"].get("pitch")):
+            out.extend(_draft_items_of(g, d, vp, vr))
+        return tuple(out)
+    return _draft_items_of(g, d, p, vr)
+
+
+def _draft_items_of(g, d, p, vr):
+    """2D 요소 하나(행 값 p)의 그림 항목. 상세 구성요소는 부품 항목마다 이 함수를 부른다(항목 id 는 배치 행 id d 를 쓴다)."""
     sc = float(vr["params"]["scale"])
     vtype = vr["params"]["type"]
     w, pat, col = resolved_style(g, p)

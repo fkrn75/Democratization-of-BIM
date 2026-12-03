@@ -70,7 +70,7 @@ def _pts(v):
 
 
 OFF_SHAPES = ("dim", "dim_arc", "dim_chain", "dim_base")   # off 생략 시 DIM_OFF_DEFAULT 를 쓰는 모양
-A0_SHAPES = ("text", "dim_radius", "dim_diameter", "dim_chain", "dim_base")   # a0 하나가 회전각·방향인 모양
+A0_SHAPES = ("text", "dim_radius", "dim_diameter", "dim_chain", "dim_base", "dcomp")   # a0 하나가 회전각·방향인 모양(상세 구성요소 배치 dcomp 의 회전각 포함. 반복 상세 drep 의 a0 는 경로 방향에 더하는 각이라 회전해도 그대로다)
 
 
 def _view_rule(ctx, p):
@@ -227,6 +227,10 @@ def _map_params(p, fpt, ang_fn=None, mirror=False):
         q["off"] = -p["off"]
     if mirror and p["shape"] == "dim_angle":   # 반시계로 재는 두 방향의 순서를 바꿔야 같은 각을 잰다
         q["pts"] = [q["pts"][0], q["pts"][2], q["pts"][1]]
+    if mirror and p["shape"] in ("dcomp", "drep"):   # 상세 구성요소(W2 마흔 번째 PR): 틀이 뒤집히니 부품 거울을 바꾸고 각을 맞춘다(dcomp: 대칭축 각 th2 - a0 + 180, drep: 경로가 함께 대칭되므로 180 - a0)
+        q["mirror"] = not p["mirror"]
+        th2 = ang_fn(0.0)
+        q["a0"] = round(((th2 - p["a0"] if p["shape"] == "dcomp" else -p["a0"]) + 180.0) % 360.0, 6)
     if p["shape"] in DR.POLY_SHAPES and K.polygon_area2(q["pts"]) < 0:
         q["pts"] = q["pts"][::-1]
     return q

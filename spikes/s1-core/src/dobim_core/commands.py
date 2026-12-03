@@ -1367,6 +1367,10 @@ def element_delete(ctx, a: IdArg):
         raise DobimError("CONSTRAINT", "글로벌 매개변수는 gparam.delete 로 지운다", path="/id", hint="식이 부르거나 연결된 요소가 있으면 gparam.delete 가 이유를 알린다(unbind: true 로 연결을 값으로 풀 수 있다)")
     elif r["kind"] == "keysched":   # 키 일람표(W2 서른아홉 번째 PR): 키를 지정한 요소가 있으면 규칙 없이 지우지 못하게 schedule.key.delete 로만 지운다
         raise DobimError("CONSTRAINT", "키 일람표는 schedule.key.delete 로 지운다", path="/id", hint="키를 지정한 요소가 있으면 schedule.key.delete 가 이유를 알린다(release: true 로 지정을 풀고 지울 수 있다)")
+    elif r["kind"] == "dctype":   # 상세 구성요소 유형(W2 마흔 번째 PR, ANN-14): 놓은 배치가 있으면 지울 수 없고, 없으면 dcomp.type.delete 와 같다
+        users = [d for d in ctx.st.by_kind.get("draft", ()) if ctx.st.el[d]["params"].get("dtype") == a.id]
+        if users:
+            raise DobimError("CONSTRAINT", f"이 유형을 놓은 배치가 {len(users)}개 있다", path="/id", hint="배치를 지우거나 dcomp.explode 로 푼 뒤 dcomp.type.delete 로 지우세요")
     elif r["kind"] == "mgtype" and any(ctx.st.el[g]["params"]["type"] == a.id for g in ctx.st.by_kind.get("mgroup", ())):   # 모델 그룹 정의(W2 열한 번째 PR)
         raise DobimError("CONSTRAINT", "배치가 있는 모델 그룹 정의는 지울 수 없다", path="/id", hint="mgroup.ungroup 으로 배치를 푸세요")
     released = _delete_one(ctx, a.id)
@@ -6439,3 +6443,4 @@ from dobim_core import commands_viewbrowser  # noqa: E402,F401   뷰 분류·브
 from dobim_core import commands_dimcons  # noqa: E402,F401   치수 잠금·균등(EQ) 구속(W2 서른일곱 번째 PR, ANN-05)
 from dobim_core import commands_gparam  # noqa: E402,F401   글로벌 매개변수·요소 연결(W2 서른여덟 번째 PR, DATA-04)
 from dobim_core import commands_keysched  # noqa: E402,F401   키 일람표·키 지정(W2 서른아홉 번째 PR, DOC-11)
+from dobim_core import commands_detail  # noqa: E402,F401   상세 구성요소·반복 상세(W2 마흔 번째 PR, ANN-14)
