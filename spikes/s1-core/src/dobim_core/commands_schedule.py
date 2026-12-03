@@ -16,6 +16,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from dobim_core import commands as C
+from dobim_core import punits as PU
 from dobim_core import schedules as S
 from dobim_core.commands import A, Name, Text, command
 from dobim_core.errors import DobimError
@@ -55,7 +56,8 @@ class TableSpec(A):
     sort: list[SortKey] = Field(default_factory=list, max_length=5, description="정렬 키(그룹 필드 다음). 마지막 키는 늘 id")
     group_by: list[FieldName] = Field(default_factory=list, max_length=3, description="그룹 필드. 그룹마다 개수·가산 필드 합계")
     itemize: bool = Field(True, description="거짓이면 그룹 행만(그룹 안 값이 모두 같은 칸은 그 값, 가산 칸은 합). group_by 가 있어야 한다")
-    units: Literal["mm", "m"] = Field("mm", description="m 이면 길이 m·면적 m²·부피 m³")
+    units: Literal["mm", "m", "project"] | None = Field(None, description="mm 이면 길이 mm·면적 mm²·부피 mm³, m 이면 길이 m·면적 m²·부피 m³, project 이면 프로젝트 단위 설정(units.set)을 따른다. "
+                                                                    "주면(mm·m 도) 이 일람표의 자체 설정이 프로젝트 단위보다 우선한다. 생략하면 프로젝트 단위를 설정했으면 project, 아니면 mm")
 
     @model_validator(mode="after")
     def _check(self):
@@ -86,6 +88,20 @@ class TableSpec(A):
         return self
 
 
+def resolve_units(ctx, units, legacy: str):
+    """(모드, 프로젝트 단위 params) — 이 일람표가 쓸 단위. 일람표에 units 를 직접 줬으면 그것이 우선이다(자체 설정이 프로젝트 단위를 덮어쓴다: "project" 만 프로젝트 설정을 따른다).
+    생략하면 프로젝트 단위를 설정했을 때만 project, 설정이 없으면 이전 기본(legacy)이다: 단위를 설정하지 않은 프로젝트의 일람표는 이전과 같다."""
+    specs = PU.of(ctx.g)
+    if units is None:
+        units = "project" if specs is not None else legacy
+    return units, (specs if units == "project" else None)
+
+
+def unit_info(specs) -> dict:
+    """project 모드 응답에 더하는 {측정 종류: 단위}(설정한 종류만)."""
+    return {m: specs[m]["unit"] for m in PU.MEASURES if specs is not None and m in specs and m != "angle"}
+
+
 def columns_of(a: TableSpec) -> list:
     return list(a.fields) if a.fields else list(S.default_fields(a.category))
 
@@ -93,17 +109,21 @@ def columns_of(a: TableSpec) -> list:
 def compute(ctx, a: TableSpec) -> tuple[list, dict]:
     """(열, build_table 결과). 행 = 요소 행 + 계산 필드(단위를 바꾼 뒤 계산한다: 산식은 보이는 단위의 값을 쓴다)."""
     g = ctx.g
+    mode, specs = resolve_units(ctx, a.units, "mm")
     trees = [(c.name, S.parse_expr(c.expr, set(S.fields_of(a.category)) | {x.name for x in a.calc})) for c in a.calc]
     rows = []
     for e in (g.q(S.multi_ids, tuple(sorted(a.categories))) if a.category == S.MULTI else g.q(S.category_ids, a.category)):
-        r = S.convert_units(g.q(S.element_row, e), a.units, S.FIELD_UNIT)
+        r = S.convert_project(g.q(S.element_row, e), S.FIELD_UNIT, specs, "mm") if mode == "project" else S.convert_units(g.q(S.element_row, e), mode, S.FIELD_UNIT)
         r = dict(r)
         for name, t in trees:
             r[name] = S.eval_expr(t, r)
         rows.append(r)
     cols = columns_of(a)
     additive = set(S.ADDITIVE) | {name for name, _ in trees}   # 계산 필드도 합계를 낸다(수일 때)
-    return cols, S.build_table(rows, cols, [f.model_dump() for f in a.filters], [s.model_dump() for s in a.sort], list(a.group_by), a.itemize, additive)
+    t = S.build_table(rows, cols, [f.model_dump() for f in a.filters], [s.model_dump() for s in a.sort], list(a.group_by), a.itemize, additive)
+    if mode == "project":   # 프로젝트 단위의 자릿수로 반올림(합계는 반올림 전 값을 더한 뒤 반올림한다)
+        t = S.round_table(t, cols, S.project_places(S.FIELD_UNIT, specs))
+    return cols, t
 
 
 def display_lines(cols: list, t: dict, itemize: bool, group_by: list) -> list:
@@ -167,7 +187,10 @@ def schedule_table(ctx, a: ScheduleTable):
     cols, t = compute(ctx, a)
     window = [list(r) for r in t["rows"][a.offset:a.offset + a.limit]]
     _clip_cells(ctx, window)
-    base = {"category": a.category, "columns": cols, "units": a.units, "totals": t["totals"], "groups": t["groups"]}
+    mode, specs = resolve_units(ctx, a.units, "mm")
+    base = {"category": a.category, "columns": cols, "units": mode, "totals": t["totals"], "groups": t["groups"]}
+    if mode == "project":   # 프로젝트 단위를 따랐다: 설정한 종류의 단위(설정하지 않은 종류는 mm 계열 이전 값)
+        base["unit_of"] = unit_info(specs)
     if a.category == S.MULTI:   # 다중 범주 일람표: 모은 범주(정렬)를 알린다. 단일 범주 응답은 이전과 같다(키가 없다)
         base["categories"] = sorted(a.categories)
     items, cut = C._fit(window, base=base, cursor_of=lambda i: str(a.offset + i + 1))
@@ -184,15 +207,32 @@ class TakeoffSpec(A):
     categories: list[Literal["walls", "floors", "roofs", "ceilings", "finishes", "beams", "foundations"]] = Field(
         default_factory=lambda: list(TAKEOFF_CATS), min_length=1, max_length=7, description="재료 물량을 낼 범주(기본: 벽·바닥·지붕·천장·마감). beams(보, W2 열다섯 번째 PR)는 부피만이고 기본에 들지 않는다. foundations(기초, W2 스물아홉 번째 PR)는 바닥 넓이와 부피이고 기본에 들지 않는다")
     by_level: bool = Field(True, description="참이면 레벨별로 나눈다")
-    units: Literal["mm", "m"] = Field("m", description="m 이면 면적 m²·부피 m³(기본)")
+    units: Literal["mm", "m", "project"] | None = Field(None, description="m 이면 면적 m²·부피 m³, mm 이면 mm²·mm³, project 이면 프로젝트 단위 설정(units.set)을 따른다. "
+                                                                    "주면 이 설정이 프로젝트 단위보다 우선한다. 생략하면 프로젝트 단위를 설정했으면 project, 아니면 m")
 
 
 TAKEOFF_COLS = ["category", "level", "material", "count", "area", "volume"]
 
 
+TAKEOFF_UNIT_OF = {"area": "area", "volume": "vol"}
+
+
 def takeoff_rows(ctx, a: TakeoffSpec) -> list:
+    """재료 물량 행(단위를 바꾼 값). project 모드는 반올림 전 값이다: 합계를 낸 뒤 takeoff_round 가 반올림한다."""
     rows = S.takeoff(ctx.g, tuple(dict.fromkeys(a.categories)), a.by_level)
-    return [S.convert_units(r, a.units, {"area": "area", "volume": "vol"}) for r in rows]
+    mode, specs = resolve_units(ctx, a.units, "m")
+    if mode == "project":
+        return [S.convert_project(r, TAKEOFF_UNIT_OF, specs, "m") for r in rows]
+    return [S.convert_units(r, mode, TAKEOFF_UNIT_OF) for r in rows]
+
+
+def takeoff_round(ctx, a: TakeoffSpec, rows: list, total):
+    """project 모드의 반올림: (행들, 합계). 다른 모드는 그대로."""
+    mode, specs = resolve_units(ctx, a.units, "m")
+    if mode != "project":
+        return rows, total
+    pl = S.project_places(TAKEOFF_UNIT_OF, specs)
+    return [S.round_dict(r, pl) for r in rows], (total if not isinstance(total, dict) else S.round_dict(total, pl))
 
 
 @command("schedule.takeoff", kind="query", risk="read", group="schedule", summary="재료 물량(범주·레벨·재료별 면적·부피)",
@@ -200,10 +240,13 @@ def takeoff_rows(ctx, a: TakeoffSpec) -> list:
 def schedule_takeoff(ctx, a: TakeoffSpec):
     rows = takeoff_rows(ctx, a)
     total = {"area": sum(r["area"] for r in rows if r["area"] is not None), "volume": sum(r["volume"] for r in rows)}
+    rows, total = takeoff_round(ctx, a, rows, total)
+    mode, specs = resolve_units(ctx, a.units, "m")
+    extra = {"unit_of": unit_info(specs)} if mode == "project" else {}
     items = [[r[c] for c in TAKEOFF_COLS] for r in rows]
     _clip_cells(ctx, items)
-    fitted, cut = C._fit(items, base={"columns": TAKEOFF_COLS, "units": a.units, "totals": total})
-    return {"columns": TAKEOFF_COLS, "units": a.units, "items": fitted, "totals": total, "page": C._page(None, len(items), cut)}
+    fitted, cut = C._fit(items, base={"columns": TAKEOFF_COLS, "units": mode, "totals": total, **extra})
+    return {"columns": TAKEOFF_COLS, "units": mode, **extra, "items": fitted, "totals": total, "page": C._page(None, len(items), cut)}
 
 
 # ---------------------------------------------------------------- schedule.export
@@ -245,6 +288,17 @@ def _export_preview(ctx, a: ScheduleExport):
     p, ext = _target(ctx, a)
     C._snap_dir(p, ctx.eng.workspace)
     return {"will_write": p.name, "format": ext[1:], "overwrites": p.exists(), "snapshot_before_overwrite": p.exists()}
+
+
+def _fmt_col(v, units, specs, col, unit_of, legacy) -> str:
+    """시트 칸 문자. project 모드에서 단위를 설정한 측정 종류의 열은 프로젝트 형식(자릿수·기호), 그 밖은 이전 형식(legacy: 일람표 mm, 물량표 m)이다."""
+    if units == "project":
+        u = unit_of.get(col)
+        sp = None if u is None or specs is None else specs.get(PU.FIELD_MEASURE[u])
+        if sp is not None and isinstance(v, float):
+            return PU.shown(PU.FIELD_MEASURE[u], sp, v)
+        return _fmt(v, legacy)
+    return _fmt(v, units)
 
 
 def _fmt(v, units) -> str:
@@ -312,15 +366,20 @@ def schedule_export(ctx, a: ScheduleExport):
     if a.table is not None:
         cols, t = compute(ctx, a.table)
         raw = display_lines(cols, t, a.table.itemize, list(a.table.group_by))
-        header, units = cols, a.table.units
+        header = cols
+        units, specs = resolve_units(ctx, a.table.units, "mm")
+        unit_of, legacy = S.FIELD_UNIT, "mm"
         title = a.title or ("다중 범주 일람표" if a.table.category == S.MULTI else f"{S.CATEGORIES[a.table.category]} 일람표")
         nrows = len(t["rows"])
     else:
         rows = takeoff_rows(ctx, a.takeoff)
-        header, units = TAKEOFF_COLS, a.takeoff.units
+        header = TAKEOFF_COLS
+        units, specs = resolve_units(ctx, a.takeoff.units, "m")
+        unit_of, legacy = TAKEOFF_UNIT_OF, "m"
+        tot = {"area": sum(r["area"] for r in rows if r["area"] is not None), "volume": sum(r["volume"] for r in rows)}
+        rows, tot = takeoff_round(ctx, a.takeoff, rows, tot)
         raw = [[r[c] for c in TAKEOFF_COLS] for r in rows]
-        tot = ["합계", None, None, sum(r["count"] for r in rows), sum(r["area"] for r in rows if r["area"] is not None), sum(r["volume"] for r in rows)]
-        raw.append(tot)
+        raw.append(["합계", None, None, sum(r["count"] for r in rows), tot["area"], tot["volume"]])
         title = a.title or "재료 물량표"
         nrows = len(rows)
     out = {"path": p.name, "format": ext[1:], "rows": nrows, "columns": header}
@@ -328,7 +387,7 @@ def schedule_export(ctx, a: ScheduleExport):
     if ext == ".csv":
         blob = ("﻿" + S.csv_text(header, raw)).encode("utf-8")
     else:
-        lines = [[_fmt(v, units) for v in r] for r in raw]
+        lines = [[_fmt_col(v, units, specs, header[i], unit_of, legacy) for i, v in enumerate(r)] for r in raw]
         spec = {"paper": a.paper, "project": a.project_name or "(프로젝트명 없음)", "title": title, "number": a.sheet_number,
                 "date": a.date or datetime.date.today().isoformat(), "north_deg": 0.0}
         try:

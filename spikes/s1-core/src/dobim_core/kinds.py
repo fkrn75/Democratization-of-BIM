@@ -24,6 +24,7 @@ from dobim_core import foundations as FD
 from dobim_core import gparams as GP
 from dobim_core import keyscheds as KS
 from dobim_core import modelgeom as MG
+from dobim_core import punits as PUN
 from dobim_core import refplanes as RFP
 from dobim_core import roofpoly as RP
 from dobim_core import roofeaves as RE
@@ -3092,6 +3093,11 @@ def _gparam_params(p):
     return GP.params_error(p)
 
 
+def _punits_params(p):
+    """프로젝트 단위 행(W2 마흔한 번째 PR, DATA-07, punits.params_error): name = units + 기본과 다른 측정 종류(길이·면적·체적·각도)의 설정(단위·기호·선택 자릿수). 기본 설정은 저장하지 않는다."""
+    return PUN.params_error(p)
+
+
 def _keysched_params(p):
     """키 일람표 행(W2 서른아홉 번째 PR, DOC-11, keyscheds.params_error): 이름·대상 범주·키 열 이름·열 목록·키 행 목록 + 선택 assign(키별 요소 id 목록, 쓸 때만 키가 있다)."""
     return KS.params_error(p)
@@ -3208,6 +3214,8 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     ElementKind("keysched", False, None, False, 5, _keysched_params, refs=(("assign", "keyids", None),)),
     # 상세 구성요소 유형(W2 마흔 번째 PR, ANN-14): 부품 모양 + 선택 pitch. 2D 작도 행(dcomp·drep)이 dtype 으로 가리킨다. 비 IFC 의도 요소(정의는 DoBIM_Defs)
     ElementKind("dctype", False, None, False, 5, _dctype_params),
+    # 프로젝트 단위(W2 마흔한 번째 PR, DATA-07): 측정 종류별 표시 단위·자릿수·기호. 프로젝트당 하나(고정 id punits.ID), 기본이면 행이 없다. 참조가 없는 비 IFC 의도 요소(정의는 DoBIM_Defs)
+    ElementKind("punits", False, None, False, 5, _punits_params),
 )}
 
 NON_IFC_KINDS = frozenset(k for k, v in ELEMENT_KINDS.items() if not v.ifc)      # 신원·속성셋·재료가 없는 의도 요소(뷰 정의, 치수·태그)

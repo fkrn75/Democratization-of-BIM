@@ -25,6 +25,7 @@ from dobim_core import foreign_symbols as FSYM
 from dobim_core import kinds as K
 from dobim_core import padgeom as PG
 from dobim_core import padq as PQ
+from dobim_core import punits as PU
 from dobim_core import arcgeom as AG
 from dobim_core import beams as BM
 from dobim_core import curtain as CW
@@ -3279,10 +3280,23 @@ def polygon_centroid(poly):
     return (cx / (3.0 * a2), cy / (3.0 * a2))
 
 
+def area_mm2(poly, holes=()) -> float:
+    """다각형 면적 mm². holes(섬 구멍)가 있으면 그 면적을 뺀다(프로젝트 단위가 면적 문자를 만들 때도 쓴다, W2 마흔한 번째 PR)."""
+    a2 = abs(_area2(poly)) - sum(abs(_area2(h)) for h in holes)
+    return a2 / 2.0
+
+
 def area_text(poly, holes=()) -> str:
     """면적 문자: ㎡, 소수 둘째 자리. holes(섬 구멍)가 있으면 그 면적을 뺀다."""
-    a2 = abs(_area2(poly)) - sum(abs(_area2(h)) for h in holes)
-    return f"{a2 / 2.0 / 1.0e6:.2f}㎡"
+    return f"{area_mm2(poly, holes) / 1.0e6:.2f}㎡"
+
+
+def area_label(g, poly, holes=()) -> str:
+    """공간 면적 문자(평면 방 문자·태그): 프로젝트 면적 단위를 설정했으면 그 형식, 아니면 이전 area_text(㎡, 소수 둘째 자리). g 는 그래프라 설정이 바뀌면 다시 계산된다."""
+    s = PU.of(g)
+    if s is None or "area" not in s:
+        return area_text(poly, holes)
+    return PU.format_value("area", s["area"], area_mm2(poly, holes))
 
 
 def label_point(poly, holes):
@@ -3319,7 +3333,7 @@ def plan_space_labels(g, v, s):
     cx, cy = label_point(info[0], holes) if holes else polygon_centroid(info[0])
     sc = cfg[4]
     return ((round(cx, 3), round(cy + 0.9 * sc, 3), info[1], LABEL_NAME_H, "middle"),
-            (round(cx, 3), round(cy - 2.0 * sc, 3), area_text(info[0], holes), LABEL_SUB_H, "middle"))
+            (round(cx, 3), round(cy - 2.0 * sc, 3), area_label(g, info[0], holes), LABEL_SUB_H, "middle"))
 
 
 def view_labels(g, v):

@@ -46,6 +46,7 @@ from math import isfinite, sqrt
 from dobim_core import beams as BM
 from dobim_core import drawing as D
 from dobim_core import kinds as K
+from dobim_core import punits as PU
 from dobim_core import queries as Q
 
 ROLE_TYPES = {
@@ -521,6 +522,24 @@ def fmt_num(v) -> str:
     return str(int(r)) if abs(v - r) < 0.05 else f"{v:.1f}"
 
 
+# 프로젝트 단위(W2 마흔한 번째 PR, DATA-07): 길이·각도 문자는 설정한 종류만 새 형식이고, 설정하지 않았으면 이전 형식(fmt_num·fmt_deg)이다. g 는 그래프라서 설정 행을 읽은 질의가 설정이 바뀌면 다시 계산된다
+def _fl(g, v) -> str:
+    return PU.text("length", PU.of(g), v, fmt_num)
+
+
+def _fa(g, v) -> str:
+    return PU.text("angle", PU.of(g), v, fmt_num)
+
+
+def _fvol(g, v_mm3, legacy) -> str:
+    """체적(mm³) 문자: 체적 단위를 설정했으면 그 형식, 아니면 legacy(v) 문자(경로마다 이전 자릿수가 다르다)."""
+    return PU.text("volume", PU.of(g), v_mm3, legacy)
+
+
+def _farea(g, a_mm2, legacy) -> str:
+    return PU.text("area", PU.of(g), a_mm2, legacy)
+
+
 class _NonFinite(Exception):
     """태그 필드 값이 유한하지 않다(좌표가 너무 커서 길이가 넘쳤다). tag_text 가 받아 invalid:non_finite 로 낸다."""
 
@@ -545,7 +564,7 @@ def _field(g, kind, eid, row, name):
     if kind == "wallsweep":
         return _field_wallsweep(g, eid, row, name)
     if name in ("width", "height", "sill", "thickness", "elevation", "top_offset"):
-        return fmt_num(p[name])
+        return _fl(g, p[name])
     if kind in ("slab", "space", "stair"):
         return _field_more(g, kind, eid, p, name)
     if kind == "wall":
@@ -554,7 +573,7 @@ def _field(g, kind, eid, row, name):
             n = g.q(Q.wall_length, eid)
             if not isfinite(n):
                 raise _NonFinite()
-            return fmt_num(n)
+            return _fl(g, n)
         pset = "Pset_WallCommon"
     else:
         w = g.q(Q.door_host, eid)
@@ -596,13 +615,13 @@ def _field_beam(g, eid, row, name):
     if name == "size":
         return BM.size_label(p["section"])
     if name in ("width", "depth"):
-        return fmt_num(p["section"][name])
+        return _fl(g, p["section"][name])
     if name == "length":
         n = g.q(Q.beam_measure, eid)[1]
         if not isfinite(n):
             raise _NonFinite()
-        return fmt_num(n)
-    return fmt_num(p["offset"])   # offset
+        return _fl(g, n)
+    return _fl(g, p["offset"])   # offset
 
 
 def _field_wallsweep(g, eid, row, name):
@@ -623,15 +642,15 @@ def _field_wallsweep(g, eid, row, name):
         return {"exterior": "바깥", "interior": "안"}[p["face"]]
     loop = WS.profile_loop(p)
     if name == "depth":
-        return fmt_num(max(q[0] for q in loop))
+        return _fl(g, max(q[0] for q in loop))
     if name == "height":
-        return fmt_num(max(q[1] for q in loop) - min(q[1] for q in loop))
+        return _fl(g, max(q[1] for q in loop) - min(q[1] for q in loop))
     if name == "z":
-        return fmt_num(float(p.get("z", 0.0)))
+        return _fl(g, float(p.get("z", 0.0)))
     m = g.q(WQ.item_measure, host, f"{p['mode']}:{eid}") if hw else None
     if m is None:
         return "-"
-    return fmt_num(m[0]) if name == "length" else f"{m[2] / 1e9:.4f}"   # volume
+    return _fl(g, m[0]) if name == "length" else _fvol(g, m[2], lambda v: f"{v / 1e9:.4f}")   # volume
 
 
 def _field_foundation(g, eid, row, name):
@@ -648,18 +667,18 @@ def _field_foundation(g, eid, row, name):
     if name == "form":
         return {"isolated": "독립", "strip": "줄"}[p["form"]]
     if name in ("width", "thickness"):
-        return fmt_num(p[name])
+        return _fl(g, p[name])
     if name == "length":
-        return fmt_num(p["length"]) if "length" in p else "-"
+        return _fl(g, p["length"]) if "length" in p else "-"
     gm = g.q(Q.foundation_geom, eid)
     if gm is None:
         return "-"
     if name == "top":
-        return fmt_num(gm[2] - gm[4])
+        return _fl(g, gm[2] - gm[4])
     m = g.q(Q.foundation_measure, eid)
     if name == "area":
-        return f"{m[0] / 1e6:.2f}"
-    return f"{m[1] / 1e9:.3f}"   # volume
+        return _farea(g, m[0], lambda v: f"{v / 1e6:.2f}")
+    return _fvol(g, m[1], lambda v: f"{v / 1e9:.3f}")   # volume
 
 
 def _field_owner(g, kind, eid, row, name):
@@ -681,23 +700,23 @@ def _field_owner(g, kind, eid, row, name):
     if name == "size":
         return "-" if tt is None else BM.size_label(tt["params"]["section"])
     if name == "spacing":
-        return fmt_num(p["spacing"]) if "spacing" in p else "-"
+        return _fl(g, p["spacing"]) if "spacing" in p else "-"
     if name == "count":
         return str(len(p["children"]))
     if name == "angle":
-        return fmt_num(p["angle"])
+        return _fa(g, p["angle"])
     if name == "pattern":
         return {"pratt": "Pratt", "howe": "Howe", "warren": "Warren"}[p["pattern"]]
     if name == "panels":
         return str(p["panels"])
     if name == "height":
-        return fmt_num(p["height"])
+        return _fl(g, p["height"])
     if name == "length":   # 트러스: 하현 기준선 길이(경사 트러스는 실길이)
         n = sqrt((p["end"][0] - p["start"][0]) ** 2 + (p["end"][1] - p["start"][1]) ** 2 + (p.get("end_offset", p["offset"]) - p["offset"]) ** 2)
         if not isfinite(n):
             raise _NonFinite()
-        return fmt_num(n)
-    return fmt_num(p["offset"])   # offset
+        return _fl(g, n)
+    return _fl(g, p["offset"])   # offset
 
 
 def owner_tagframe(g, target):
@@ -732,7 +751,7 @@ def _field_finst(g, kind, eid, row, name):
         return "-" if h is None else Q.el(g, h)["params"]["name"]
     if name in ("width", "height") and name not in p:
         return "-"
-    return fmt_num(p[name])   # width·height(호스팅 개구부)·elevation
+    return _fl(g, p[name])   # width·height(호스팅 개구부)·elevation
 
 
 def _field_more(g, kind, eid, p, name):
@@ -743,7 +762,7 @@ def _field_more(g, kind, eid, p, name):
         m = Q.material(g, eid)
         return "-" if m is None else str(m)
     if name == "area":   # 경계 면적에서 개구부(슬래브)·구멍(공간)을 뺀다
-        return D.area_text(p["boundary"], p.get("openings" if kind == "slab" else "holes", ()))
+        return D.area_label(g, p["boundary"], p.get("openings" if kind == "slab" else "holes", ()))
     if name == "category":
         return p["category"] or "-"
     return str(p[name])   # risers
@@ -844,10 +863,10 @@ def fmt_deg(v) -> str:
     return f"{v:.2f}".rstrip("0").rstrip(".") + "°"   # 2D 작도 각도 치수(drafting.fmt_deg)와 같은 꼴
 
 
-def more_geometry(p, ra, rb, value):
+def more_geometry(p, ra, rb, value, u=None):
     """각도·반지름·지름 치수 그림 (선분들, 눈금들 (x, y, 접선 ux, uy), 글, 글 위치, 글 방향). 평면 좌표. 그릴 수 없으면 None(꼭짓점이 너무 멀다).
     각도: 두 선의 교점에서 반지름 |off|(0 이면 600) 의 호를 a 방향에서 b 방향으로 그린다. off 가 음수면 맞꼭지각 쪽(값은 같다).
-    반지름: 원 중심에서 45도 방향으로 원둘레까지. 지름: 중심을 지나는 45도 선분."""
+    반지름: 원 중심에서 45도 방향으로 원둘레까지. 지름: 중심을 지나는 45도 선분. u = 프로젝트 단위 params(없으면 이전 문자 형식)."""
     mode = p["measure"]
     if mode == "angle":
         ax, ay, adx, ady = ra[1], ra[2], ra[3], ra[4]
@@ -869,20 +888,20 @@ def more_geometry(p, ra, rb, value):
         segs = [_r(px, py, px + ext * d0[0], py + ext * d0[1]), _r(px, py, px + ext * d1[0], py + ext * d1[1])]
         segs += [_r(*pts[i], *pts[i + 1]) for i in range(ARC_N)]
         ticks = (_r(*pts[0], -d0[1] * sg, d0[0] * sg), _r(*pts[-1], -d1[1] * sg, d1[0] * sg))
-        return tuple(segs), ticks, fmt_deg(value), _r(px + rad * dm[0], py + rad * dm[1]), _r(-dm[1] * sg, dm[0] * sg)
+        return tuple(segs), ticks, PU.text("angle", u, value, fmt_deg), _r(px + rad * dm[0], py + rad * dm[1]), _r(-dm[1] * sg, dm[0] * sg)
     if ra[0] == "arc":   # 곡선 벽의 호(W2 ARC-04): 호 길이·반지름·지름
-        return _arc_geometry(p, ra, value)
+        return _arc_geometry(p, ra, value, u)
     cx, cy, r = ra[1], ra[2], ra[3]
     k = sqrt(0.5)
     rim = (cx + r * k, cy + r * k)
     if mode == "radius":
-        seg, ticks, txt, tpos = _r(cx, cy, *rim), (_r(*rim, k, k),), "R" + fmt_num(value), _r(cx + r * k / 2.0, cy + r * k / 2.0)
+        seg, ticks, txt, tpos = _r(cx, cy, *rim), (_r(*rim, k, k),), "R" + PU.text("length", u, value, fmt_num), _r(cx + r * k / 2.0, cy + r * k / 2.0)
     else:
-        seg, ticks, txt, tpos = _r(cx - r * k, cy - r * k, *rim), (_r(cx - r * k, cy - r * k, k, k), _r(*rim, k, k)), "Ø" + fmt_num(value), _r(cx, cy)
+        seg, ticks, txt, tpos = _r(cx - r * k, cy - r * k, *rim), (_r(cx - r * k, cy - r * k, k, k), _r(*rim, k, k)), "Ø" + PU.text("length", u, value, fmt_num), _r(cx, cy)
     return (seg,), ticks, txt, tpos, _r(k, k)
 
 
-def _arc_geometry(p, ra, value):
+def _arc_geometry(p, ra, value, u=None):
     """곡선 벽 호 참조의 치수 그림(more_geometry 와 같은 꼴). 호 길이: 같은 중심 반지름 (면 반지름 + off)(off 음수면 중심 쪽)의 호와
     양 끝의 반지름 방향 보조선(면에서 치수선 너머 150), 양 끝 눈금, 가운데 글(값). 반지름: 중심에서 호 가운데까지, 지름: 호 가운데를 지나는 지름."""
     cx, cy, r, th0, dth = ra[1], ra[2], ra[3], ra[4], ra[5]
@@ -891,9 +910,9 @@ def _arc_geometry(p, ra, value):
     if mode != "arc":
         rim = (cx + r * cm, cy + r * sm)
         if mode == "radius":
-            return (_r(cx, cy, *rim),), (_r(*rim, cm, sm),), "R" + fmt_num(value), _r(cx + r * cm / 2.0, cy + r * sm / 2.0), _r(cm, sm)
+            return (_r(cx, cy, *rim),), (_r(*rim, cm, sm),), "R" + PU.text("length", u, value, fmt_num), _r(cx + r * cm / 2.0, cy + r * sm / 2.0), _r(cm, sm)
         far = (cx - r * cm, cy - r * sm)
-        return (_r(*far, *rim),), (_r(*far, cm, sm), _r(*rim, cm, sm)), "Ø" + fmt_num(value), _r(cx, cy), _r(cm, sm)
+        return (_r(*far, *rim),), (_r(*far, cm, sm), _r(*rim, cm, sm)), "Ø" + PU.text("length", u, value, fmt_num), _r(cx, cy), _r(cm, sm)
     rd = r + p["off"]
     if rd <= 1.0:
         rd = r + 600.0
@@ -912,7 +931,7 @@ def _arc_geometry(p, ra, value):
     tdir = (-sm, cm) if dth > 0 else (sm, -cm)   # 글은 호의 진행 방향(가운데 접선)
     if tdir[0] < -1e-9 or (abs(tdir[0]) <= 1e-9 and tdir[1] < 0):   # 글이 거꾸로 서지 않게
         tdir = (-tdir[0], -tdir[1])
-    return tuple(segs), tuple(ticks), fmt_num(value), _r(cx + rd * cm, cy + rd * sm), _r(*tdir)
+    return tuple(segs), tuple(ticks), PU.text("length", u, value, fmt_num), _r(cx + rd * cm, cy + rd * sm), _r(*tdir)
 
 
 def annot_draw(g, a):
@@ -929,7 +948,7 @@ def annot_draw(g, a):
         return ("invalid", a, kind, st[1], *_r(*p["home"]))
     if kind == "dim" and "measure" in p:   # W1 1-B 2차: 각도·반지름·지름(그림 항목 adim). 선형 치수의 그림은 이전과 같다
         ra, rb = g.q(ref_resolve, p["a"]), g.q(ref_resolve, p["b"])
-        geo = more_geometry(p, ra, rb, st[1])
+        geo = more_geometry(p, ra, rb, st[1], PU.of(g))
         if geo is None:
             return ("invalid", a, kind, "far_vertex", *_r(*p["home"]))
         if not all(isfinite(v) for part in (*geo[0], *geo[1], geo[3], geo[4]) for v in part):
@@ -941,7 +960,7 @@ def annot_draw(g, a):
         e0, e1, line, tpos, u = along_geometry(p, ra, rb) if "along" in p else dim_geometry(g, p, ra, rb)
         if not all(isfinite(v) for part in (e0, e1, line, tpos, u) for v in part):   # 값은 유한해도 보조선 계산이 넘칠 수 있다
             return ("invalid", a, kind, "non_finite", *_r(*p["home"]))
-        return ("dim", a, e0, e1, line, "EQ" if p.get("eq") == "eq" else fmt_num(st[1]), tpos, u)   # 균등(EQ) 치수(W2 서른일곱 번째 PR): 칸 값 대신 EQ(show=value 면 값). 잠금 자물쇠는 그리지 않는다(Revit 도 인쇄하지 않는다)
+        return ("dim", a, e0, e1, line, "EQ" if p.get("eq") == "eq" else _fl(g, st[1]), tpos, u)   # 균등(EQ) 치수(W2 서른일곱 번째 PR): 칸 값 대신 EQ(show=value 면 값). 잠금 자물쇠는 그리지 않는다(Revit 도 인쇄하지 않는다)
     sec = g.q(view_type, p["view"]) in SECTION_VIEW_TYPES   # 단면·입면 뷰의 태그(W2 스물일곱 번째 PR): 대표점은 뷰의 (가로, 높이)이고 보이지 않으면 그리지 않는다
     if sec:
         anc = g.q(tag_view_anchor, p["view"], p["target"])

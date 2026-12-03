@@ -109,6 +109,7 @@ _DCT1 = ("dcomp.type.create", {"name": "벽돌", "items": [{"shape": "polyline",
                                                        {"shape": "line", "pts": [[0, 32.5], [215, 32.5]], "linetype": "dashed"}], "pitch": 225})   # 상세 구성요소 예시의 준비(W2 마흔 번째 PR, ANN-14): 유형 둘과 배치 하나
 _DCT2 = ("dcomp.type.create", {"name": "기호", "items": [{"shape": "circle", "pts": [[0, 0]], "r": 50}]})
 _DCP1 = ("dcomp.place", {"id": F.DR1, "type": "기호", "view": F.V1, "at": [0, 0]})
+_UN1 = ("units.set", {"measure": "length", "unit": "ft", "decimals": 2, "symbol": True})   # 프로젝트 단위 예시의 준비(W2 마흔한 번째 PR, DATA-07): 설정한 뒤의 units.get 과 일람표 단위 결과를 본다
 _DRAFT_PRE = {"draft.create": [_V1], "draft.set": [_V1, _DR1], "draft.move": [_V1, _DR1], "draft.copy": [_V1, _DR1], "draft.rotate": [_V1, _DR1],
               "draft.mirror": [_V1, _DR1], "draft.delete": [_V1, _DR1], "draft.offset": [_V1, _DR1], "draft.trim": [_V1, _DR1, _DR2],
               "draft.extend": [_V1, _DR1, _DR3], "draft.group": [_V1, _DR1], "draft.list": [_V1, _DR1], "draft.layer.delete": [_DRL],
@@ -184,7 +185,8 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "schedule.key.sync": [_SP1, _KS1, _KA1], "schedule.key.list": [_SP1, _KS1, _KA1],   # 키 일람표(W2 서른아홉 번째 PR, DOC-11)
        "dcomp.type.set": [_DCT1], "dcomp.type.delete": [_DCT2], "dcomp.type.list": [_DCT1], "dcomp.type.from_draft": [_V1, _DR1],
        "dcomp.place": [_V1, _DCT1, _DCT2], "dcomp.repeat": [_V1, _DCT1, _DCT2], "dcomp.set": [_V1, _DCT1, _DCT2, _DCP1], "dcomp.list": [_V1, _DCT1, _DCT2, _DCP1],
-       "dcomp.explode": [_V1, _DCT1, _DCT2, _DCP1]}   # 상세 구성요소·반복 상세(W2 마흔 번째 PR, ANN-14)
+       "dcomp.explode": [_V1, _DCT1, _DCT2, _DCP1],   # 상세 구성요소·반복 상세(W2 마흔 번째 PR, ANN-14)
+       "units.get": [_UN1], "schedule.table": [_UN1], "schedule.takeoff": [_UN1]}   # 프로젝트 단위·정밀도(W2 마흔한 번째 PR, DATA-07)
 ERROR_CASES = [
     ("없는 커맨드", "no.such.command", {}, {}),
     ("스키마 오류(타입)", "wall.move", {"id": F.W1, "dx": "abc"}, {}),
