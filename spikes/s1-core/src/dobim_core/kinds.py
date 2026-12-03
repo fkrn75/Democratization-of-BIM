@@ -22,6 +22,7 @@ from dobim_core import curtain as CW
 from dobim_core import detailcomp as DCP
 from dobim_core import foundations as FD
 from dobim_core import gparams as GP
+from dobim_core import guidegrid as GG
 from dobim_core import keyscheds as KS
 from dobim_core import modelgeom as MG
 from dobim_core import punits as PUN
@@ -2279,7 +2280,8 @@ def _sheet_params(p):
         "tags": lambda v: isinstance(v, list) and all(text_ok(x, 1, 16) for x in v), "key_plan": lambda v: v is None or id_ok(v),
         "key_zone": lambda v: v is None or (isinstance(v, list) and len(v) == 4 and all(num_ok(x) for x in v)),
         "line_profile": lambda v: v is None or (_json_ok(v) and isinstance(v, dict))},
-        {"viewports": lambda v: _json_ok(v) and isinstance(v, list) and 0 < len(v) <= 12})
+        {"viewports": lambda v: _json_ok(v) and isinstance(v, list) and 0 < len(v) <= 12,
+         "guide_grid": id_ok})   # 안내 격자(W2 마흔세 번째 PR, DOC-03): 지정한 시트만 키가 있다(없으면 키 자체가 없다)
 
 
 SITE_ROADS_MAX = 8
@@ -3104,6 +3106,13 @@ def _punits_params(p):
     return PUN.params_error(p)
 
 
+def _guidegrid_params(p):
+    """안내 격자 행(W2 마흔세 번째 PR, DOC-03, guidegrid.shape_error): 이름 + 가로 간격 + 선택 세로 간격·범위(쓸 때만 키가 있다)."""
+    if isinstance(p, dict) and "name" in p and not _name(p["name"]):
+        return "guidegrid.name 값이 올바르지 않다"
+    return GG.shape_error(p)
+
+
 def _keysched_params(p):
     """키 일람표 행(W2 서른아홉 번째 PR, DOC-11, keyscheds.params_error): 이름·대상 범주·키 열 이름·열 목록·키 행 목록 + 선택 assign(키별 요소 id 목록, 쓸 때만 키가 있다)."""
     return KS.params_error(p)
@@ -3163,8 +3172,8 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     ElementKind("tag", False, None, False, 7, _tag_params, refs=(("view", "id", "annot_of"), ("target", "id", None)),
                 ref_kinds=(("view", ("view",)), ("target", TAG_TARGET_KINDS))),
     # 시트 정의(뷰 배치·표제란 인자): 뷰와 같은 비 IFC 의도 요소다. 뷰를 가리키는 참조는 목록(views)·중첩(revisions·callouts 의 view)이라 관계로 묻지 않는다
-    ElementKind("sheet", False, None, False, 8, _sheet_params, refs=(("views", "ids", None), ("key_plan", "id", None)),
-                ref_kinds=(("key_plan", ("view",)),)),
+    ElementKind("sheet", False, None, False, 8, _sheet_params, refs=(("views", "ids", None), ("key_plan", "id", None), ("guide_grid", "id", None)),
+                ref_kinds=(("key_plan", ("view",)), ("guide_grid", ("guidegrid",)))),   # 안내 격자(W2 마흔세 번째 PR): 지정한 시트만 guide_grid 가 있다
     # 2D 작도(27단계): 뷰에 속한 2D 요소(관계 annot_of 로 뷰를 지울 때 함께 지운다)와 층 스타일. 정의는 DoBIM_Defs 로 왕복한다
     ElementKind("dlayer", False, None, False, 6, _dlayer_params),
     ElementKind("draft", False, None, False, 7, _draft_params, refs=(("view", "id", "annot_of"), ("dtype", "id", None)), ref_kinds=(("view", ("view",)), ("dtype", ("dctype",)))),
@@ -3222,6 +3231,8 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     ElementKind("dctype", False, None, False, 5, _dctype_params),
     # 프로젝트 단위(W2 마흔한 번째 PR, DATA-07): 측정 종류별 표시 단위·자릿수·기호. 프로젝트당 하나(고정 id punits.ID), 기본이면 행이 없다. 참조가 없는 비 IFC 의도 요소(정의는 DoBIM_Defs)
     ElementKind("punits", False, None, False, 5, _punits_params),
+    # 안내 격자(W2 마흔세 번째 PR, DOC-03): 이름 있는 시트 격자(간격·범위). 시트가 guide_grid 로 가리킨다. 비 IFC 의도 요소(정의는 DoBIM_Defs). 시트(order 8)보다 먼저 만든다
+    ElementKind("guidegrid", False, None, False, 5, _guidegrid_params),
 )}
 
 NON_IFC_KINDS = frozenset(k for k, v in ELEMENT_KINDS.items() if not v.ifc)      # 신원·속성셋·재료가 없는 의도 요소(뷰 정의, 치수·태그)

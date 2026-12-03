@@ -162,7 +162,7 @@ def _fresh_id(ctx, a, kind):
     if _in_split_history(ctx, a.id):   # 지워진 벽의 id 를 다시 쓰면 분할 이력을 따라가는 참조가 엉뚱한 새 벽을 가리킨다
         raise DobimError("CONSTRAINT", f"벽 분할 이력에 쓰인 id 라 다시 쓸 수 없다: {a.id}", path="/id",
                          hint="새 id 를 쓰거나 생략하세요")
-    if kind in ("view", "dim", "tag", "sheet", "grid", "draft", "revision", "vtemplate", "larea", "opening", "wallsweep", "borg") and ctx.external_def(a.id):   # 가져온 파일에 되살리지 않은 외부 정의가 이 id 로 있다
+    if kind in ("view", "dim", "tag", "sheet", "grid", "draft", "revision", "vtemplate", "larea", "opening", "wallsweep", "borg", "guidegrid") and ctx.external_def(a.id):   # 가져온 파일에 되살리지 않은 외부 정의가 이 id 로 있다
         ctx.warn(f"가져온 파일에 이 id 의 {kind} 정의가 되살려지지 않은 채 남아 있다: 새 정의가 그 속성을 덮어쓴다(지우거나 되돌리면 원래 정의가 돌아온다)")
     return a.id
 
@@ -1367,6 +1367,8 @@ def element_delete(ctx, a: IdArg):
         raise DobimError("CONSTRAINT", "글로벌 매개변수는 gparam.delete 로 지운다", path="/id", hint="식이 부르거나 연결된 요소가 있으면 gparam.delete 가 이유를 알린다(unbind: true 로 연결을 값으로 풀 수 있다)")
     elif r["kind"] == "keysched":   # 키 일람표(W2 서른아홉 번째 PR): 키를 지정한 요소가 있으면 규칙 없이 지우지 못하게 schedule.key.delete 로만 지운다
         raise DobimError("CONSTRAINT", "키 일람표는 schedule.key.delete 로 지운다", path="/id", hint="키를 지정한 요소가 있으면 schedule.key.delete 가 이유를 알린다(release: true 로 지정을 풀고 지울 수 있다)")
+    elif r["kind"] == "guidegrid":   # 안내 격자(W2 마흔세 번째 PR, DOC-03): 시트가 쓰는 격자를 규칙 없이 지우면 시트의 지정이 끊기므로 guidegrid.delete 로만 지운다
+        raise DobimError("CONSTRAINT", "안내 격자는 guidegrid.delete 로 지운다", path="/id", hint="쓰는 시트가 있으면 guidegrid.delete 가 이유를 알린다(release: true 로 시트의 지정을 풀고 지울 수 있다)")
     elif r["kind"] == "dctype":   # 상세 구성요소 유형(W2 마흔 번째 PR, ANN-14): 놓은 배치가 있으면 지울 수 없고, 없으면 dcomp.type.delete 와 같다
         users = [d for d in ctx.st.by_kind.get("draft", ()) if ctx.st.el[d]["params"].get("dtype") == a.id]
         if users:
@@ -6458,3 +6460,4 @@ from dobim_core import commands_keysched  # noqa: E402,F401   키 일람표·키
 from dobim_core import commands_detail  # noqa: E402,F401   상세 구성요소·반복 상세(W2 마흔 번째 PR, ANN-14)
 from dobim_core import commands_units  # noqa: E402,F401   프로젝트 단위·정밀도 설정(W2 마흔한 번째 PR, DATA-07)
 from dobim_core import commands_vstyle  # noqa: E402,F401   뷰 시각 스타일(W2 마흔두 번째 PR, VIS-04)
+from dobim_core import commands_guidegrid  # noqa: E402,F401   시트 안내 격자·뷰포트 맞춤(W2 마흔세 번째 PR, DOC-03)

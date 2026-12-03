@@ -707,6 +707,19 @@ def violations(view: View) -> list[dict]:
         tref = view.p(d).get("dtype")
         if tref is not None and tref not in types_t:
             out.append(_v("DCTYPE_MISSING", (d,), "상세 구성요소 배치의 유형이 없다", {"type": tref}, focus=(_pu(d, "dtype"),)))
+    # 12) 안내 격자(W2 마흔세 번째 PR, DOC-03): 격자 이름은 유일하고(guidegrid.create 의 규칙) 시트가 지정한 격자가 있어야 한다(한쪽이 격자를 지우고 다른 쪽이 그 격자를 시트에 지정한 경우)
+    names_gg: dict = {}
+    for gg in view.ids("guidegrid"):
+        names_gg.setdefault(view.p(gg).get("name"), []).append(gg)
+    for nm in _order(n for n in names_gg if n is not None):
+        for i, g1 in enumerate(names_gg[nm]):
+            for g2 in names_gg[nm][i + 1:]:
+                out.append(_v("GUIDEGRID_NAME_DUPLICATE", (g1, g2), f"같은 이름의 안내 격자가 둘이다: {nm}", {"name": nm}, focus=(_pu(g1, "name"), _pu(g2, "name"))))
+    grids_gg = set(view.ids("guidegrid"))
+    for s in view.ids("sheet"):
+        gref = view.p(s).get("guide_grid")
+        if gref is not None and gref not in grids_gg:
+            out.append(_v("GUIDEGRID_MISSING", (s,), "시트가 지정한 안내 격자가 없다", {"grid": gref}, focus=(_pu(s, "guide_grid"),)))
     out.sort(key=lambda v: (v["rule"], v["elements"], v["disc"]))
     return out
 

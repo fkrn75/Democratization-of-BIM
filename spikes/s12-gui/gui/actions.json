@@ -105,6 +105,7 @@
     {"id": "detail.component", "label": "상세 구성요소·반복 상세(부품 모양을 한 번 정의해 뷰의 점에 놓거나 경로를 따라 되풀이: 유형 만들기·고치기·지우기·목록·2D 요소에서 거두기, 놓기·반복 놓기·값 바꾸기·목록·보통 2D 요소로 풀기)", "commands": ["dcomp.type.create", "dcomp.type.from_draft", "dcomp.type.set", "dcomp.type.delete", "dcomp.type.list", "dcomp.place", "dcomp.repeat", "dcomp.set", "dcomp.list", "dcomp.explode"]},
     {"id": "project.units", "label": "프로젝트 단위(길이·면적·체적·각도의 표시 단위·소수 자릿수·단위 기호: 보기·바꾸기·기본으로 되돌리기. 치수·태그·일람표 값이 따른다)", "commands": ["units.get", "units.set"]},
     {"id": "view.style", "label": "뷰 시각 스타일(은선·와이어프레임·음영·일관된 색상: 모델 값은 그대로 두고 뷰의 그리기 방식만 바꾼다. 보기·바꾸기. 템플릿에도 지정)", "commands": ["view.style.get", "view.style.set"]},
+    {"id": "sheet.guide", "label": "시트 안내 격자(이름 있는 격자를 만들고 시트마다 지정: 뷰포트를 격자선에 붙이고 다른 시트의 뷰포트와 같은 자리에 맞춤. 격자는 출력에 나오지 않고 미리보기에만 보임. 만들기·고치기·지우기·목록, 시트 지정·해제, 뷰포트 맞춤)", "commands": ["guidegrid.create", "guidegrid.set", "guidegrid.delete", "guidegrid.list", "guidegrid.assign", "guidegrid.unassign", "sheet.viewport.align"]},
     {"id": "draft.layers", "label": "층 패널", "commands": ["draft.layer.list", "draft.layer.set", "draft.layer.delete"]},
     {"id": "edit.delete", "label": "지우기", "commands": ["element.delete", "draft.delete"]},
     {"id": "edit.undo", "label": "되돌리기", "command": "history.undo"},

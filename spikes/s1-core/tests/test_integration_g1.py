@@ -486,6 +486,8 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
         _ok(b.run("dcomp.place", {"type": "벽돌", "view": F.V1, "at": [0, 0]}, project=p))
         _ok(b.run("dcomp.repeat", {"type": "벽돌", "view": F.V1, "path": [[0, 0], [1000, 0]], "layout": "fixed_number", "count": 3}, project=p))
         _ok(b.run("units.set", {"measure": "length", "unit": "m", "decimals": 2, "symbol": True}, project=p))   # 프로젝트 단위·정밀도(W2 마흔한 번째 PR, DATA-07)
+        _ok(b.run("guidegrid.create", {"name": "격자", "spacing": 10}, project=p))   # 시트 안내 격자(W2 마흔세 번째 PR, DOC-03): 격자 종류 한 행과 시트의 guide_grid 지정
+        _ok(b.run("guidegrid.assign", {"grid": "격자", "sheets": [F.SH1]}, project=p))
     finally:
         b.close()
     eng = Engine(tmp_path / p, "t", create=False)
