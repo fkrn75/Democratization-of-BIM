@@ -4792,7 +4792,17 @@ def _warn_fsym(ctx, vid) -> None:
 
 def _render_view(ctx, vid, detail=False, hidden=False, hier=False):
     """뷰의 선분·채움·기준선(레벨)·제목을 내보내기용 데이터로 묶는다. detail 이면 큰 축척(1:50 이하) 상세 선을 더한다(SC-09).
-    hier 이면 비내력벽(LoadBearing 거짓)의 절단선을 "cutn" 등급으로 나눈다(LN-04, 선 굵기 위계)."""
+    hier 이면 비내력벽(LoadBearing 거짓)의 절단선을 "cutn" 등급으로 나눈다(LN-04, 선 굵기 위계).
+    뷰 시각 스타일(W2 마흔두 번째 PR, VIS-04)이 기본(hidden)이 아니면 viewstyle 이 그 스타일로 바꾼다. 기본이면 아래 원래 경로 그대로다(바이트 불변)."""
+    from dobim_core import viewstyle as VS
+    sty = ctx.g.q(VS.view_style, vid)
+    if sty != VS.DEFAULT:
+        return VS.styled(ctx, vid, sty, _render_view_plain, detail, hidden, hier)
+    return _render_view_plain(ctx, vid, detail, hidden, hier)
+
+
+def _render_view_plain(ctx, vid, detail=False, hidden=False, hier=False):
+    """_render_view 의 기본(은선·절단면 회색 채움) 경로."""
     r = ctx.row(vid, "view")
     p = r["params"]
     levels = sorted([(ctx.st.el[l]["params"]["name"], ctx.st.el[l]["params"]["elevation"]) for l in ctx.st.by_kind.get("level", ())]
@@ -4916,6 +4926,8 @@ def view_export(ctx, a: ViewExport):
         raise
     out = {"path": p.name, "bytes": len(blob), "format": ext[1:], "segments": len(data["lines"]), "fills": len(data["fills"]), "annotations": len(data["annots"]), "labels": len(data["labels"]),
            "font_embedded": font_name, "non_ascii_dropped": dropped, "digest": D.view_summary(data["lines"])["digest"], "rev": ctx.eng.rev, "snapshot": snap}
+    if "shade" in data:   # 음영 스타일(W2 마흔두 번째 PR): 칠한 면 수. 기본 스타일의 응답은 키가 그대로다
+        out["shade"] = len(data["shade"])
     if px is not None:
         out["pixels"] = px
     if dxf is not None:
@@ -6445,3 +6457,4 @@ from dobim_core import commands_gparam  # noqa: E402,F401   글로벌 매개변�
 from dobim_core import commands_keysched  # noqa: E402,F401   키 일람표·키 지정(W2 서른아홉 번째 PR, DOC-11)
 from dobim_core import commands_detail  # noqa: E402,F401   상세 구성요소·반복 상세(W2 마흔 번째 PR, ANN-14)
 from dobim_core import commands_units  # noqa: E402,F401   프로젝트 단위·정밀도 설정(W2 마흔한 번째 PR, DATA-07)
+from dobim_core import commands_vstyle  # noqa: E402,F401   뷰 시각 스타일(W2 마흔두 번째 PR, VIS-04)

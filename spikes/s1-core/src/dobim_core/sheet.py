@@ -115,6 +115,12 @@ def view_prims(sh: Sheet, data, tx, ty, datums, dx0, dx1, style=None, prof=None)
     h_lab = {2.5: th.get("room_name"), 2.0: th.get("room_area")}     # 실명·면적 문자 높이(뷰 데이터의 기본 높이 -> 프로파일 값)
     for poly in data["fills"]:
         sh.poly([(tx(x), ty(y)) for x, y in poly], fill="#cfcfcf")
+    shade = data.get("shade", ())
+    if shade:                                                 # 음영 스타일(W2 마흔두 번째 PR): 면마다 요소 색. 먼 면부터 칠하는 순서 그대로
+        sh.begin("shaded-faces", **{"data-count": len(shade)})
+        for col, poly in shade:
+            sh.poly([(tx(x), ty(y)) for x, y in poly], fill=col)
+        sh.end()
     for name, z in datums:
         sh.line(tx(dx0), ty(z), tx(dx1), ty(z), DX.DATUM_W, "#555555", (3.0, 1.5))
         sh.text(tx(dx0) + 1.0, ty(z) - 0.8, th.get("datum", 2.6), DX.datum_label(name, z), color="#555555")

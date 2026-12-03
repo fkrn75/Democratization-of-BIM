@@ -16,6 +16,7 @@ from pydantic import Field, model_validator
 
 from dobim_core import fixture as F
 from dobim_core import kinds as K
+from dobim_core import viewstyle as VS
 from dobim_core.commands import A, Id, IdArg, Name, _fresh_id, command, row
 from dobim_core.errors import DobimError
 
@@ -249,8 +250,8 @@ def _users(st, tid):
 def _freeze(ctx, vid, tp):
     """뷰를 템플릿에서 떼고 그때의 가시성·필터를 뷰에 복사한다."""
     r = ctx.st.el[vid]
-    p = {k: v for k, v in r["params"].items() if k not in ("template", "vg", "filters")}
-    for k in ("vg", "filters"):
+    p = {k: v for k, v in r["params"].items() if k not in ("template", "vg", "filters", "style")}   # style: 뷰 시각 스타일(W2 마흔두 번째 PR)도 템플릿 것을 복사한다
+    for k in ("vg", "filters", "style"):
         if tp.get(k):
             p[k] = tp[k]
     ctx.put_el(vid, dict(r, params=p))
@@ -278,6 +279,9 @@ def view_template_create(ctx, a: TemplateCreate):
             p["vg"] = vg
         if fl:
             p["filters"] = fl
+        sty = VS.style_of(vr["params"], ctx.st.el[_t]["params"] if _t is not None else None)   # 뷰 시각 스타일(W2 마흔두 번째 PR)도 복사한다(기본이면 키 없음)
+        if sty != VS.DEFAULT:
+            p["style"] = sty
         sc = vr["params"]["scale"]
         if type(sc) is int and 1 <= sc <= 1000:
             p["scale"] = sc
@@ -363,11 +367,11 @@ def view_template_apply(ctx, a: TemplateApply):
         if old is None:
             raise DobimError("CONSTRAINT", "이 뷰는 뷰 템플릿을 따르지 않는다", path="/template")
         tr = ctx.st.el.get(old)
-        _freeze(ctx, a.view, tr["params"] if tr is not None and tr["kind"] == "vtemplate" else {"vg": vp.get("vg"), "filters": vp.get("filters")})
+        _freeze(ctx, a.view, tr["params"] if tr is not None and tr["kind"] == "vtemplate" else {"vg": vp.get("vg"), "filters": vp.get("filters"), "style": vp.get("style")})
         VDP.sync(ctx, a.view)
         return {"view": a.view, "template": None}
     tp = ctx.row(a.template, "vtemplate")["params"]
-    p = {k: v for k, v in vp.items() if k not in ("vg", "filters")}   # 뷰 자신의 설정은 템플릿이 덮는다(떼면 템플릿 것을 복사한다)
+    p = {k: v for k, v in vp.items() if k not in ("vg", "filters", "style")}   # 뷰 자신의 설정은 템플릿이 덮는다(떼면 템플릿 것을 복사한다)
     p["template"] = a.template
     if "scale" in tp:
         p["scale"] = tp["scale"]
@@ -387,5 +391,5 @@ def view_template_list(ctx, a: TemplateList):
     for t in sorted(ctx.st.by_kind.get("vtemplate", ())):
         p = ctx.st.el[t]["params"]
         out.append({"id": t, "name": p["name"], "scale": p.get("scale"), "categories": sorted(p.get("vg", {})),
-                    "filters": [f["name"] for f in p.get("filters", [])], "views": _users(ctx.st, t)})
+                    "filters": [f["name"] for f in p.get("filters", [])], "views": _users(ctx.st, t), **({"style": p["style"]} if "style" in p else {})})
     return {"items": out}

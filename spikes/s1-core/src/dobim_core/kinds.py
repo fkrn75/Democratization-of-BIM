@@ -324,11 +324,17 @@ def vg_filters_ok(v) -> bool:
     return True
 
 
+# style = 뷰 시각 스타일(W2 마흔두 번째 PR, VIS-04): 기본 "hidden"(현재 방식)은 키를 두지 않는다(정규형). 저장 값은 "wireframe"·"shaded"·"consistent" 뿐이다. 템플릿이 있으면 템플릿 것을 쓴다.
+VIEW_STYLES = ("hidden", "wireframe", "shaded", "consistent")
+STYLE_STORED = ("wireframe", "shaded", "consistent")
+_STYLE_OK = lambda v: v in STYLE_STORED   # noqa: E731
+
+
 def _vtemplate_params(p):
-    return _check_opt("vtemplate", p, {"name": _name}, {"vg": vg_ok, "filters": vg_filters_ok, "scale": lambda v: type(v) is int and 1 <= v <= 1000})
+    return _check_opt("vtemplate", p, {"name": _name}, {"vg": vg_ok, "filters": vg_filters_ok, "scale": lambda v: type(v) is int and 1 <= v <= 1000, "style": _STYLE_OK})
 
 
-_VG_VIEW_KEYS = ("vg", "filters", "template")
+_VG_VIEW_KEYS = ("vg", "filters", "template", "style")
 # 뷰의 선택 파라미터(없으면 키 자체가 없다): crop 잘라내기(부위 상세 뷰), dims 승강기·계단 치수 자동 표기(평면·단면), finish 입면의 외부 마감 해치·재료 문자(입면),
 # vg·filters·template 가시성·그래픽 재정의·필터·템플릿(W1 1-C, 모든 종류)
 # parent 콜아웃 뷰의 부모 뷰 id(W1 1-C 2차, VIEW-06): 부모와 같은 종류이고 crop 이 콜아웃 범위다(부모 뷰에 콜아웃 기호로 그린다)
@@ -363,7 +369,7 @@ def matchlines_ok(v) -> bool:
     return True
 
 
-_VIEW_OPT_CHECK = {"with_site": _TRUE, "crop": _crop_ok, "dims": _TRUE, "finish": _TRUE, "vg": vg_ok, "filters": vg_filters_ok, "template": id_ok, "parent": id_ok,
+_VIEW_OPT_CHECK = {"with_site": _TRUE, "crop": _crop_ok, "dims": _TRUE, "finish": _TRUE, "vg": vg_ok, "filters": vg_filters_ok, "template": id_ok, "style": _STYLE_OK, "parent": id_ok,
                    "dependent_of": id_ok, "matchlines": matchlines_ok, "rcp": _TRUE, "area": lambda v: v in AREA_SCHEMES, "workplane": id_ok,
                    "discipline": VB.discipline_ok, "subdiscipline": VB.text_ok, "view_group": VB.text_ok}
 
