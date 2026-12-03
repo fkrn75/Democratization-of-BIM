@@ -485,6 +485,7 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
         _ok(b.run("dcomp.type.create", {"name": "벽돌", "items": [{"shape": "circle", "pts": [[0, 0]], "r": 50}]}, project=p))   # 상세 구성요소·반복 상세(W2 마흔 번째 PR, ANN-14)
         _ok(b.run("dcomp.place", {"type": "벽돌", "view": F.V1, "at": [0, 0]}, project=p))
         _ok(b.run("dcomp.repeat", {"type": "벽돌", "view": F.V1, "path": [[0, 0], [1000, 0]], "layout": "fixed_number", "count": 3}, project=p))
+        _ok(b.run("units.set", {"measure": "length", "unit": "m", "decimals": 2, "symbol": True}, project=p))   # 프로젝트 단위·정밀도(W2 마흔한 번째 PR, DATA-07)
     finally:
         b.close()
     eng = Engine(tmp_path / p, "t", create=False)

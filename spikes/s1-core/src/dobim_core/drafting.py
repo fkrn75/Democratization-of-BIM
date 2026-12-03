@@ -18,6 +18,7 @@ from math import atan2, ceil, cos, degrees, hypot, radians, sin, sqrt
 from dobim_core import detailcomp as DCP
 from dobim_core import drawing as D
 from dobim_core import kinds as K
+from dobim_core import punits as PU
 from dobim_core import queries as Q
 
 WEIGHT_MM = {"thin": 0.09, "fine": 0.18, "medium": 0.25, "thick": 0.50}   # 기존 선 등급(해치·투영·기호·절단)과 같은 굵기 체계
@@ -258,7 +259,7 @@ def _draft_items_of(g, d, p, vr):
     elif s == "text":
         out.append(("text", d, lay, col, _r(pts[0][0]), _r(pts[0][1]), p["size"], p["text"], p["align"], round(p["a0"], 4)))
     elif s == "dim":
-        out.extend(_dim_items(d, p, w, col, sc))
+        out.extend(_dim_items(d, p, w, col, sc, PU.of(g)))
     elif s == "mask":
         out.append(("fill", d, lay, MASK_FILL, tuple((_r(x), _r(y)) for x, y in pts)))
         if p["closed"]:   # 마스킹 경계선은 closed 일 때만 그린다(기본은 보이지 않는 경계)
@@ -273,12 +274,14 @@ def _draft_items_of(g, d, p, vr):
             lv = g.q(plan_spot_z, vr["params"]["level"], float(vr["params"]["cut_height"]), float(pts[0][0]), float(pts[0][1]))
         elif vtype in ("plan", "site") and s == "spot_coord":   # 측량 기준점이 있으면 측량 좌표(없으면 None = 프로젝트 원점 기준)
             lv = g.q(site_survey)
+        elif s in DIM_SHAPES:   # 치수 도형은 lv 칸을 쓰지 않아 프로젝트 단위 params(없으면 None)를 싣는다(W2 마흔한 번째 PR)
+            lv = PU.of(g)
         out.extend(ANNOT_SHAPES[s](d, p, w, col, sc, vtype, lv))
     return tuple(out)
 
 
-def _dim_items(d, p, w, col, sc):
-    """정렬 치수(두 점 사이 길이): 보조선 둘·치수선·45도 눈금·값 글. 값 글은 p['text'] 가 있으면 그 글."""
+def _dim_items(d, p, w, col, sc, u=None):
+    """정렬 치수(두 점 사이 길이): 보조선 둘·치수선·45도 눈금·값 글. 값 글은 p['text'] 가 있으면 그 글. u = 프로젝트 단위 params(없으면 이전 문자 형식, W2 마흔한 번째 PR)."""
     (x1, y1), (x2, y2) = p["pts"]
     ln = hypot(x2 - x1, y2 - y1)
     ux, uy = (x2 - x1) / ln, (y2 - y1) / ln
@@ -304,7 +307,7 @@ def _dim_items(d, p, w, col, sc):
         ang += 180.0
     a = radians(ang)
     tx, ty = (d1[0] + d2[0]) / 2 - sin(a) * DIM_TEXT_GAP * sc, (d1[1] + d2[1]) / 2 + cos(a) * DIM_TEXT_GAP * sc   # 글은 읽는 방향 위쪽에 띄운다
-    text = p["text"] or f"{ln:.0f}"
+    text = p["text"] or PU.text("length", u, ln, fmt_len)
     out.append(("text", d, lay, col, _r(tx), _r(ty), p["size"], text, "middle", round(ang, 4)))
     return out
 
@@ -441,7 +444,7 @@ def _d_angle(d, p, w, col, sc, vtype, lv):
         if hypot(q[0] - v[0], q[1] - v[1]) < r - 1e-6:   # 호가 재는 선 바깥에 있으면 보조선을 호까지 늘인다
             _ext(out, d, p["layer"], col, q, tip, sc)
         _tick(out, d, p["layer"], col, tip, (-e[1], e[0]), e, sc)
-    _arc_text(out, d, p["layer"], col, v, r, b1 + sweep / 2.0, p["size"], p["text"] or fmt_deg(sweep), sc)
+    _arc_text(out, d, p["layer"], col, v, r, b1 + sweep / 2.0, p["size"], p["text"] or PU.text("angle", lv, sweep, fmt_deg), sc)
     return out
 
 
@@ -453,7 +456,7 @@ def _d_radius(d, p, w, col, sc, vtype, lv):
     _ln(out, d, p["layer"], w, col, c, tip)
     _arrow(out, d, p["layer"], w, col, tip, e, sc)
     ang = read_angle(p["a0"])
-    _txt(out, d, p["layer"], col, _above(((c[0] + tip[0]) / 2, (c[1] + tip[1]) / 2), ang, sc), p["size"], p["text"] or "R" + fmt_len(r), "middle", ang)
+    _txt(out, d, p["layer"], col, _above(((c[0] + tip[0]) / 2, (c[1] + tip[1]) / 2), ang, sc), p["size"], p["text"] or "R" + PU.text("length", lv, r, fmt_len), "middle", ang)
     return out
 
 
@@ -466,7 +469,7 @@ def _d_diameter(d, p, w, col, sc, vtype, lv):
     _arrow(out, d, p["layer"], w, col, t2, e, sc)
     _arrow(out, d, p["layer"], w, col, t1, (-e[0], -e[1]), sc)
     ang = read_angle(p["a0"])
-    _txt(out, d, p["layer"], col, _above(c, ang, sc), p["size"], p["text"] or "Ø" + fmt_len(2.0 * r), "middle", ang)
+    _txt(out, d, p["layer"], col, _above(c, ang, sc), p["size"], p["text"] or "Ø" + PU.text("length", lv, 2.0 * r, fmt_len), "middle", ang)
     return out
 
 
@@ -481,7 +484,7 @@ def _d_arc(d, p, w, col, sc, vtype, lv):
         e = _dir(bb)
         _ext(out, d, p["layer"], col, (c[0] + e[0] * r, c[1] + e[1] * r), (c[0] + e[0] * R, c[1] + e[1] * R), sc)
         _tick(out, d, p["layer"], col, (c[0] + e[0] * R, c[1] + e[1] * R), (-e[1], e[0]), e, sc)
-    _arc_text(out, d, p["layer"], col, c, R, p["a0"] + sweep / 2.0, p["size"], p["text"] or fmt_len(arc_length(p)), sc)
+    _arc_text(out, d, p["layer"], col, c, R, p["a0"] + sweep / 2.0, p["size"], p["text"] or PU.text("length", lv, arc_length(p), fmt_len), sc)
     return out
 
 
@@ -503,7 +506,7 @@ def _d_run(d, p, w, col, sc, vtype, lv):
         for s in us:
             _tick(out, d, lay, col, at(s, lvl), u, n, sc)
         for s0, s1 in zip(us, us[1:]):
-            _txt(out, d, lay, col, _above(at((s0 + s1) / 2.0, lvl), ang, sc), p["size"], fmt_len(s1 - s0), "middle", ang)
+            _txt(out, d, lay, col, _above(at((s0 + s1) / 2.0, lvl), ang, sc), p["size"], PU.text("length", lv, s1 - s0, fmt_len), "middle", ang)
         return out
     sg = 1.0 if p["off"] >= 0 else -1.0
     s0 = st[0][0]
@@ -514,7 +517,7 @@ def _d_run(d, p, w, col, sc, vtype, lv):
         _ln(out, d, lay, w, col, at(s0, h), at(s, h))
         _tick(out, d, lay, col, at(s0, h), u, n, sc)
         _tick(out, d, lay, col, at(s, h), u, n, sc)
-        _txt(out, d, lay, col, _above(at((s0 + s) / 2.0, h), ang, sc), p["size"], fmt_len(dist), "middle", ang)
+        _txt(out, d, lay, col, _above(at((s0 + s) / 2.0, h), ang, sc), p["size"], PU.text("length", lv, dist, fmt_len), "middle", ang)
     if rows:
         _ext(out, d, lay, col, p["pts"][0], at(s0, lvl + sg * (len(rows) - 1) * DIM_BASE_STEP * sc), sc)
     return out
@@ -683,6 +686,7 @@ def _rev_mark(d, lay, w, col, at, size, text, sc):
     return out
 
 
+DIM_SHAPES = ("dim_angle", "dim_radius", "dim_diameter", "dim_arc", "dim_chain", "dim_base")
 ANNOT_SHAPES = {"dim_angle": _d_angle, "dim_radius": _d_radius, "dim_diameter": _d_diameter, "dim_arc": _d_arc,
                 "dim_chain": _d_run, "dim_base": _d_run, "spot_elev": _d_spot_elev, "spot_coord": _d_spot_coord, "spot_slope": _d_spot_slope}
 

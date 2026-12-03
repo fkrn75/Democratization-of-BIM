@@ -6444,3 +6444,4 @@ from dobim_core import commands_dimcons  # noqa: E402,F401   치수 잠금·균�
 from dobim_core import commands_gparam  # noqa: E402,F401   글로벌 매개변수·요소 연결(W2 서른여덟 번째 PR, DATA-04)
 from dobim_core import commands_keysched  # noqa: E402,F401   키 일람표·키 지정(W2 서른아홉 번째 PR, DOC-11)
 from dobim_core import commands_detail  # noqa: E402,F401   상세 구성요소·반복 상세(W2 마흔 번째 PR, ANN-14)
+from dobim_core import commands_units  # noqa: E402,F401   프로젝트 단위·정밀도 설정(W2 마흔한 번째 PR, DATA-07)

@@ -15,6 +15,7 @@ from math import sqrt
 from dobim_core import beams as BM
 from dobim_core import kinds as K
 from dobim_core import padq as PQ
+from dobim_core import punits as PU
 from dobim_core import queries as Q
 from dobim_core import solids as SO
 
@@ -524,6 +525,56 @@ def convert_units(row: dict, units: str, unit_of: dict) -> dict:
         if _num(v):
             out[k] = v / (1000.0 if u == "len" else 1e6 if u == "area" else 1e9)
     return out
+
+
+def convert_project(row: dict, unit_of: dict, specs, legacy: str) -> dict:
+    """프로젝트 단위로 바꾼 행(W2 마흔한 번째 PR, DATA-07). 단위를 설정한 측정 종류의 수 값은 그 단위로(반올림은 표를 만든 뒤 round_table·round_dict 가 한다: 합계는 반올림 전 값을 더한다),
+    설정하지 않은 종류는 legacy("mm"·"m") 변환 그대로다. specs = 프로젝트 단위 params(없으면 None)."""
+    out = dict(row)
+    for k, u in unit_of.items():
+        v = out.get(k)
+        if _num(v):
+            m = PU.FIELD_MEASURE[u]
+            sp = None if specs is None else specs.get(m)
+            if sp is not None:
+                out[k] = v / PU.UNITS[m][sp["unit"]]
+            elif legacy != "mm":
+                out[k] = v / (1000.0 if u == "len" else 1e6 if u == "area" else 1e9)
+    return out
+
+
+def project_places(unit_of: dict, specs) -> dict:
+    """{필드: 반올림 자릿수}: 단위를 설정했고 자릿수가 정해진(자동이 아닌) 측정 종류의 필드만."""
+    out = {}
+    for k, u in unit_of.items():
+        m = PU.FIELD_MEASURE[u]
+        sp = None if specs is None else specs.get(m)
+        if sp is not None and (d := PU.decimals_of(m, sp)) is not None:
+            out[k] = d
+    return out
+
+
+def _round(v, d):
+    return round(v, d) + 0.0 if isinstance(v, float) else v
+
+
+def round_dict(d: dict, places: dict) -> dict:
+    return {k: (_round(v, places[k]) if k in places else v) for k, v in d.items()}
+
+
+def round_table(t: dict, cols: list, places: dict) -> dict:
+    """build_table 결과의 수 값(행·그룹 합계·전체 합계)을 열 자릿수로 반올림한 사본. 자릿수가 정해진 열이 없으면 t 그대로."""
+    if not places:
+        return t
+    idx = [(i, places[c]) for i, c in enumerate(cols) if c in places]
+    rows = []
+    for r in t["rows"]:
+        r = list(r)
+        for i, d in idx:
+            r[i] = _round(r[i], d)
+        rows.append(r)
+    groups = [dict(gr, totals=round_dict(gr["totals"], places)) for gr in t["groups"]]
+    return dict(t, rows=rows, groups=groups, totals=round_dict(t["totals"], places))
 
 
 def _match(v, op, x) -> bool:
