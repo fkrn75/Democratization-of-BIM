@@ -106,6 +106,7 @@
     {"id": "project.units", "label": "프로젝트 단위(길이·면적·체적·각도의 표시 단위·소수 자릿수·단위 기호: 보기·바꾸기·기본으로 되돌리기. 길이는 피트-인치·분수 인치와 반올림 분모도 된다. 치수·태그·일람표 값이 따른다)", "commands": ["units.get", "units.set"]},
     {"id": "dimension.format", "label": "치수 형식 덮어쓰기(치수 하나가 '프로젝트 설정 사용'을 끄고 자기 단위·피트-인치 분수 분모·소수 자릿수·기호를 쓴다. 보기·바꾸기·프로젝트 설정으로 되돌리기. 그 치수 문자에만 영향)", "commands": ["annot.dim.format.get", "annot.dim.format.set"]},
     {"id": "project.coords", "label": "공유 좌표·기준점(내부 원점의 공유 좌표 동·북·고도, 진북 각, 좌표계 이름: 보기·바꾸기·기본으로 되돌리기, 내부 좌표 <-> 공유 좌표 변환. 요소 좌표는 그대로이고 좌표 기호·IFC 내보내기가 이 값을 쓴다)", "commands": ["coords.get", "coords.set", "coords.transform"]},
+    {"id": "family.catalog", "label": "패밀리 유형 카탈로그(유형 목록 CSV 파일을 읽어 유형 이름·매개변수 값 표와 오류를 보고, 고른 유형만 프로젝트에 불러온다. 같은 이름이 있으면 건너뜀·덮어씀을 고른다. 머리글 단위는 mm·도로 환산한다)", "commands": ["family.catalog.list", "family.catalog.load"]},
     {"id": "view.style", "label": "뷰 시각 스타일(은선·와이어프레임·음영·일관된 색상: 모델 값은 그대로 두고 뷰의 그리기 방식만 바꾼다. 보기·바꾸기. 템플릿에도 지정)", "commands": ["view.style.get", "view.style.set"]},
     {"id": "sheet.guide", "label": "시트 안내 격자(이름 있는 격자를 만들고 시트마다 지정: 뷰포트를 격자선에 붙이고 다른 시트의 뷰포트와 같은 자리에 맞춤. 격자는 출력에 나오지 않고 미리보기에만 보임. 만들기·고치기·지우기·목록, 시트 지정·해제, 뷰포트 맞춤)", "commands": ["guidegrid.create", "guidegrid.set", "guidegrid.delete", "guidegrid.list", "guidegrid.assign", "guidegrid.unassign", "sheet.viewport.align"]},
     {"id": "draft.layers", "label": "층 패널", "commands": ["draft.layer.list", "draft.layer.set", "draft.layer.delete"]},

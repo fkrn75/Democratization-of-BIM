@@ -6473,3 +6473,4 @@ from dobim_core import commands_dimfmt  # noqa: E402,F401   치수 하나의 형
 from dobim_core import commands_vstyle  # noqa: E402,F401   뷰 시각 스타일(W2 마흔두 번째 PR, VIS-04)
 from dobim_core import commands_guidegrid  # noqa: E402,F401   시트 안내 격자·뷰포트 맞춤(W2 마흔세 번째 PR, DOC-03)
 from dobim_core import commands_coords  # noqa: E402,F401   공유 좌표·기준점(W2 마흔다섯 번째 PR, COL-06)
+from dobim_core import commands_catalog  # noqa: E402,F401   패밀리 유형 카탈로그(W2 마흔여섯 번째 PR, FAM-11)

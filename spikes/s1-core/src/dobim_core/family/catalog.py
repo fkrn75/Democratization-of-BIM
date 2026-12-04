@@ -1,0 +1,359 @@
+# SPDX-License-Identifier: MPL-2.0
+"""패밀리 유형 카탈로그 읽기(W2 마흔여섯 번째 PR, FAM-11). Revit 의 유형 카탈로그와 같은 모양의 CSV 텍스트를 읽는다.
+
+형식(공개 문서와 일반 CSV 규칙만 근거로 한다):
+    ,width##LENGTH##MILLIMETERS,height##LENGTH##MILLIMETERS,fire_rating##OTHER##
+    D900,900,2100,EI30
+    D1000,1000,2100,NONE
+- 첫 행은 머리글이다. 첫 칸은 비워 두고(내용은 읽지 않는다) 다음 칸마다 `매개변수##종류##단위` 다. 이후 각 행의 첫 칸이 유형 이름, 나머지가 값이다.
+- 종류: LENGTH·ANGLE·AREA·VOLUME(단위 필요: MILLIMETERS·CENTIMETERS·METERS·INCHES·FEET / DEGREES·RADIANS / SQUARE_* / CUBIC_*),
+  NUMBER·INTEGER·YESNO·TEXT·OTHER(단위 없음). 모르는 종류·단위는 오류다. 길이·각도 값은 내부 단위(mm·도)로 환산한다.
+- 칸이 비면 그 매개변수는 레시피 기본값을 쓴다(문자 칸도 같다).
+- 매개변수 이름은 레시피 이름과 같아야 한다. 대소문자·공백·하이픈만 다른 것은 같은 이름으로 본다(공백·하이픈은 밑줄).
+- 인코딩은 UTF-8(BOM 허용)과 BOM 이 있는 UTF-16 만 받는다. 그 밖은 거절하고, 명시 인자(cp949 등)로 읽을 수 있다.
+
+순수 모듈이다(ifcopenshell·파일·시각·난수 없음, 표준 csv 모듈만). 오류는 구조화된 사전 {code, line|column, name, message} 목록으로 모은다.
+"""
+from __future__ import annotations
+
+import csv
+import difflib
+import io
+import math
+import re
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+from dobim_core import limits
+from dobim_core import punits as PU
+from dobim_core.family import evaluate as FE
+from dobim_core.family.recipe import FamilyError, Param, Recipe
+
+MAX_BYTES = 512 * 1024    # 카탈로그 파일(또는 텍스트) 크기 상한
+MAX_ROWS = 1000           # 유형(데이터 행) 상한
+MAX_COLS = 64             # 매개변수 열 상한(레시피 매개변수 상한과 같다)
+NAME_MAX = 64             # 유형 이름 길이 상한(commands.Name 과 같다)
+ENCODINGS = ("auto", "utf-8", "utf-16", "cp949")
+MSG_MAX = 200             # 오류 문장 길이 상한(응답 크기)
+
+# 차원 종류 -> (punits 측정 종류, {머리글 단위: punits 단위}). 환산 계수는 punits.UNITS 한 곳에서 가져온다
+DIM_KINDS = {
+    "LENGTH": ("length", {"MILLIMETERS": "mm", "CENTIMETERS": "cm", "METERS": "m", "INCHES": "in", "FEET": "ft"}),
+    "ANGLE": ("angle", {"DEGREES": "deg", "RADIANS": "rad"}),
+    "AREA": ("area", {"SQUARE_MILLIMETERS": "mm2", "SQUARE_CENTIMETERS": "cm2", "SQUARE_METERS": "m2", "SQUARE_INCHES": "in2", "SQUARE_FEET": "ft2"}),
+    "VOLUME": ("volume", {"CUBIC_MILLIMETERS": "mm3", "CUBIC_CENTIMETERS": "cm3", "CUBIC_METERS": "m3", "CUBIC_INCHES": "in3", "CUBIC_FEET": "ft3"}),
+}
+PLAIN_KINDS = ("NUMBER", "INTEGER", "YESNO", "TEXT", "OTHER")
+KINDS = tuple(DIM_KINDS) + PLAIN_KINDS
+
+_NUM = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+_INT = re.compile(r"^[+-]?\d+$")
+_YES = {"yes": True, "true": True, "1": True, "no": False, "false": False, "0": False}
+NUM_CHARS_MAX = 40        # 숫자 칸 길이 상한(거대 지수 거절)
+
+
+def issue(code: str, message: str, **where) -> dict:
+    return {"code": code, **where, "message": limits.clip_chars(message, MSG_MAX)}
+
+
+def norm(name: str) -> str:
+    """매개변수 이름 비교용 정규형: 소문자, 공백·하이픈은 밑줄."""
+    return name.strip().lower().replace(" ", "_").replace("-", "_")
+
+
+@dataclass
+class Column:
+    index: int                       # 파일의 칸 번호(0 은 유형 이름 칸이라 열은 1부터)
+    header: str                      # 머리글 원문
+    name: str = ""                   # 머리글의 매개변수 이름
+    kind: str = ""                   # 대문자 종류
+    unit: str = ""                   # 대문자 단위(없으면 "")
+    factor: float | None = None      # 차원 종류의 내부 단위 환산 계수(길이 mm·각도 도·면적 mm²·체적 mm³)
+    error: dict | None = None        # 머리글 오류(있으면 이 열은 쓸 수 없다)
+
+    def view(self) -> dict:
+        d = {"column": self.index, "name": self.name, "kind": self.kind}
+        if self.unit:
+            d["unit"] = self.unit
+        return d
+
+
+@dataclass
+class Row:
+    line: int
+    name: str
+    cells: dict[int, str]            # 열 번호 -> 칸(앞뒤 공백을 뗀 문자열)
+    error: dict | None = None
+
+
+@dataclass
+class Catalog:
+    columns: list[Column] = field(default_factory=list)
+    rows: list[Row] = field(default_factory=list)
+
+
+# ================================================================ 디코딩
+def decode(raw: bytes, encoding: str = "auto") -> tuple[str, str]:
+    """바이트 -> (텍스트, 쓴 인코딩 이름). 읽을 수 없으면 ValueError(사용자에게 보일 이유)."""
+    if len(raw) > MAX_BYTES:
+        raise ValueError(f"카탈로그가 {MAX_BYTES // 1024}KB 를 넘는다")
+    try:
+        if encoding == "auto":
+            if raw.startswith(b"\xef\xbb\xbf"):
+                return raw.decode("utf-8-sig"), "utf-8-bom"
+            if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+                return raw.decode("utf-16"), "utf-16"
+            return raw.decode("utf-8"), "utf-8"
+        if encoding == "utf-8":
+            return raw.decode("utf-8-sig"), "utf-8"
+        if encoding == "utf-16":
+            return raw.decode("utf-16"), "utf-16"
+        if encoding == "cp949":
+            return raw.decode("cp949"), "cp949"
+    except UnicodeDecodeError:
+        raise ValueError("인코딩을 읽을 수 없다: UTF-8(BOM 허용) 또는 BOM 이 있는 UTF-16 만 자동으로 읽는다. "
+                         "다른 인코딩이면 encoding 인자(utf-16·cp949)를 주세요") from None
+    raise ValueError(f"지원하지 않는 인코딩이다: {encoding}")
+
+
+# ================================================================ 구문 분석
+def _clip(s: str, n: int = 60) -> str:
+    return limits.clip_chars(s, n)
+
+
+def _column(index: int, cell: str) -> Column:
+    h = cell.strip()
+    col = Column(index=index, header=h)
+    parts = [p.strip() for p in h.split("##")]
+    if len(parts) not in (2, 3) or not parts[0]:
+        col.name = parts[0] if parts else ""
+        col.error = issue("bad_header", f"머리글 형식이 `이름##종류##단위` 가 아니다: {_clip(h)!r}", column=index, name=col.name)
+        return col
+    col.name, col.kind = parts[0], parts[1].upper()
+    col.unit = parts[2].upper() if len(parts) == 3 else ""
+    if col.kind in DIM_KINDS:
+        measure, table = DIM_KINDS[col.kind]
+        if not col.unit:
+            col.error = issue("unit_required", f"{col.kind} 는 단위가 필요하다(예: {col.name}##{col.kind}##{next(iter(table))})", column=index, name=col.name)
+        elif col.unit not in table:
+            col.error = issue("unknown_unit", f"알 수 없는 {col.kind} 단위다: {_clip(col.unit, 30)}(허용: {', '.join(table)})", column=index, name=col.name)
+        else:
+            col.factor = PU.UNITS[measure][table[col.unit]]
+    elif col.kind in PLAIN_KINDS:
+        if col.unit:
+            col.error = issue("unit_not_allowed", f"{col.kind} 는 단위를 쓰지 않는다: {_clip(col.unit, 30)}", column=index, name=col.name)
+    else:
+        col.error = issue("unknown_kind", f"알 수 없는 종류다: {_clip(col.kind, 30)}(허용: {', '.join(KINDS)})", column=index, name=col.name)
+    return col
+
+
+def parse(text: str) -> Catalog:
+    """CSV 텍스트 -> 카탈로그. 파일 전체가 못 쓰게 틀렸으면(CSV 구문·머리글 없음·상한 초과) ValueError."""
+    if text.startswith("﻿"):
+        text = text[1:]
+    if "\x00" in text:
+        raise ValueError("NUL 문자가 있다(BOM 없는 UTF-16 일 수 있다: encoding 인자를 주세요)")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("홑서로게이트 문자가 있다") from None
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    body: list[tuple[int, list[str]]] = []
+    try:
+        for cells in reader:
+            if not any(c.strip() for c in cells):
+                continue   # 빈 줄·쉼표만 있는 줄
+            body.append((reader.line_num, cells))
+            if len(body) > MAX_ROWS + 1:
+                raise ValueError(f"유형이 {MAX_ROWS}개를 넘는다")
+    except csv.Error as ex:
+        raise ValueError(f"CSV 형식 오류({reader.line_num}줄): {limits.clip_chars(str(ex), 80)}") from None
+    if not body:
+        raise ValueError("카탈로그가 비었다(머리글 행이 없다)")
+    hline, hcells = body[0]
+    cat = Catalog()
+    seen: dict[str, int] = {}
+    for i, cell in enumerate(hcells[1:], 1):
+        if not cell.strip():
+            continue   # 비어 있는 머리글 칸(행 끝 쉼표)은 열이 아니다
+        col = _column(i, cell)
+        if col.error is None:
+            k = norm(col.name)
+            if k in seen:
+                col.error = issue("duplicate_column", f"같은 매개변수가 머리글에 두 번 있다: {_clip(col.name, 40)}(열 {seen[k]} 과 {i})", column=i, name=col.name)
+            else:
+                seen[k] = i
+        cat.columns.append(col)
+    if len(cat.columns) > MAX_COLS:
+        raise ValueError(f"매개변수 열이 {MAX_COLS}개를 넘는다")
+    if not cat.columns:
+        raise ValueError("머리글에 매개변수 열이 없다")
+    width = 1 + max(c.index for c in cat.columns)
+    names: dict[str, int] = {}
+    for line, cells in body[1:]:
+        name = cells[0].strip()
+        row = Row(line=line, name=name, cells={c.index: (cells[c.index].strip() if c.index < len(cells) else "") for c in cat.columns})
+        if not name:
+            row.error = issue("empty_name", "유형 이름(첫 칸)이 비었다", line=line, name="")
+        elif len(name) > NAME_MAX:
+            row.error = issue("name_too_long", f"유형 이름이 {NAME_MAX}자를 넘는다: {_clip(name, 40)!r}", line=line, name=_clip(name, 40))
+        elif any(ord(c) < 32 for c in name):
+            row.error = issue("bad_name", f"유형 이름에 제어 문자(줄바꿈·탭 등)가 있다: {_clip(name, 40)!r}", line=line, name=_clip(name, 40))
+        elif name in names:
+            row.error = issue("duplicate_name", f"유형 이름이 앞 행({names[name]}줄)과 같다: {_clip(name, 40)!r}", line=line, name=_clip(name, 40))
+        elif any(c.strip() for c in cells[width:]):
+            row.error = issue("extra_cells", "머리글보다 칸이 많다", line=line, name=_clip(name, 40))
+        if name and name not in names:
+            names[name] = line
+        cat.rows.append(row)
+    return cat
+
+
+# ================================================================ 값 환산
+def _number(s: str) -> Decimal:
+    if len(s) > NUM_CHARS_MAX or not _NUM.match(s):
+        raise ValueError(f"숫자가 아니다: {_clip(s, 30)!r}")
+    return Decimal(s)
+
+
+def _finite(x: float, s: str) -> float:
+    if not math.isfinite(x) or abs(x) > 1e15:
+        raise ValueError(f"값이 범위를 넘는다: {_clip(s, 30)!r}")
+    return x
+
+
+def dim_value(col: Column, s: str) -> float:
+    """차원 칸 -> 내부 단위 값. 십진 계산으로 환산해 부동소수 잡음(1.1 m -> 1100.0000000000002)을 없앤다(소수 9자리까지)."""
+    assert col.factor is not None
+    d = _number(s) * Decimal(repr(col.factor))
+    return _finite(round(float(d), 9), s)
+
+
+def yesno(s: str) -> bool:
+    v = _YES.get(s.lower())
+    if v is None:
+        raise ValueError(f"참거짓이 아니다(yes/no·true/false·1/0): {_clip(s, 30)!r}")
+    return v
+
+
+def plain_value(kind: str, s: str, param: Param | None):
+    """차원이 아닌 종류의 값. OTHER 는 매개변수 종류가 있으면 그 종류대로, 없으면 문자 그대로."""
+    if kind == "OTHER" and param is not None:
+        kind = {"number": "NUMBER", "int": "INTEGER", "bool": "YESNO"}.get(param.type, "TEXT")
+    if kind == "NUMBER":
+        return _finite(float(_number(s)), s)
+    if kind == "INTEGER":
+        if len(s) > NUM_CHARS_MAX or not _INT.match(s):
+            raise ValueError(f"정수가 아니다: {_clip(s, 30)!r}")
+        return int(s)
+    if kind == "YESNO":
+        return yesno(s)
+    return s
+
+
+def cell_value(col: Column, s: str, param: Param | None):
+    return dim_value(col, s) if col.kind in DIM_KINDS else plain_value(col.kind, s, param)
+
+
+# ================================================================ 레시피와 맞춰 보기
+def compat(col: Column, p: Param) -> str | None:
+    """머리글 종류와 레시피 매개변수가 맞는가. 맞지 않으면 이유 문장."""
+    t, u = p.type, p.unit
+    if col.kind == "LENGTH":
+        ok = t == "number" and u == "mm"
+    elif col.kind == "ANGLE":
+        ok = t == "number" and u == "deg"
+    elif col.kind in ("AREA", "VOLUME"):
+        return f"레시피 매개변수에는 {col.kind} 단위가 없다({col.name} 은 {t}·{u})"
+    elif col.kind == "NUMBER":
+        ok = (t == "number" and u == "none") or t == "int"
+    elif col.kind == "INTEGER":
+        ok = t == "int" or (t == "number" and u == "none")
+    elif col.kind == "YESNO":
+        ok = t == "bool"
+    elif col.kind == "TEXT":
+        ok = t in ("text", "enum")
+    else:   # OTHER: 길이·각도(mm·deg 수)는 단위가 필요해 이 종류로 받지 않는다
+        ok = not (t == "number" and u in ("mm", "deg"))
+    if ok:
+        return None
+    want = {"number": f"수({u})", "int": "정수", "bool": "참거짓", "enum": "열거", "text": "문자"}[t]
+    hint = "LENGTH·ANGLE 머리글과 단위를 쓰세요" if t == "number" and u in ("mm", "deg") else "종류를 맞추세요"
+    return f"{col.name} 의 머리글 종류 {col.kind} 가 레시피 매개변수({want})와 맞지 않는다. {hint}"
+
+
+@dataclass
+class Bound:
+    column: Column
+    param: str      # 레시피 매개변수 이름
+    spec: Param
+
+    def view(self) -> dict:
+        return {**self.column.view(), "param": self.param}
+
+
+def bind(cat: Catalog, r: Recipe, *, ignore_unknown: bool = False) -> tuple[list[Bound], list[dict], list[dict]]:
+    """열을 레시피 매개변수에 묶는다. (묶은 열, 오류, 무시한 열)을 돌려준다.
+    오류: 알 수 없는 매개변수(unknown_param, 비슷한 이름 안내)·인스턴스 매개변수(wrong_kind)·종류 불일치(kind_mismatch).
+    ignore_unknown 이면 알 수 없는 매개변수 열은 오류 대신 무시한 열로 돌려준다. 머리글 오류가 있는 열은 건너뛴다(그 오류는 카탈로그가 이미 갖고 있다)."""
+    by_norm: dict[str, str] = {}
+    for k in r.params:
+        by_norm.setdefault(norm(k), k)
+    bound: list[Bound] = []
+    errors: list[dict] = []
+    ignored: list[dict] = []
+    for col in cat.columns:
+        if col.error:
+            continue
+        pname = col.name if col.name in r.params else by_norm.get(norm(col.name))
+        if pname is None:
+            near = difflib.get_close_matches(norm(col.name), list(by_norm), n=3)
+            why = issue("unknown_param", f"레시피에 없는 매개변수다: {_clip(col.name, 40)}" + (f"(비슷한 이름: {', '.join(near)})" if near else ""),
+                        column=col.index, name=col.name)
+            (ignored if ignore_unknown else errors).append(why)
+            continue
+        p = r.params[pname]
+        if p.kind != "type":
+            errors.append(issue("wrong_kind", f"{pname} 는 인스턴스 매개변수라 유형 카탈로그에 둘 수 없다(유형 매개변수만)", column=col.index, name=col.name))
+            continue
+        why = compat(col, p)
+        if why:
+            errors.append(issue("kind_mismatch", why, column=col.index, name=col.name))
+            continue
+        bound.append(Bound(col, pname, p))
+    return bound, errors, ignored
+
+
+def row_values(row: Row, bound: list[Bound]) -> tuple[dict, dict | None]:
+    """한 행의 (매개변수 값, 오류). 빈 칸은 값에 넣지 않는다(레시피 기본값). 값은 내부 단위(mm·도)이고 레시피의 형식·범위·열거를 이미 통과했다."""
+    if row.error:
+        return {}, row.error
+    out: dict = {}
+    for b in bound:
+        s = row.cells.get(b.column.index, "")
+        if s == "":
+            continue
+        try:
+            v = cell_value(b.column, s, b.spec)
+            out[b.param] = FE.coerce_param(b.param, b.spec, v, "")
+        except ValueError as ex:
+            return {}, issue("bad_value", f"{b.param}: {ex}", line=row.line, name=_clip(row.name, 40), column=b.column.index)
+        except FamilyError as ex:
+            return {}, issue("bad_value", ex.issues[0].message, line=row.line, name=_clip(row.name, 40), column=b.column.index)
+    return out, None
+
+
+def plain_row_values(row: Row, cat: Catalog) -> tuple[dict, dict | None]:
+    """레시피 없이(머리글 종류대로) 읽은 한 행의 (값, 오류). 머리글 오류가 있는 열은 건너뛴다."""
+    if row.error:
+        return {}, row.error
+    out: dict = {}
+    for col in cat.columns:
+        s = row.cells.get(col.index, "")
+        if col.error or s == "":
+            continue
+        try:
+            out[col.name] = cell_value(col, s, None)
+        except ValueError as ex:
+            return {}, issue("bad_value", f"{col.name}: {ex}", line=row.line, name=_clip(row.name, 40), column=col.index)
+    return out, None
