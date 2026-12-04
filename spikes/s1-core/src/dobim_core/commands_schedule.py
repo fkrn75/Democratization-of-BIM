@@ -91,7 +91,7 @@ class TableSpec(A):
 def resolve_units(ctx, units, legacy: str):
     """(모드, 프로젝트 단위 params) — 이 일람표가 쓸 단위. 일람표에 units 를 직접 줬으면 그것이 우선이다(자체 설정이 프로젝트 단위를 덮어쓴다: "project" 만 프로젝트 설정을 따른다).
     생략하면 프로젝트 단위를 설정했을 때만 project, 설정이 없으면 이전 기본(legacy)이다: 단위를 설정하지 않은 프로젝트의 일람표는 이전과 같다."""
-    specs = PU.of(ctx.g)
+    specs = PU.numeric_params(PU.of(ctx.g))   # 분수 길이 단위(ft-in·in-frac)는 숫자 열이라 소수 피트·인치로 보인다(W2 마흔네 번째 PR)
     if units is None:
         units = "project" if specs is not None else legacy
     return units, (specs if units == "project" else None)

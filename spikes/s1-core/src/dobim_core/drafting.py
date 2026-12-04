@@ -259,7 +259,7 @@ def _draft_items_of(g, d, p, vr):
     elif s == "text":
         out.append(("text", d, lay, col, _r(pts[0][0]), _r(pts[0][1]), p["size"], p["text"], p["align"], round(p["a0"], 4)))
     elif s == "dim":
-        out.extend(_dim_items(d, p, w, col, sc, PU.of(g)))
+        out.extend(_dim_items(d, p, w, col, sc, PU.with_override(PU.of(g), "length", p.get("fmt"))))   # 치수 형식 덮어쓰기(W2 마흔네 번째 PR)가 프로젝트 단위보다 먼저다
     elif s == "mask":
         out.append(("fill", d, lay, MASK_FILL, tuple((_r(x), _r(y)) for x, y in pts)))
         if p["closed"]:   # 마스킹 경계선은 closed 일 때만 그린다(기본은 보이지 않는 경계)
@@ -275,7 +275,7 @@ def _draft_items_of(g, d, p, vr):
         elif vtype in ("plan", "site") and s == "spot_coord":   # 측량 기준점이 있으면 측량 좌표(없으면 None = 프로젝트 원점 기준)
             lv = g.q(site_survey)
         elif s in DIM_SHAPES:   # 치수 도형은 lv 칸을 쓰지 않아 프로젝트 단위 params(없으면 None)를 싣는다(W2 마흔한 번째 PR)
-            lv = PU.of(g)
+            lv = PU.with_override(PU.of(g), "angle" if s == "dim_angle" else "length", p.get("fmt"))
         out.extend(ANNOT_SHAPES[s](d, p, w, col, sc, vtype, lv))
     return tuple(out)
 

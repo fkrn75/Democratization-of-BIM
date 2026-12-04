@@ -6459,5 +6459,6 @@ from dobim_core import commands_gparam  # noqa: E402,F401   글로벌 매개변�
 from dobim_core import commands_keysched  # noqa: E402,F401   키 일람표·키 지정(W2 서른아홉 번째 PR, DOC-11)
 from dobim_core import commands_detail  # noqa: E402,F401   상세 구성요소·반복 상세(W2 마흔 번째 PR, ANN-14)
 from dobim_core import commands_units  # noqa: E402,F401   프로젝트 단위·정밀도 설정(W2 마흔한 번째 PR, DATA-07)
+from dobim_core import commands_dimfmt  # noqa: E402,F401   치수 하나의 형식 덮어쓰기·피트-인치 분수 표기(W2 마흔네 번째 PR, DATA-07 후속)
 from dobim_core import commands_vstyle  # noqa: E402,F401   뷰 시각 스타일(W2 마흔두 번째 PR, VIS-04)
 from dobim_core import commands_guidegrid  # noqa: E402,F401   시트 안내 격자·뷰포트 맞춤(W2 마흔세 번째 PR, DOC-03)
