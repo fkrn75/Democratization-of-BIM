@@ -1005,6 +1005,12 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
             skip(eid, "상세 구성요소 배치의 유형이 없거나 되살려지지 않았다")
         else:
             ok[eid] = parsed[eid]
+    for eid in sorted(e for e, d in parsed.items() if d["kind"] == "cadlink"):   # CAD 링크(W2 마흔일곱 번째 PR, IO-11): 속한 뷰가 되살려져야 한다(뷰 종류·shared 규칙은 링크를 만드는 커맨드의 몫이다)
+        v = ok.get(parsed[eid]["params"]["view"])
+        if v is None or v["kind"] != "view":
+            skip(eid, "CAD 링크가 속한 뷰가 없거나 되살려지지 않았다")
+        else:
+            ok[eid] = parsed[eid]
     # 리비전·키노트(W1 1-B 3차): 표기·순번·키가 겹치면 어느 쪽이 원본인지 알 수 없다. 리비전이 싣는 시트는 되살린 시트이거나 파일에 없는 id(지운 시트)여야 한다
     for kind, keys in (("keynote", ("name",)), ("revision", ("name", "seq"))):
         seen: dict = {}
@@ -1197,7 +1203,7 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
     for eid, d in ok.items():
         rows[eid] = {"kind": d["kind"], "ifc_class": "", "origin": "authored", "family_id": d["family_id"], "params": d["params"],
                      "projection_hash": None}
-        if d["kind"] in ("dim", "tag", "draft"):
+        if d["kind"] in ("dim", "tag", "draft", "cadlink"):
             rels.add(("annot_of", eid, d["params"]["view"]))
         elif d["kind"] in ("modelline", "modeltext"):   # 소속 레벨 관계(W2 서른세 번째 PR): 정의의 params.level 이 정본이다
             rels.add(("on_level", eid, d["params"]["level"]))

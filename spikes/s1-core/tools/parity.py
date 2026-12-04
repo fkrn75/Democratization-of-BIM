@@ -117,6 +117,7 @@ _GG1 = ("guidegrid.create", {"id": F.GG1, "name": "A3 격자 10", "spacing": 10}
 _GA1 = ("guidegrid.assign", {"grid": "A3 격자 10", "sheets": [F.SH1]})
 _SH2 = ("sheet.define", {"id": F.SH2, "name": "A-102 1층 평면 2", "views": [F.V1], "paper": "A3", "project_name": "예시 프로젝트", "sheet_number": "A-102", "date": "2026-01-01", "viewports": [{"view": F.V1, "at": [100, 60]}]})
 _GA2 = ("guidegrid.assign", {"grid": "A3 격자 10", "sheets": [F.SH1, F.SH2]})
+_CAD1 = ("cad.link", {"id": F.CL1, "view": F.V1, "path": "cad-example.dxf"})   # CAD 링크 예시의 준비(W2 마흔일곱 번째 PR, IO-11): 작업 폴더의 예시 DXF(직접 만든 최소 도면)를 평면 뷰에 링크
 _DRAFT_PRE = {"draft.create": [_V1], "draft.set": [_V1, _DR1], "draft.move": [_V1, _DR1], "draft.copy": [_V1, _DR1], "draft.rotate": [_V1, _DR1],
               "draft.mirror": [_V1, _DR1], "draft.delete": [_V1, _DR1], "draft.offset": [_V1, _DR1], "draft.trim": [_V1, _DR1, _DR2],
               "draft.extend": [_V1, _DR1, _DR3], "draft.group": [_V1, _DR1], "draft.list": [_V1, _DR1], "draft.layer.delete": [_DRL],
@@ -198,7 +199,8 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "guidegrid.set": [_GG1], "guidegrid.delete": [_V1, _SH1, _GG1, _GA1], "guidegrid.list": [_V1, _SH1, _GG1, _GA1], "guidegrid.assign": [_V1, _SH1, _GG1],
        "guidegrid.unassign": [_V1, _SH1, _GG1, _GA1], "sheet.viewport.align": [_V1, _SH1, _SH2, _GG1, _GA2],   # 시트 안내 격자·뷰포트 맞춤(W2 마흔세 번째 PR, DOC-03)
        "annot.dim.format.set": [_V1, _DL1], "annot.dim.format.get": [_V1, _DL1, _DF1],   # 치수 형식 덮어쓰기·피트-인치 분수(W2 마흔네 번째 PR, DATA-07 후속)
-       "coords.get": [_CRD1], "coords.transform": [_CRD1]}   # 공유 좌표·기준점(W2 마흔다섯 번째 PR, COL-06)
+       "coords.get": [_CRD1], "coords.transform": [_CRD1],   # 공유 좌표·기준점(W2 마흔다섯 번째 PR, COL-06)
+       "cad.link": [_V1], "cad.reload": [_V1, _CAD1], "cad.set": [_V1, _CAD1], "cad.unlink": [_V1, _CAD1], "cad.list": [_V1, _CAD1], "cad.explode": [_V1, _CAD1]}   # DXF 가져오기·링크 CAD(W2 마흔일곱 번째 PR, IO-11)
 ERROR_CASES = [
     ("없는 커맨드", "no.such.command", {}, {}),
     ("스키마 오류(타입)", "wall.move", {"id": F.W1, "dx": "abc"}, {}),
@@ -401,6 +403,9 @@ async def run_parity(work: Path | None = None) -> dict:
         shutil.copy(other_src, w / "other.dobim")
     for w in (wa, wb):
         shutil.copy(work / "import-example.ifc", w / "import-example.ifc")
+    from dobim_core import commands_cad
+    for w in (wa, wb):   # cad.link 예시(W2 마흔일곱 번째 PR, IO-11)의 입력: 직접 만든 최소 DXF(층 WALL 의 선 하나). 양쪽 작업 폴더에 같은 바이트로 둔다
+        (w / "cad-example.dxf").write_bytes(commands_cad.EXAMPLE_DXF.encode("utf-8"))
     # family.load_dir 예시(W1 1-F 5차)의 사용자 레시피 폴더: 같은 id 의 version 1·2 와 잘못된 파일 하나. 양쪽 작업 폴더에 같은 파일을 둔다
     from dobim_core.family import library
     for w in (wa, wb):
