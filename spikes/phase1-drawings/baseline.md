@@ -4913,3 +4913,71 @@ Revit 의 공유 좌표는 내부 원점이 측량(공유) 좌표계의 어디�
 - 표고 기호(`EL+…`)·레벨 표고·시트 방위표(대지 정북 각만 따른다)·일람표·치수는 공유 고도·진북 각을 따르지 않는다. 좌표 기호만 따른다.
 - DXF 공유 좌표 옵션은 뷰 내보내기(`view.export`)에만 있다(시트 DXF 는 용지 좌표). 고도는 쓰지 않는다.
 - 다음 PR 제안: FAM-11 유형 카탈로그, IO-11 DXF 가져오기(링크 CAD, 2D 선만), 외래 `IfcMapConversion` 읽기(단위 환산 포함).
+
+## 105. W2 마흔여섯 번째 PR: 패밀리 유형 카탈로그 FAM-11 — 유형 목록 CSV 에서 필요한 유형만 불러오기 (2026-12-04, 브랜치 phase2/w2-type-catalog)
+
+Revit 의 유형 카탈로그(Type Catalog)는 패밀리 파일 옆의 같은 이름 .txt(CSV 형식)다. 첫 행은 `,매개변수##종류##단위` 머리글이고 이후 각 행이 유형 이름과 매개변수 값이다. 패밀리를 불러올 때 필요한 유형만 골라 들여와 프로젝트의 유형 수를 줄인다. 요구 원본은 revit-feature-gap.md 의 FAM-11(이전 상태 "없음": `family.list` 는 라이브러리 목록뿐). 먼저 확인한 내용: 레지스트리와 baseline 1~104절에 패밀리 유형을 외부 표에서 골라 불러오는 기능은 없었다(`krules/catalog.py` 는 규칙 검사 목록이고 유형 카탈로그가 아니다. `family.load_dir` 은 레시피 .json 파일 폴더를 읽어 id 마다 기본 유형 하나를 만들 뿐 유형 값 표를 읽지 않는다). 그래서 이 주제로 한다. 시험은 `tests/test_w2_type_catalog.py`(합성 데이터). 이번 PR 은 카탈로그 읽기·목록(기능 1)과 선택 불러오기(기능 2)를 한다. 카탈로그 내보내기·GUI 유형 고르기 목록(기능 3)은 하지 않고 105.8 에 남겼다.
+
+### 105.1 기존 규약 조사 (코드 확인)
+- 패밀리 유형은 레시피(JSON, ADR-0008)의 유형 매개변수(`kind: "type"`) 값 한 벌이다. 요소 종류 `ftype`(`params = {name, recipe, recipe_hash, type_values}`)이고 IFC 에서는 `IfcDoorType` 같은 유형 개체(이름 = `name`)와 유형 수준 속성셋으로 투영된다. 인스턴스(`finst`)는 `of_type` 관계로 유형을 가리킨다.
+- 유형 id 는 **내용 주소**다: `family.register`·`family.place` 는 (레시피 해시, 정규화한 타입 값)에서 결정적으로 id 를 정한다(`_content_tid`). 같은 내용이면 같은 유형이라 이름이 달라도 새로 만들지 않는다. 가져온 프로젝트는 파생 id 가 출처가 아니라 같은 내용의 기존 저작 유형을 쓴다.
+- 유형을 만드는 길은 `family.register`(유형 하나, 이름·값 지정)·`family.load_dir`(레시피 폴더, 기본 값 유형)·`family.place`(family 로 지정하면 필요한 유형을 만든다)였다. 유형 값을 고치는 명령은 없었다(`family.set_type` 은 인스턴스가 쓰는 유형을 바꾼다).
+- 단위: 레시피의 수 매개변수는 `unit` 이 `mm`·`deg`·`none` 이고 내부 값은 mm·도다. 프로젝트 단위(103절)는 표시만 바꾸고 값은 바꾸지 않는다. 환산 계수는 `punits.UNITS` 한 곳에 있어 카탈로그 읽기가 같은 표를 쓴다.
+
+### 105.2 파일 형식·읽기 규칙 (`family/catalog.py`, 순수 모듈)
+| 항목 | 규칙 |
+|---|---|
+| 구조 | 첫 행 머리글: 첫 칸은 비워 두고(내용은 읽지 않는다) 다음 칸마다 `이름##종류##단위`. 이후 각 행: 첫 칸 유형 이름, 나머지 값. 표준 `csv` 모듈의 규칙(쉼표 구분, 큰따옴표 안의 쉼표·줄바꿈·`""`)을 따르고, 빈 줄·쉼표만 있는 줄은 건너뛴다. 행 끝의 빈 머리글 칸은 열이 아니다 |
+| 종류 | `LENGTH`·`ANGLE`·`AREA`·`VOLUME`(단위 필요), `NUMBER`·`INTEGER`·`YESNO`·`TEXT`·`OTHER`(단위 없음). 대소문자 무시. 모르는 종류·단위, 단위 없는 `LENGTH`, 단위가 있는 `TEXT` 등은 열 오류 |
+| 단위 | `LENGTH`: MILLIMETERS·CENTIMETERS·METERS·INCHES·FEET(1 in = 25.4 mm, 1 ft = 304.8 mm), `ANGLE`: DEGREES·RADIANS, `AREA`: SQUARE_*, `VOLUME`: CUBIC_*. 값은 내부 mm·도(면적 mm²·체적 mm³)로 환산한다. 십진 계산으로 환산해 소수 9 자리로 맞춘다(1.1 m = 1100.0, 부동소수 잡음 없음) |
+| 값 | 숫자는 `[+-]숫자[.숫자][e지수]` 만(밑줄·천 단위 쉼표·NaN·무한·40자 넘는 칸은 오류, ±1e15 초과 오류). `INTEGER` 는 정수만, `YESNO` 는 yes/no·true/false·1/0. **빈 칸은 그 매개변수를 값에 넣지 않는다 = 레시피 기본값**. `OTHER` 는 묶인 레시피 매개변수의 종류(수(단위 없음)·정수·참거짓·열거·문자)대로 읽는다 |
+| 이름 | 유형 이름은 앞뒤 공백을 떼고 1~64 자, 제어 문자(줄바꿈·탭)가 없어야 한다. 같은 이름이 앞 행에 있으면 뒤 행이 오류(`duplicate_name`, 앞 행이 이긴다) |
+| 인코딩 | 자동: UTF-8(BOM 허용)·BOM 있는 UTF-16(LE·BE)만. BOM 없는 다른 인코딩은 거절하고 `encoding` 인자(`utf-8`·`utf-16`(BOM 없음 포함)·`cp949`)로 명시하면 읽는다. 텍스트 인자(`text`)는 디코딩하지 않는다(앞의 BOM 문자는 뗀다). NUL 이 있으면(BOM 없는 UTF-16 을 UTF-8 로 읽은 경우) 알린다 |
+| 상한 | 512KB, 유형 1000개, 열 64개(레시피 매개변수 상한과 같다), 응답은 6,000B 상한 안(오류·열 요약은 앞부분만 보이고 개수는 정확) |
+| 레시피와 맞춰 보기 | 열 이름을 유형 매개변수에 묶는다: 정확히 같은 이름, 없으면 대소문자·공백·하이픈을 무시한 이름(공백·하이픈은 밑줄). 없으면 `unknown_param`(비슷한 이름 안내), 인스턴스 매개변수면 `wrong_kind`, 머리글 종류가 매개변수와 맞지 않으면 `kind_mismatch`(`LENGTH`↔mm 수, `ANGLE`↔deg 수, `NUMBER`↔단위 없는 수·정수, `INTEGER`↔정수·단위 없는 수, `YESNO`↔참거짓, `TEXT`↔문자·열거, `OTHER`↔mm·deg 수가 아닌 모든 것. 면적·체적은 레시피에 없어 늘 불일치. 길이 mm 수를 `OTHER` 로 받지 않는 것은 단위를 빠뜨려 1000 배 틀리는 사고를 막으려는 것이다) |
+
+### 105.3 명령 (레지스트리 2개, 그룹 `family`, CLI·MCP 같음, `tools/parity.py` 예시 실행 대상에 포함)
+- `family.catalog.list`(질의, 프로젝트 필요 없음): 카탈로그(`catalog` 작업 폴더 안 파일, 또는 `text` 직접, 둘 다 없으면 `path`(레시피 파일) 옆의 같은 이름 `.txt`)를 읽어 열 요약(머리글 이름·종류·단위·묶인 매개변수·사용 가능 여부)·유형 표(`items`: 이름·줄 번호·환산한 값, `limit`·`cursor` 쪽 나누기)·오류 목록(`errors`: `code`·`line`/`column`·`name`·`message`, 개수 `errors_total`)·`counts` 를 돌려준다. 패밀리(`family`·`path`·`recipe` 중 하나)를 주면 열을 묶고 행 값을 `resolve_values`(형식·범위·열거)와 `evaluate`(제약·형상)로 끝까지 평가해 안 되는 행은 `invalid` 오류로 목록에서 뺀다. 패밀리가 없으면 머리글 종류대로만 읽는다. `unknown: ignore` 는 레시피에 없는 열(제조사·설명 같은 추가 열)만 무시한다. 파일 전체가 못 쓰게 틀렸으면(인코딩·CSV 구문·머리글 없음·상한) `CONSTRAINT`(`path: /catalog`), 읽기만 하고 프로젝트·이력·해시는 바뀌지 않는다.
+- `family.catalog.load`(변경): `types`(고른 유형 이름 1~100개, 중복 없음)만 패밀리 유형으로 만든다. 한 번의 실행 취소 단위. 열 수준 오류가 하나라도 있으면(`unknown: ignore` 로 무시한 열 제외) 아무것도 만들지 않고 `FAMILY_INVALID`(`details.issues`). 행 수준 문제는 그 유형만 `rejected` 에 넣고 나머지는 계속한다(`not_found`·`bad_value`·`invalid`(제약·형상)·`ambiguous_name`·`other_recipe`·`frozen`·`duplicate_values`·`instances_invalid`). 결과의 `loaded[].status`:
+
+| 상태 | 조건 | 효과 |
+|---|---|---|
+| `created` | 같은 패밀리에 같은 이름의 유형이 없고 값이 같은 유형도 없다 | `family.register` 와 같은 `ftype` 행 + 유형 속성셋(이름 = 카탈로그 이름) |
+| `reused` | 같은 이름은 없지만 **값이 같은 유형이 다른 이름으로 이미 있다**(유형은 내용으로 id 가 정해진다) | 아무것도 만들지 않고 그 유형을 가리킨다(`as` = 그 유형의 이름). 한 카탈로그 안에서 값이 같은 두 이름도 하나가 된다 |
+| `unchanged` | 같은 이름·같은 레시피·같은 값 | 아무것도 쓰지 않는다(이력에도 남지 않는다) |
+| `skipped` | 같은 이름이 있고 값이 다른데 `on_exists=skip`(기본), 또는 같은 이름이 여럿 | 건너뜀 |
+| `overwritten` | 같은 이름이 하나 있고 값이 다른데 `on_exists=overwrite` | 유형 id 를 두고 `type_values` 를 새 값으로 바꾼다. 유형 속성셋을 새 값으로 맞추고 새 평가에 없어진 속성은 지운다(사용자가 따로 단 속성은 건드리지 않는다). **그 유형을 쓰는 인스턴스는 미리 새 값으로 다시 평가**한다(개구부 폭·높이·인스턴스 속성, 호스트 적합) |
+
+- 덮어쓰지 않는 경우(거절, 다른 유형은 계속): 인스턴스 하나라도 새 값을 받지 못하면(예: 새 높이가 호스트 벽 높이를 넘음) 그 유형 전체를 거절한다(`instances_invalid`, 아무것도 쓰기 전에 판정). 같은 이름이 여럿이면 `ambiguous_name`, 다른 레시피(내용·version)로 올라온 유형이면 `other_recipe`, 가져온(외래·분리) 유형이면 `frozen`, 새 값과 같은 값의 다른 유형이 있으면 `duplicate_values`.
+- 응답은 `counts`(상태별 개수·거절 수)와 앞부분(`loaded` 20개·`rejected` 8개, 넘으면 `truncated`)만 담는다. `dry_run` 은 기존 경로를 그대로 탄다(시험).
+- GUI: 동작 표 항목 `family.catalog`(`actions.json`).
+
+### 105.4 설계 근거
+- **유형 이름 = 식별자, 값 = 내용**: DoBIM 의 유형은 내용 주소라 "같은 이름의 유형을 값만 바꾼다"는 개념이 없었다. 덮어쓰기는 유형 id(IFC GlobalId)를 두고 값만 제자리에서 바꾸는 것이 Revit 의 "덮어쓰기와 매개변수 값 덮어쓰기"에 맞고, 인스턴스·일람표·도면이 그 id 로 이어진다. 대신 파생 id 의 유형이 다른 값을 가질 수 있게 되므로 `_content_tid` 가 파생 id 의 유형의 내용(레시피 해시·타입 값)이 같을 때만 재사용하도록 고쳤다(평소에는 파생 id 가 곧 내용이라 결과가 같고, 덮어쓴 뒤 옛 값으로 `register`·`place` 하면 새 유형을 만들며 거듭해도 같은 유형이 늘지 않는다: 대체 id 도 내용을 보고 재사용한다).
+- **열 오류는 전부 거절, 행 오류는 그 행만**: 열 하나를 조용히 빼고 유형을 만들면 값이 기본값으로 바뀐 틀린 유형이 된다(길이 단위를 빠뜨려 1000 배 틀리는 사고 포함). 그래서 열 문제는 아무것도 만들지 않고 알린다. 행 하나의 값 오류는 다른 행에 영향이 없어 그 유형만 거절한다. 추가 열은 `unknown: ignore` 로 명시해야 무시한다.
+- **평가는 고른 유형만, 목록은 전부**: `list` 는 모든 행을 평가해 쓸 수 없는 행을 미리 보이고(1000행 약 0.3~1.9초), `load` 는 고른 행만 평가한다.
+- 기존 유형 만들기 경로(`_make_type`·`_warn_same_id`·`_gate_recipe`)를 그대로 써서 카탈로그로 만든 유형이 `family.register` 로 만든 것과 같은 행이다(상태·파생·IFC 해시 같음: 시험).
+- 새 요소 종류·정의(`DoBIM_Defs`)·저장 형식은 없다: 유형은 기존 `ftype` 행이라 IFC 내보내기·가져오기·병합·되돌리기가 기존 경로를 탄다.
+
+### 105.5 IFC 매핑·하위호환
+- IFC 출력은 `family.register` 로 만든 유형과 같다(새 IFC 개체·속성 없음). 유형 이름은 `IfcDoorType`(IFC4)·`IfcDoorStyle`(IFC2X3) 등의 `Name`, 값은 유형 수준 속성셋. IFC4·IFC2X3 검증 오류 0(시험), 내보내기 → 가져오기 → 내보내기 바이트 같음, 가져온 프로젝트의 해시 3종이 원본과 같고 그 프로젝트에서 이어서 불러오면 같은 이름·값은 `unchanged`(시험). 덮어쓰기는 요소 행을 쓰므로 되돌리기·다시 하기가 한 번에 되돌린다.
+- **카탈로그를 쓰지 않은 프로젝트는 그대로다**: 읽기만 했거나 거절만 했거나 불러왔다가 되돌린 프로젝트의 해시·IFC4·IFC2X3 바이트·평면 SVG 가 처음과 같다(시험). 값이 같은 유형이 이미 있어 아무것도 만들지 않는 불러오기는 이력에도 남지 않는다. 기준 도면 `run_baseline.py --sheets` 183 파일이 main 0e145ed 와 바이트 같음.
+- 코드 변경 범위: `family/catalog.py`(새, 순수)·`commands_catalog.py`(새)·`commands_family.py`(`_content_tid` 내용 확인)·`commands.py`(모듈 등록 한 줄)·`s12-gui/gui/actions.json`. 레지스트리에 명령 2개가 더해진다(parity 예시 실행 대상 401개). 도면 경로 파일(`drawing.py`·`annot.py`·`scene.py`·`queries.py`·`kinds.py`·`drafting.py` 등)은 한 줄도 바꾸지 않았다: bench 는 생략한다(105.7).
+- 의도한 동작 변화(기존 시험 기준값을 바꾼 곳): 없다. 기존 시험은 한 줄도 고치지 않았다. 관찰되는 변화는 레지스트리의 명령 2개뿐이다.
+
+### 105.6 검증
+- 새 시험 `tests/test_w2_type_catalog.py`(함수 46개, 매개변수 포함 50건, 합성 데이터): 재현(카탈로그로 만든 유형 == `family.register` 로 만든 유형: 상태·파생·IFC 해시 같음, 새 요소 종류 없음)·순수 읽기 규칙(단위 환산 정확성(1.1 m = 1100.0 등)·머리글 오류 7가지·숫자 칸의 엄격함·정수·참거짓·CSV 따옴표/쉼표/줄바꿈/CRLF/빈 줄·행 오류 5가지·빈 머리글 칸·파일 전체 오류 5가지·인코딩(UTF-8·BOM·UTF-16 LE/BE·cp949 명시·거절)·상한)·`list`(환산한 값·프로젝트 불변·프로젝트 없이 실행·이름 정규화·없는 매개변수/인스턴스 매개변수/종류 불일치·unknown ignore·행 오류 계속·제약 평가·쪽 나누기·파일 읽기(BOM·UTF-16·cp949·옆 파일·경로 거부·상한)·인자 검사)·`load`(고른 유형만·빈 칸 기본값·단위 환산·거절 사유·열 오류 전부 거절·한 번의 실행 취소·다시 하기·dry_run·skip/unchanged·reused·overwrite(id 유지·속성 맞춤·인스턴스 다시 평가·처음부터 만든 것과 같음·인스턴스 불일치 거절·거절 사유 4가지·분리 유형)·덮어쓴 뒤 옛 값 재등록·응답 크기)·결과 고정(속성·일람표·평면 SVG 가 `family.register` 와 같음)·IFC4·IFC2X3 검증 오류 0·왕복·쓰지 않은 프로젝트 바이트 불변·저장 재열기·레지스트리·스키마·예시·동작 표.
+- 고친 기존 시험: 없음.
+- run-all 은 마지막 코드 커밋 cd1ec15(origin/main 0e145ed 기준)에서 한 번(2026-12-04 17:05 시작, 20:25 종료, 병행 실행 없음): s1-core 전체(test_slow 제외) 통과, test_slow 통과(C-4 회귀 코퍼스 기준값 그대로), parity 불일치 0·통과(커맨드 401개 전부 예시 실행: 새 명령 2개 포함), parity_g 통과, 로컬 외래 표본(test_foreign_drawings·test_foreign_occlusion) 저장소 밖 기준선과 같음, s10-headless 통과, 기준 도면 `run_baseline.py --sheets` 183 파일이 main 0e145ed 와 바이트 같음(`diff exit 0`). 실패·재시작 없이 한 번에 통과했다.
+- 탐색용(합격 기록 아님): 같은 코드 커밋에서 run-all 전에 전체 시험(test_slow 제외)과 parity·parity_g 를 한 번씩 돌려 통과를 확인했다(parity 401개 불일치 0).
+
+### 105.7 bench
+도면 경로 파일을 바꾸지 않아 bench 는 하지 않았다. 이 PR 이 바꾼 것은 새 파일(`family/catalog.py`·`commands_catalog.py`·시험), `commands.py` 의 import 한 줄, `commands_family.py` 의 `_content_tid`(유형 id 를 재사용하기 전에 내용이 같은지 확인), 동작 표 항목 1개뿐이다. `drawing.py`·`annot.py`·`scene.py`·`viewvg.py`·`viewref.py`·`viewplans.py`·`sheet*.py`·`drawing_export.py`·`drafting.py`·`dxf_export.py`·`queries.py`·`kinds.py`·`schedules.py`·`ifc_model.py`·`engine.py` 는 한 줄도 바꾸지 않았다. 새 명령은 읽기 전용(`family.catalog.list`) 또는 유형 행을 만드는 변경(`family.catalog.load`)이고 뷰·도면 생성 경로에서 호출되지 않는다. `_content_tid` 는 유형을 만드는 명령(`family.register`·`family.place`·`family.set_type`·`family.load_dir`·`family.catalog.load`)만 부르고 도면 계산 경로 밖이다. 그래서 기존 뷰 계산은 main 과 같은 코드를 같은 순서로 타고 선분 수·SVG 바이트·시간이 바뀔 수 없다. 근거: 기준 도면 183 파일이 main 과 바이트 같음, 카탈로그를 쓰지 않은 프로젝트의 평면 SVG 가 처음과 같음(시험), 변경 파일 목록(`git diff --stat origin/main...HEAD`). 산출 폴더의 `bench-skip-names.txt` 에 같은 근거를 적었다.
+
+### 105.8 한계(다음 PR)
+- 카탈로그 **내보내기**(`family.catalog.export`: 프로젝트의 현재 유형 -> 같은 형식 텍스트)와 GUI 유형 고르기 목록(체크박스 표)은 하지 않았다. 읽기·불러오기의 왕복 시험은 `list` 의 값 == `load` 가 만든 `type_values` 로 한다.
+- 면적·체적 머리글은 읽지만(단위 환산 포함) 레시피에 면적·체적 매개변수가 없어 레시피와 맞추면 늘 `kind_mismatch` 다. Revit 의 `FRACTIONAL_INCHES`·`FEET_FRACTIONAL_INCHES` 같은 분수 단위·`CURRENCY`·`FORCE` 등 다른 종류와 `URL`·`MATERIAL` 같은 참조형 매개변수는 모른다(알 수 없는 종류·단위 오류).
+- 카탈로그와 패밀리 파일의 같은 폴더 연결은 `path`(레시피 .json) 옆의 같은 이름 `.txt` 하나뿐이다. 여러 패밀리를 한 번에 불러오는 폴더 단위 읽기, 파일 대화상자, 패밀리를 불러올 때 카탈로그가 있으면 자동으로 고르게 하는 흐름은 GUI 의 몫이다.
+- `overwrite` 는 레시피를 바꾸지 않는다(같은 레시피로 올라온 유형의 값만). 다른 레시피·version 으로 올라온 유형은 거절한다. 유형 이름 바꾸기·복제·삭제 명령은 이번에도 없다(이름이 같은 유형을 덮어쓰는 길만 더했다).
+- 한 번에 100 유형까지, 응답은 앞부분만 보인다(모두 `counts` 에 있다). 이력(`history`)에는 인자의 `text` 가 그대로 남는다(512KB 까지).
+- 다음 PR 제안: IO-11 DXF 가져오기(링크 CAD, 2D 선만), 외래 `IfcMapConversion` 읽기(단위 환산 포함, 104.9), `family.catalog.export`.

@@ -216,7 +216,13 @@ def _content_tid(ctx, rhash: str, tv: dict) -> str:
         row = st.el[i]
         return row["kind"] == "ftype" and row.get("origin") == "authored"
 
-    if tid in st.el and _authored_type(tid):
+    def _same(i: str) -> bool:
+        """저작 타입이고 내용(레시피·타입 값)이 같은가. 평소에는 파생 id 가 곧 내용이라 첫 조건과 같다. 유형 카탈로그의 덮어쓰기(W2 마흔여섯 번째 PR)는
+        타입 값을 제자리에서 바꾸므로 파생 id 의 타입이 다른 값을 가질 수 있다: 그 id 를 재사용하면 안 된다."""
+        p = st.el[i]["params"]
+        return _authored_type(i) and p["recipe_hash"] == rhash and FE.canon(p["type_values"]) == key
+
+    if tid in st.el and _same(tid):
         return tid
     if ctx.eng.has_base:
         for other in sorted(st.by_kind.get("ftype", ())):
@@ -224,9 +230,11 @@ def _content_tid(ctx, rhash: str, tv: dict) -> str:
             if _authored_type(other) and p["recipe_hash"] == rhash and FE.canon(p["type_values"]) == key:
                 return other
     n = 0
-    while tid in st.el:   # 파생 id 가 비저작(분리·외래) 요소로 차 있다
+    while tid in st.el:   # 파생 id 가 비저작(분리·외래) 요소로 차 있거나 다른 값으로 덮어써졌다
         n += 1
         tid = ctx.det_id(f"{base}#{n}")
+        if tid in st.el and _same(tid):   # 앞서 이 내용으로 만든 대체 id 를 다시 쓴다(거듭 불러도 같은 타입이 늘지 않는다)
+            return tid
     return tid
 
 
