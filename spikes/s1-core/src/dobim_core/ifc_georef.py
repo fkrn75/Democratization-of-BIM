@@ -13,6 +13,10 @@
 표식이 없는 IfcMapConversion(외래 파일의 공유 좌표)은 건드리지 않는다: 행이 있어도 쓰지 않고 그대로 보존한다(coords.set 은 이때 거절한다).
 TrueNorth·RefElevation 은 처음 읽은 값(기준)을 기억해 행이 없어지거나 0 이 되면 기준으로 되돌린다(표식이 있거나 공유 좌표 정의가 실린 파일에서는 기준 = 없음:
 그 값은 DoBIM 이 쓴 것이다. IFC2x3 로 내보낸 파일은 IfcMapConversion 이 없어 정의로 알아본다).
+
+외래 지리 참조 읽기·채택(W2 마흔여덟 번째 PR, baseline.md 107절): describe 가 외래 IfcMapConversion·IfcProjectedCRS·TrueNorth·IfcSite 위경도를 mm·도로 읽는다(읽기만).
+채택(coords.adopt)은 공유 좌표 행(pcoords)만 만든다. 외래 IfcMapConversion 이 있는 동안 sync 는 아무것도 쓰지 않으므로(위 소유 규칙) 채택한 행은 IFC 에
+정의(DoBIM_Defs)로만 실리고 IfcMapConversion·TrueNorth·RefElevation 은 외래 값 그대로 남는다(중복이 없다).
 """
 from __future__ import annotations
 
@@ -115,6 +119,164 @@ def foreign(model) -> bool:
         model._geo = read_base(model)
         model._geo_sig = _NOT_YET
     return model._geo.foreign
+
+
+# ================================================================ 외래 지리 참조 읽기 (W2 마흔여덟 번째 PR, 104.9 후속)
+# 읽기만 한다: 파일·프로젝트 행을 바꾸지 않는다. 설계는 baseline.md 107절.
+ANGLE_TOL = 0.01     # 진북 방향과 IfcMapConversion X 축 방향이 이만큼(도) 넘게 다르면 경고한다
+SCALE_TOL = 1e-9     # 단위 환산 뒤 유효 배율이 1 과 이만큼(상대) 넘게 다르면 채택하지 못한다
+
+
+def unit_mm(unit) -> float | None:
+    """IfcNamedUnit(길이) 1 단위가 몇 mm 인가: SI 접두어가 있는 METRE·IfcConversionBasedUnit(INCH·FOOT 등). 길이 단위가 아니거나 환산할 수 없으면 None."""
+    if unit is None or not (unit.is_a("IfcSIUnit") or unit.is_a("IfcConversionBasedUnit")) or unit.UnitType != "LENGTHUNIT":   # 환산 계수를 아는 단위만(IfcContextDependentUnit 등은 모른다)
+        return None
+    if unit.is_a("IfcSIUnit") and unit.Name != "METRE":
+        return None
+    try:
+        import ifcopenshell.util.unit as uunit
+        s = float(uunit.get_named_unit_scale(unit)) * 1000.0
+    except Exception:
+        return None
+    return s if math.isfinite(s) and s > 0 else None
+
+
+def project_unit_mm(f) -> float | None:
+    """프로젝트 길이 단위(IfcUnitAssignment 의 LENGTHUNIT) 1 단위가 몇 mm 인가. 없거나 해석할 수 없으면 None."""
+    for ua in f.by_type("IfcUnitAssignment"):
+        for u in ua.Units or ():
+            if u.is_a("IfcNamedUnit") and u.UnitType == "LENGTHUNIT":
+                return unit_mm(u)
+    return None
+
+
+def _unit_name(unit) -> str | None:
+    if unit is None:
+        return None
+    if unit.is_a("IfcSIUnit"):
+        return f"{unit.Prefix or ''}{unit.Name}"
+    return getattr(unit, "Name", None)
+
+
+def _round6(v: float) -> float:
+    return round(v, 6) + 0.0
+
+
+def describe(model) -> dict:
+    """가져온 파일의 지리 참조(IfcMapConversion·IfcProjectedCRS·문맥 TrueNorth·IfcSite 위경도·RefElevation)를 mm·도로 환산해 보고한다(읽기만).
+    issues: 알림(note)·경고(warn)·오류(error: 읽을 수 없거나 채택할 수 없는 값). adopt = 채택하면 공유 좌표가 되는 값(채택할 수 있을 때만, 아니면 None)."""
+    from dobim_core import coords as PC
+    if model._geo is None:
+        model._geo = read_base(model)
+        model._geo_sig = _NOT_YET
+    st, f = model._geo, model.f
+    issues: list[dict] = []
+
+    def issue(level: str, code: str, msg: str) -> None:
+        issues.append({"level": level, "code": code, "message": msg})
+
+    pu = project_unit_mm(f)
+    out: dict = {"schema": f.schema, "length_unit_mm": pu, "map_conversion": None, "crs": None, "true_north": None, "site": None}
+    if pu is None:
+        issue("error", "length_unit", "프로젝트 길이 단위를 해석할 수 없다(IfcUnitAssignment 의 LENGTHUNIT 이 없거나 길이가 아니다)")
+    block = False           # 참이면 채택하지 못한다
+    map_angle = None
+    adopt = None
+    ms = sorted(f.by_type("IfcMapConversion"), key=lambda x: x.id())
+    if ms:
+        m = ms[0]
+        tgt = m.TargetCRS
+        mine = tgt is not None and tgt.is_a("IfcProjectedCRS") and tgt.Description == MARK
+        if len(ms) > 1:
+            issue("warn", "many_map_conversion", f"IfcMapConversion 이 {len(ms)}개 있다: 번호가 가장 작은 것만 읽는다")
+        if m.is_a("IfcMapConversionScaled"):
+            issue("error", "scaled", "IfcMapConversionScaled(축별 배율)는 채택할 수 없다")
+            block = True
+        mu_unit = getattr(tgt, "MapUnit", None) if tgt is not None else None
+        if mu_unit is not None:
+            mu = unit_mm(mu_unit)
+            if mu is None:
+                issue("error", "map_unit", "IfcProjectedCRS.MapUnit 을 길이 단위로 해석할 수 없다")
+                block = True
+        else:
+            mu = pu
+            issue("note", "map_unit_missing", "MapUnit 이 없어 프로젝트 길이 단위를 지도 단위로 본다")
+        scale = 1.0 if m.Scale is None else float(m.Scale)
+        ab = 1.0 if m.XAxisAbscissa is None else float(m.XAxisAbscissa)
+        orr = 0.0 if m.XAxisOrdinate is None else float(m.XAxisOrdinate)
+        eff = None if mu is None or pu is None else scale * mu / pu    # 모델 좌표 1 mm 가 지도 좌표에서 몇 mm 인가
+        if mu is None or eff is None:   # 지도 단위나 프로젝트 길이 단위를 모르면 mm 로 환산할 수 없다(원인은 위에서 오류로 알렸다)
+            block = True
+        if abs(scale - 1.0) > 1e-12:
+            issue("note", "scale", f"Scale={scale:g}" + ("" if eff is None else f": 단위 환산 뒤 유효 배율 {eff:.9g}"))
+        if eff is not None and abs(eff - 1.0) > SCALE_TOL:
+            issue("error", "scale_effective", f"단위 환산 뒤 유효 배율이 {eff:.9g}(1 이 아니다): 이동·회전만 다루는 공유 좌표로 채택할 수 없다")
+            block = True
+        if math.hypot(ab, orr) < 1e-12:
+            issue("error", "axis_zero", "XAxisAbscissa·XAxisOrdinate 가 모두 0 이다")
+            block = True
+        else:
+            map_angle = round(math.degrees(math.atan2(orr, ab)), 12) + 0.0
+        raw = {"eastings": m.Eastings, "northings": m.Northings, "orthogonal_height": m.OrthogonalHeight,
+               "x_axis_abscissa": m.XAxisAbscissa, "x_axis_ordinate": m.XAxisOrdinate, "scale": m.Scale}
+        mc: dict = {"owner": "dobim" if mine else "external", "raw": raw, "map_unit": _unit_name(mu_unit) if mu_unit is not None else None,
+                    "map_unit_mm": mu, "effective_scale": eff, "north_angle": map_angle}
+        if mu is not None:
+            vals = (m.Eastings * mu, m.Northings * mu, m.OrthogonalHeight * mu)
+            mc.update({"east": _round6(vals[0]), "north": _round6(vals[1]), "elevation": _round6(vals[2])})
+            if not all(math.isfinite(v) and abs(v) <= PC.LIMIT["east"] for v in vals):
+                issue("error", "range", "환산한 동·북·고도가 허용 범위(±1e12 mm)를 벗어난다")
+                block = True
+        out["map_conversion"] = mc
+        if tgt is not None:
+            out["crs"] = {"name": tgt.Name, "description": tgt.Description, "geodetic_datum": getattr(tgt, "GeodeticDatum", None),
+                          "vertical_datum": getattr(tgt, "VerticalDatum", None), "map_projection": getattr(tgt, "MapProjection", None),
+                          "map_zone": getattr(tgt, "MapZone", None)}
+        if mine:
+            issue("note", "dobim_own", "DoBIM 이 쓴 IfcMapConversion 이다(공유 좌표 행이 정본: coords.get)")
+        elif not block:
+            crs_name = tgt.Name if tgt is not None and PC.crs_ok(tgt.Name) else None
+            if tgt is not None and tgt.Name and crs_name is None:
+                issue("warn", "crs_name", "좌표계 이름이 길이·공백·제어 문자 규칙에 맞지 않아 채택에서 뺀다")
+            adopt = {"east": mc["east"], "north": mc["north"], "elevation": mc["elevation"], "north_angle": map_angle, "crs": crs_name}
+    # 문맥 TrueNorth: 외래 값만(DoBIM 이 쓴 값은 보고하지 않는다)
+    tn = st.base_dir if st.base_dir is not None else (st.our_dir if st.foreign else None)
+    if tn is not None:
+        r = [float(v) for v in tn.DirectionRatios]
+        if len(r) >= 2 and math.hypot(r[0], r[1]) >= 1e-12:
+            tn_angle = round(math.degrees(math.atan2(r[0], r[1])), 12) + 0.0
+            out["true_north"] = {"direction": r[:2], "north_angle": tn_angle}
+            if map_angle is not None:
+                d = (tn_angle - map_angle + 180.0) % 360.0 - 180.0
+                if abs(d) > ANGLE_TOL:
+                    issue("warn", "true_north_mismatch", f"문맥 TrueNorth 의 각({tn_angle:.6g}도)과 IfcMapConversion X 축에서 구한 각({map_angle:.6g}도)이 {abs(d):.4g}도 어긋난다(격자 북과 진북의 차이일 수 있다)")
+        else:
+            issue("error", "true_north", "문맥 TrueNorth 가 영벡터이거나 2차원 방향이 아니다")
+    # IfcSite: 위경도(도·분·초·백만분초 목록)·RefElevation
+    sites = sorted(f.by_type("IfcSite"), key=lambda x: x.id())
+    pick = next((s for s in sites if s.RefLatitude or s.RefLongitude or s.RefElevation is not None), sites[0] if sites else None)
+    if pick is not None:
+        if len(sites) > 1:
+            issue("note", "many_site", f"IfcSite 가 {len(sites)}개 있다: 위경도·고도가 있는 첫 대지만 읽는다")
+        site: dict = {"name": pick.Name}
+        for key, attr, lim in (("latitude", "RefLatitude", 90), ("longitude", "RefLongitude", 180)):
+            parts = getattr(pick, attr)
+            if parts:
+                entry: dict = {"raw": [int(v) for v in parts]}
+                try:
+                    entry["deg"] = PC.dms_to_deg(parts, lim)
+                except ValueError as ex:
+                    issue("error", attr.lower(), f"IfcSite.{attr}: {ex}")
+                site[key] = entry
+        ref = st.base_ref if (pick is model.site_root and not st.foreign) else pick.RefElevation
+        if ref is not None:
+            site["ref_elevation"] = None if pu is None else _round6(ref * pu)
+        if len(site) > 1:
+            out["site"] = site
+    out["issues"] = issues
+    out["adoptable"] = adopt is not None and not block
+    out["adopt"] = adopt if out["adoptable"] else None
+    return out
 
 
 def sync(model, want) -> bool:

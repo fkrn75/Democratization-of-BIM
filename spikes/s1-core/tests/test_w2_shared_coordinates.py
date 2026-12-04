@@ -749,5 +749,5 @@ def test_8_명령_스키마와_예시(vb):
         for ex in reg[n].examples:
             assert ok(vb.run(n, ex)) is not None
     assert ok(vb.run("commands.describe", {"name": "coords.set"}))["name"] == "coords.set"
-    assert any(a["id"] == "project.coords" and a["commands"] == ["coords.get", "coords.set", "coords.transform"] for a in json.loads(
+    assert any(a["id"] == "project.coords" and a["commands"][:3] == ["coords.get", "coords.set", "coords.transform"] for a in json.loads(
         (ROOT.parent / "s12-gui" / "gui" / "actions.json").read_text(encoding="utf-8"))["actions"])
