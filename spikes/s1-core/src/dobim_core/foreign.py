@@ -1129,6 +1129,16 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
             ok[eid] = parsed[eid]
         else:
             skip(eid, "프로젝트 단위 정의의 id 가 고정 id 가 아니다")
+    # 공유 좌표(W2 마흔다섯 번째 PR, COL-06): 프로젝트에 하나뿐이고 id 가 고정이다(coords.ID). 다른 id 의 정의는 어느 쪽이 원본인지 알 수 없어 되살리지 않는다
+    from dobim_core import coords as PCO
+    for eid in sorted(e for e, d in parsed.items() if d["kind"] == "pcoords"):
+        if eid == PCO.ID:
+            ok[eid] = parsed[eid]
+            from dobim_core import ifc_georef as GEO
+            if GEO.marked_differs(f, parsed[eid]["params"]):
+                plan.warnings.append("공유 좌표 정의와 파일의 IfcMapConversion 값이 다르다: 정의를 따르고 내보낼 때 정의 값으로 다시 쓴다(외부 도구에서 고친 IfcMapConversion 은 덮어쓴다)")
+        else:
+            skip(eid, "공유 좌표 정의의 id 가 고정 id 가 아니다")
     # 법정 면적 객체(W1 연장, ARC-36): 바닥면적 대상은 가리키는 레벨이 저작 레벨이어야 한다(평면 뷰와 같은 규칙). 레벨이 파일에 없으면 고아로 되살린다
     for eid in sorted(e for e, d in parsed.items() if d["kind"] == "larea"):
         lv = parsed[eid]["params"].get("level")
@@ -1386,6 +1396,8 @@ def plan_import(data: bytes) -> ImportPlan:
             plan.detached.append({"id": g, "reasons": ["의도를 투영할 수 없다"]})
             plan.warnings.append(f"{g}: 의도를 투영할 수 없다({type(ex).__name__}: {str(ex)[:60]}) → 분리됨(동결)")
     scratch.flush_rels()
+    from dobim_core import ifc_georef as GEO
+    GEO.mirror_true_north(f, scratch.f)   # 진북(공유 좌표, W2 마흔다섯 번째 PR)은 표현 문맥의 값이지 요소의 형상이 아니다: 파일의 값을 따라 비교한다
     want, have = Closure(scratch.f, scratch.infra), Closure(f, infra)
     for g in rows:
         typed = rows[g]["kind"] == "finst"

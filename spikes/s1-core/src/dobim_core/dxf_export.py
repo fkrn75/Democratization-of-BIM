@@ -184,12 +184,14 @@ class _Handles:
         return f"{self.n:X}"
 
 
-def render_dxf(sh, style: dict | None = None, model: dict | None = None, captions=()) -> tuple[bytes, dict]:
+def render_dxf(sh, style: dict | None = None, model: dict | None = None, captions=(), shared: tuple | None = None) -> tuple[bytes, dict]:
     """시트(sh.prims·sh.w·sh.h)를 DXF 바이트로 쓴다. 반환: (바이트, 요약).
 
     style: 이 시트가 쓴 선 굵기 체계(선 등급 -> (굵기, 색)). 없으면 drawing_export.STYLE.
     model: 뷰 하나를 모델 mm 실척으로 되돌릴 때 {"scale", "x0", "y1", "margin"}(drawing_export._frame 의 역변환). 없으면 용지 mm.
-    captions: 도면명으로 볼 문자(뷰 페이지의 제목 줄)."""
+    captions: 도면명으로 볼 문자(뷰 페이지의 제목 줄).
+    shared: 공유 좌표로 옮겨 쓴다(W2 마흔다섯 번째 PR, COL-06) (동 mm, 북 mm, 진북 각 도): 모델 mm 좌표를 coords.to_shared 와 같게 이동·회전하고 문자 회전각에 진북 각을 더한다.
+        model 일 때만 뜻이 있다(시트는 용지 좌표). 없으면 좌표·바이트가 이전과 같다."""
     from dobim_core import drawing_export as DX
     st = style or DX.STYLE
     style_rev = {(round(w, 3), c): cls for cls, (w, c) in st.items()}
@@ -205,6 +207,19 @@ def render_dxf(sh, style: dict | None = None, model: dict | None = None, caption
         Y = lambda v: H - v                      # noqa: E731
         k = 1.0
     caps = frozenset(captions)
+    rot_add = 0.0
+    if shared is not None and model:
+        from dobim_core import coords as PC
+        e0, n0, ang = shared
+        cs, sn = PC.axes(ang)
+        rot_add = float(ang)
+
+        def XY(x, y):   # 공유 좌표(coords.to_shared 와 같은 식)
+            mx, my = X(x), Y(y)
+            return e0 + mx * cs - my * sn, n0 + mx * sn + my * cs
+    else:
+        def XY(x, y):
+            return X(x), Y(y)
 
     # 1) 그림 요소 -> (층, 요소) 목록과 쓰인 파선 종류
     items: list[tuple[str, tuple]] = []
@@ -299,7 +314,7 @@ def render_dxf(sh, style: dict | None = None, model: dict | None = None, caption
         kind = p[0]
         if kind == "line":
             _, x0, y0, x1, y1, w, col, dash = p
-            a, b = (X(x0), Y(y0)), (X(x1), Y(y1))
+            a, b = XY(x0, y0), XY(x1, y1)
             head("LINE", layer, col, w, tuple(dash) if dash else None)
             E(100, "AcDbLine")
             for c_, v in ((10, a[0]), (20, a[1]), (30, 0.0), (11, b[0]), (21, b[1]), (31, 0.0)):
@@ -307,7 +322,7 @@ def render_dxf(sh, style: dict | None = None, model: dict | None = None, caption
             pts += [a, b]
         elif kind == "poly":
             _, pp, fill, w, col = p
-            q = [(X(x), Y(y)) for x, y in pp]
+            q = [XY(x, y) for x, y in pp]
             if len(q) < 2 or (not fill and not w):
                 skipped += 1
                 continue
@@ -323,12 +338,12 @@ def render_dxf(sh, style: dict | None = None, model: dict | None = None, caption
                     E(20, _f(y))
             pts += q
         elif kind == "mask":
-            q = [(X(x), Y(y)) for x, y in p[1]]
+            q = [XY(x, y) for x, y in p[1]]
             hatch(layer, "#ffffff", path_pts=q)
             pts += q
         elif kind == "circle":
             _, cx, cy, r, w, col, fill = p
-            c = (X(cx), Y(cy))
+            c = XY(cx, cy)
             if fill and fill.lower() != "#ffffff":
                 hatch(layer, fill, circle=(c[0], c[1], r * k))
             if w:
@@ -346,13 +361,13 @@ def render_dxf(sh, style: dict | None = None, model: dict | None = None, caption
             if not t.strip():
                 skipped += 1
                 continue
-            c = (X(x), Y(y))
+            c = XY(x, y)
             head("TEXT", layer, col)
             E(100, "AcDbText")
             for c_, v in ((10, c[0]), (20, c[1]), (30, 0.0), (40, size * k)):
                 E(c_, _f(v))
             E(1, t)
-            rot = (-float(ang)) % 360.0 if ang else 0.0
+            rot = ((-float(ang) if ang else 0.0) + rot_add) % 360.0
             if rot:
                 E(50, _f(rot))
             E(7, STYLE_BOLD if bold else STYLE_NAME)

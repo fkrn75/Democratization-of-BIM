@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: MPL-2.0
+"""공유 좌표·기준점 (W2 마흔다섯 번째 PR, COL-06).
+
+Revit 의 공유 좌표는 모델의 내부 원점이 측량(공유) 좌표계의 어디에 놓이는지를 이동(동·북)·고도·진북 회전각으로 정한다.
+요소의 내부 좌표는 바뀌지 않고, 표고·좌표 표시와 내보내기 좌표계(IFC)가 이 값을 쓴다. 이 모듈은 저장 규약·값 검사·좌표 변환(순수 계산)을 맡는다.
+명령은 commands_coords.py, IFC 에 싣는 일은 ifc_georef.py. ifcopenshell·파일·시각·난수를 쓰지 않는다.
+
+정의(내부 좌표 (x, y, z) mm -> 공유 좌표 (E, N, H) mm):
+    E = east  + x cos(θ) - y sin(θ)
+    N = north + x sin(θ) + y cos(θ)
+    H = elevation + z
+    θ = north_angle(도): 진북이 내부 좌표의 +y 에서 시계방향으로 θ 만큼 돌아 있다(대지 site.north_angle 과 같은 규약).
+    그래서 진북은 내부 좌표에서 (sin θ, cos θ) 방향이고, 공유 좌표의 동(E)축은 내부 좌표에서 (cos θ, -sin θ) 방향이다.
+    east·north·elevation 은 "내부 원점(0, 0, 0)의 공유 좌표"다(IfcMapConversion 의 Eastings·Northings·OrthogonalHeight 와 같은 뜻).
+
+저장(비 IFC 의도 요소 `pcoords`, family_id project.coords, 정의는 DoBIM_Defs 로 IFC 를 왕복한다):
+    params = {"name": "coords", "east"?: mm, "north"?: mm, "elevation"?: mm, "north_angle"?: 도, "crs"?: 좌표계 이름}
+    **기본 값(모두 0, 좌표계 이름 없음)과 다른 키만 있다**(정규형). 모두 기본이면 행이 없다: 공유 좌표를 쓰지 않은 프로젝트의 저장 바이트는 그대로다.
+    수는 모두 실수형(float)이고 0 이 아닌 것만 있다. 행 id 는 프로젝트마다 같은 고정 id(ID)라서 프로젝트당 하나뿐이다.
+"""
+from __future__ import annotations
+
+import hashlib
+from math import cos, isfinite, radians, sin
+
+NAME = "coords"
+FIELDS = ("east", "north", "elevation", "north_angle")
+LIMIT = {"east": 1e12, "north": 1e12, "elevation": 1e12, "north_angle": 360.0}   # 값의 절댓값 상한(mm·도). 측량 좌표 mm 값은 1e9(1,000,000 km) 안이면 충분하다
+CRS_MAX = 100          # 좌표계 이름 길이 상한(예: "EPSG:5186")
+DEFAULT = {"east": 0.0, "north": 0.0, "elevation": 0.0, "north_angle": 0.0, "crs": None}
+
+
+def _det_id(*parts) -> str:
+    """commands._det_id 와 같은 규칙(22자 id). 이 모듈이 commands 를 import 하지 않게 한 벌 둔다(시험이 같음을 확인한다)."""
+    alpha = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$"
+    n = int.from_bytes(hashlib.sha256("\x1f".join(parts).encode("utf-8")).digest()[:16], "big")
+    out = []
+    for _ in range(22):
+        out.append(alpha[n & 63])
+        n >>= 6
+    return "".join(reversed(out))
+
+
+ID = _det_id("pcoords", "project")   # 공유 좌표 행의 고정 id(프로젝트당 하나)
+
+
+# ================================================================ 값 검사 (kinds 가 부른다)
+def crs_ok(v) -> bool:
+    """좌표계 이름: 1~CRS_MAX 자, 제어 문자·짝 없는 서로게이트 없음(IFC 문자열로 실을 수 있어야 한다)."""
+    return (isinstance(v, str) and 1 <= len(v) <= CRS_MAX and v == v.strip()
+            and not any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in v))
+
+
+def params_error(p) -> str | None:
+    """pcoords 행 params 의 문제(없으면 None). 기본 값과 같은 키는 정규형이 아니라 거절한다."""
+    if not isinstance(p, dict) or p.get("name") != NAME or not set(p) <= {"name", *FIELDS, "crs"}:
+        return "pcoords 의 파라미터 이름이 다르다"
+    if len(p) == 1:
+        return "pcoords 는 기본과 다른 값이 하나 이상 있어야 한다(모두 기본이면 행이 없다)"
+    for k in FIELDS:
+        if k in p:
+            v = p[k]
+            if type(v) is not float or not isfinite(v) or abs(v) > LIMIT[k]:
+                return f"pcoords.{k} 값이 올바르지 않다"
+            if v == 0.0:
+                return f"pcoords.{k} 가 기본 값(0)과 같다(기본 값은 저장하지 않는다)"
+    if "crs" in p and not crs_ok(p["crs"]):
+        return "pcoords.crs 값이 올바르지 않다"
+    return None
+
+
+def params_of(values: dict) -> dict | None:
+    """값 {east, north, elevation, north_angle, crs} -> 저장 params(정규형). 기본과 같은 값은 뺀다. 모두 기본이면 None(행이 없다)."""
+    out = {"name": NAME}
+    for k in FIELDS:
+        v = float(values.get(k, 0.0))
+        if v != 0.0:   # -0.0 도 0 이라 뺀다
+            out[k] = v
+    if values.get("crs") is not None:
+        out["crs"] = values["crs"]
+    return out if len(out) > 1 else None
+
+
+def effective(params) -> dict:
+    """지금 값(행이 없으면 기본). 키가 없는 값은 기본이다."""
+    if params is None:
+        return dict(DEFAULT)
+    return {**DEFAULT, **{k: v for k, v in params.items() if k != "name"}}
+
+
+def of(g):
+    """그래프 질의 안에서 읽는 공유 좌표 params(행이 없으면 None). 행 입력을 읽으므로 설정이 바뀌면 이 값을 읽은 질의가 다시 계산된다."""
+    r = g.input(("el", ID))
+    return None if r is None else r["params"]
+
+
+# ================================================================ 좌표 변환 (순수 계산)
+def axes(angle: float) -> tuple[float, float]:
+    """회전각 θ(도) -> (cos θ, sin θ)."""
+    t = radians(angle)
+    return cos(t), sin(t)
+
+
+def to_shared(eff: dict, x: float, y: float, z: float | None = None):
+    """내부 좌표 -> 공유 좌표 (E, N, H|None)."""
+    c, s = axes(eff["north_angle"])
+    return (eff["east"] + x * c - y * s, eff["north"] + x * s + y * c, None if z is None else eff["elevation"] + z)
+
+
+def to_internal(eff: dict, e: float, n: float, h: float | None = None):
+    """공유 좌표 -> 내부 좌표 (x, y, z|None). to_shared 의 역이다."""
+    c, s = axes(eff["north_angle"])
+    dx, dy = e - eff["east"], n - eff["north"]
+    return (dx * c + dy * s, -dx * s + dy * c, None if h is None else h - eff["elevation"])
+
+
+def survey(params):
+    """도면 좌표 기호(spot_coord)가 쓰는 변환 (E0, N0, cos, sin) — drafting.survey_en 과 같은 모양. 이동·회전이 모두 0 이면 None(내부 좌표 그대로)."""
+    if params is None or not any(k in params for k in ("east", "north", "north_angle")):
+        return None
+    e = effective(params)
+    c, s = axes(e["north_angle"])
+    return (e["east"], e["north"], c, s)
+
+
+def true_north(angle: float) -> tuple[float, float]:
+    """진북의 내부 좌표 방향(단위 벡터): (sin θ, cos θ). IfcGeometricRepresentationContext.TrueNorth 의 값이다."""
+    t = radians(angle)
+    return sin(t), cos(t)
+

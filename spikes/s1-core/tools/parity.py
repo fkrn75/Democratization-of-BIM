@@ -112,6 +112,7 @@ _DCP1 = ("dcomp.place", {"id": F.DR1, "type": "기호", "view": F.V1, "at": [0, 
 _VS1 = ("view.style.set", {"id": F.V1, "style": "shaded"})   # 뷰 시각 스타일 예시의 준비(W2 마흔두 번째 PR, VIS-04): 설정한 뷰의 view.style.get 과 view.export 결과를 본다
 _UN1 = ("units.set", {"measure": "length", "unit": "ft", "decimals": 2, "symbol": True})   # 프로젝트 단위 예시의 준비(W2 마흔한 번째 PR, DATA-07): 설정한 뒤의 units.get 과 일람표 단위 결과를 본다
 _DF1 = ("annot.dim.format.set", {"id": F.DL1, "unit": "ft-in", "denom": 8})   # 치수 형식 덮어쓰기 예시의 준비(W2 마흔네 번째 PR): 치수 DL1 이 피트-인치 1/8" 를 쓴 뒤의 annot.dim.format.get 을 본다
+_CRD1 = ("coords.set", {"east": 210000000.0, "north": 450000000.0, "elevation": 35000.0, "north_angle": 12.5, "crs": "EPSG:5186"})   # 공유 좌표 예시의 준비(W2 마흔다섯 번째 PR, COL-06): 설정한 뒤의 coords.get 과 coords.transform 결과를 본다
 _GG1 = ("guidegrid.create", {"id": F.GG1, "name": "A3 격자 10", "spacing": 10})   # 안내 격자 예시의 준비(W2 마흔세 번째 PR, DOC-03): 격자 하나와 그것을 지정한 시트
 _GA1 = ("guidegrid.assign", {"grid": "A3 격자 10", "sheets": [F.SH1]})
 _SH2 = ("sheet.define", {"id": F.SH2, "name": "A-102 1층 평면 2", "views": [F.V1], "paper": "A3", "project_name": "예시 프로젝트", "sheet_number": "A-102", "date": "2026-01-01", "viewports": [{"view": F.V1, "at": [100, 60]}]})
@@ -196,7 +197,8 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "view.style.set": [_V1], "view.style.get": [_V1, _VS1],   # 뷰 시각 스타일(W2 마흔두 번째 PR, VIS-04)
        "guidegrid.set": [_GG1], "guidegrid.delete": [_V1, _SH1, _GG1, _GA1], "guidegrid.list": [_V1, _SH1, _GG1, _GA1], "guidegrid.assign": [_V1, _SH1, _GG1],
        "guidegrid.unassign": [_V1, _SH1, _GG1, _GA1], "sheet.viewport.align": [_V1, _SH1, _SH2, _GG1, _GA2],   # 시트 안내 격자·뷰포트 맞춤(W2 마흔세 번째 PR, DOC-03)
-       "annot.dim.format.set": [_V1, _DL1], "annot.dim.format.get": [_V1, _DL1, _DF1]}   # 치수 형식 덮어쓰기·피트-인치 분수(W2 마흔네 번째 PR, DATA-07 후속)
+       "annot.dim.format.set": [_V1, _DL1], "annot.dim.format.get": [_V1, _DL1, _DF1],   # 치수 형식 덮어쓰기·피트-인치 분수(W2 마흔네 번째 PR, DATA-07 후속)
+       "coords.get": [_CRD1], "coords.transform": [_CRD1]}   # 공유 좌표·기준점(W2 마흔다섯 번째 PR, COL-06)
 ERROR_CASES = [
     ("없는 커맨드", "no.such.command", {}, {}),
     ("스키마 오류(타입)", "wall.move", {"id": F.W1, "dx": "abc"}, {}),
