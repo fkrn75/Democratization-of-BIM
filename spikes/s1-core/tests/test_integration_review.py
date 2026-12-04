@@ -210,7 +210,7 @@ def test_r2e_파라미터_참조_표가_커맨드가_만든_모든_요소에서_
     finally:
         b.close()
     from dobim_core.kinds import ELEMENT_KINDS, param_ref_targets
-    assert {k for k, v in ELEMENT_KINDS.items() if any(r[2] for r in v.refs)} == {"dim", "tag", "finst", "draft", "wall", "roof", "railing", "beam", "foundation", "modelline", "modeltext"}   # 벽 wtype·지붕 rtype·난간 rltype·보 btype·기초 ftype <-> of_type(W2 일곱·여덟·열세·열다섯·스물아홉 번째 PR), 모델 선·문자 level <-> on_level(W2 서른세 번째 PR)
+    assert {k for k, v in ELEMENT_KINDS.items() if any(r[2] for r in v.refs)} == {"dim", "tag", "finst", "draft", "wall", "roof", "railing", "beam", "foundation", "modelline", "modeltext", "cadlink"}   # 벽 wtype·지붕 rtype·난간 rltype·보 btype·기초 ftype <-> of_type(W2 일곱·여덟·열세·열다섯·스물아홉 번째 PR), 모델 선·문자 level <-> on_level(W2 서른세 번째 PR), CAD 링크 view <-> annot_of(W2 마흔일곱 번째 PR: 새 종류가 이 표에 더해지는 의도한 변화)
     e = Engine(tmp_path / info["name"], "x", create=False)
     try:
         seen = set()

@@ -205,11 +205,11 @@ def draft_prims(sh: Sheet, items, tx, ty, scale):
     """2D 작도 그림 항목 -> 시트 그림 요소. 요소마다 그룹 "draft-<모양 종류>" 에 data-layer(층 이름, DXF 층이 된다)·data-id 를 붙인다."""
     cur = None
     for it in items:
-        if it[1] != cur:
+        if (it[1], it[2]) != cur:   # 요소 id 와 층이 바뀌면 새 묶음(한 요소는 한 층이라 이전과 같다. CAD 링크는 원본 층마다 묶음이 나뉜다: W2 마흔일곱 번째 PR)
             if cur is not None:
                 sh.end()
-            cur = it[1]
-            sh.begin(f"draft-{it[0]}", **{"data-layer": it[2], "data-id": cur})
+            cur = (it[1], it[2])
+            sh.begin(f"draft-{it[0]}", **{"data-layer": it[2], "data-id": cur[0]})
         k = it[0]
         if k == "line":
             sh.line(tx(it[5]), ty(it[6]), tx(it[7]), ty(it[8]), it[3], it[4])

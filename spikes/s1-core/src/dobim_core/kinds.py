@@ -18,6 +18,7 @@ from typing import Callable, NamedTuple
 
 from dobim_core import arcgeom as AG
 from dobim_core import beams as BM
+from dobim_core import cadlink as CL
 from dobim_core import coords as PCO
 from dobim_core import curtain as CW
 from dobim_core import detailcomp as DCP
@@ -2617,6 +2618,11 @@ def _dctype_params(p):
     return None
 
 
+def _cadlink_params(p):
+    """CAD 링크(W2 마흔일곱 번째 PR, IO-11): 값 검사는 cadlink.params_error 가 한다(선 데이터는 저장하지 않는다)."""
+    return CL.params_error(p)
+
+
 def _dlayer_params(p):
     return _check_fields("dlayer", p, {"name": layer_name_ok, "weight": lambda v: v in DRAFT_WEIGHTS,
                                        "linetype": lambda v: v in DRAFT_LINETYPES, "color": color_ok})
@@ -3257,6 +3263,8 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     ElementKind("pcoords", False, None, False, 5, _pcoords_params),
     # 안내 격자(W2 마흔세 번째 PR, DOC-03): 이름 있는 시트 격자(간격·범위). 시트가 guide_grid 로 가리킨다. 비 IFC 의도 요소(정의는 DoBIM_Defs). 시트(order 8)보다 먼저 만든다
     ElementKind("guidegrid", False, None, False, 5, _guidegrid_params),
+    # CAD 링크(W2 마흔일곱 번째 PR, IO-11): DXF 원본 참조(경로·해시·단위·정렬·보일 층)를 가진 뷰 전용 비 IFC 의도 요소. 뷰에 속한다(관계 annot_of, 뷰를 지울 때 함께 지운다). 정의는 DoBIM_Defs. 선 데이터는 저장하지 않는다
+    ElementKind("cadlink", False, None, False, 7, _cadlink_params, refs=(("view", "id", "annot_of"),), ref_kinds=(("view", ("view",)),)),
 )}
 
 NON_IFC_KINDS = frozenset(k for k, v in ELEMENT_KINDS.items() if not v.ifc)      # 신원·속성셋·재료가 없는 의도 요소(뷰 정의, 치수·태그)
@@ -3369,7 +3377,7 @@ REL_KINDS: dict[str, RelKind] = {r.name: r for r in (
     RelKind("hosts", _fs("wall"), _fs("door", "finst"), guard=("src", "dst"), violation="HOST_DELETED",
             message="호스트 벽이 지워졌는데 문이 그 벽에 놓여 있다"),
     RelKind("succ", _fs("wall"), _fs("wall"), dangling_ok=True),
-    RelKind("annot_of", _fs("dim", "tag", "draft"), _fs("view"), violation="VIEW_DELETED", message="주석이 속한 뷰가 지워졌다"),
+    RelKind("annot_of", _fs("dim", "tag", "draft", "cadlink"), _fs("view"), violation="VIEW_DELETED", message="주석이 속한 뷰가 지워졌다"),
     # 벽 -> 벽 유형(W2 일곱 번째 PR, ARC-11)도 같은 관계다(Revit 의 타입 지정)
     RelKind("of_type", _fs("finst", "wall", "roof", "railing", "beam", "foundation"), _fs("ftype", "walltype", "rooftype", "railtype", "beamtype", "fndtype"), violation="TYPE_DELETED", message="인스턴스의 패밀리 타입이 지워졌다"),
 )}

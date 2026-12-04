@@ -122,11 +122,11 @@ def draft_svg(data, tx, ty, scale) -> list[str]:
     out = ['<g id="drafts" stroke-linecap="round">']
     cur = None
     for it in items:
-        if it[1] != cur:
+        if (it[1], it[2]) != cur:   # 요소 id 와 층이 바뀌면 새 묶음(한 요소는 한 층이라 이전과 같다. CAD 링크는 원본 층마다 묶음이 나뉜다: W2 마흔일곱 번째 PR)
             if cur is not None:
                 out.append("</g>")
-            cur = it[1]
-            out.append(f'<g class="draft" data-id="{cur}" data-layer="{_esc(it[2])}">')
+            cur = (it[1], it[2])
+            out.append(f'<g class="draft" data-id="{cur[0]}" data-layer="{_esc(it[2])}">')
         k = it[0]
         if k == "line":
             out.append(f'<line x1="{tx(it[5]):.3f}" y1="{ty(it[6]):.3f}" x2="{tx(it[7]):.3f}" y2="{ty(it[8]):.3f}" stroke="{it[4]}" stroke-width="{it[3]:g}"/>')

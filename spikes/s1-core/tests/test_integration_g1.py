@@ -489,6 +489,9 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
         _ok(b.run("coords.set", {"east": 210000000.0, "north": 450000000.0, "elevation": 35000.0, "north_angle": 12.5, "crs": "EPSG:5186"}, project=p))   # 공유 좌표(W2 마흔다섯 번째 PR, COL-06): 공유 좌표 한 행
         _ok(b.run("guidegrid.create", {"name": "격자", "spacing": 10}, project=p))   # 시트 안내 격자(W2 마흔세 번째 PR, DOC-03): 격자 종류 한 행과 시트의 guide_grid 지정
         _ok(b.run("guidegrid.assign", {"grid": "격자", "sheets": [F.SH1]}, project=p))
+        from dobim_core import commands_cad
+        (tmp_path / "cad-example.dxf").write_text(commands_cad.EXAMPLE_DXF, encoding="utf-8")   # CAD 링크(W2 마흔일곱 번째 PR, IO-11): 뷰에 속한 링크 한 행(원본 DXF 는 작업 폴더에 있다)
+        _ok(b.run("cad.link", {"view": F.V1, "path": "cad-example.dxf"}, project=p))
     finally:
         b.close()
     eng = Engine(tmp_path / p, "t", create=False)

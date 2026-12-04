@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from math import atan2, ceil, cos, degrees, hypot, radians, sin, sqrt
 
+from dobim_core import cadlink as CL
 from dobim_core import detailcomp as DCP
 from dobim_core import drawing as D
 from dobim_core import kinds as K
@@ -697,6 +698,7 @@ def view_drafts(g, v):
     """뷰에 속한 2D 요소의 그림 항목(마스킹 영역 먼저, 그다음 요소 id 순). 2D 요소가 없으면 빈 값.
     마스킹 영역을 먼저 내야 다른 2D 요소는 가리지 않고 모델 선만 가린다(모델 선은 2D 요소보다 먼저 그린다)."""
     ids = []
+    cads = []
     own = Q.rel_in(g, "annot_of", v)
     vr = Q.el(g, v)
     if vr is not None and "dependent_of" in vr["params"]:   # 종속 뷰(W2 서른 번째 PR): 부모의 2D 작도 중 자르기 안에 걸리는 것을 더한다
@@ -706,9 +708,62 @@ def view_drafts(g, v):
         r = Q.el(g, a)
         if r is not None and r["kind"] == "draft":
             ids.append((r["params"]["shape"] != "mask", a))
+        elif r is not None and r["kind"] == "cadlink":   # CAD 링크(W2 마흔일곱 번째 PR, IO-11): 링크가 없으면 이 가지는 아무 일도 하지 않는다
+            cads.append(a)
     out = []
-    for _, a in sorted(ids):
-        out.extend(g.q(draft_items, a))
+    ids.sort()
+    for flag, a in ids:
+        if flag:
+            break
+        out.extend(g.q(draft_items, a))   # 마스킹 영역이 먼저(아래 모델 선만 가린다)
+    for a in sorted(cads):   # 밑그림(CAD 링크)은 마스킹 다음, 다른 2D 요소 아래
+        out.extend(g.q(cad_items, a))
+    for flag, a in ids:
+        if flag:
+            out.extend(g.q(draft_items, a))
+    return tuple(out)
+
+
+def cad_state(g, d):
+    """CAD 링크 하나의 원본 상태 (상태, 설명). 링크 행(rev 포함)이 바뀔 때 다시 본다. 파일은 읽은 결과를 프로세스 안에서 재사용한다(cadio.load).
+    작업 폴더는 그래프 입력을 읽는 엔진의 것이다."""
+    row = Q.el(g, d)
+    if row is None or row["kind"] != "cadlink":
+        return ("missing", "CAD 링크가 없다")
+    st, why, _cad = CL.file_state(g.inputs.eng.workspace, row["params"])
+    return (st, why)
+
+
+def cad_items(g, d):
+    """CAD 링크 하나의 그림 항목(뷰 좌표). 원본 상태가 ok 가 아니면 비어 있다(뷰에 경고는 view_cad_status 가 알린다)."""
+    row = Q.el(g, d)
+    if row is None or row["kind"] != "cadlink" or g.q(cad_state, d)[0] != "ok":
+        return ()
+    p = row["params"]
+    vr = Q.el(g, p["view"])
+    if vr is None or vr["kind"] != "view":
+        return ()
+    cad = CL.file_state(g.inputs.eng.workspace, p)[2]
+    if cad is None:
+        return ()
+    eff = PC.effective(PC.of(g)) if p["align"] == "shared" else None   # 공유 좌표 설정이 바뀌면 이 링크만 다시 그린다
+    lays = dict(g.q(draft_layers))
+
+    def style(lay):
+        w, lt, col = lays.get(lay, DEFAULT_STYLE)
+        return WEIGHT_MM[w], LINETYPE_MM[lt], col
+    return CL.items(d, p, cad, float(vr["params"]["scale"]), eff, style, dash_path, arc_points)[0]
+
+
+def view_cad_status(g, v):
+    """뷰의 CAD 링크 중 원본을 못 쓰는 것 ((링크 id, 이름, 경로, 상태, 설명), ...) 을 id 순으로. 없으면 빈 값."""
+    out = []
+    for a in sorted(Q.rel_in(g, "annot_of", v)):
+        r = Q.el(g, a)
+        if r is not None and r["kind"] == "cadlink":
+            st, why = g.q(cad_state, a)
+            if st != "ok":
+                out.append((a, r["params"]["name"], r["params"]["path"], st, why))
     return tuple(out)
 
 
@@ -725,4 +780,4 @@ def item_points(it) -> list:
 
 
 # 뷰를 지우면 뷰에 딸린 질의 노드를 치운다(drawing.forget_views 가 이 집합을 본다). 공용 파일(drawing.py)을 고치지 않으려고 여기서 늘린다
-D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({view_drafts})
+D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({view_drafts, view_cad_status})

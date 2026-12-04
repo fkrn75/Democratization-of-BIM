@@ -162,7 +162,7 @@ def _fresh_id(ctx, a, kind):
     if _in_split_history(ctx, a.id):   # 지워진 벽의 id 를 다시 쓰면 분할 이력을 따라가는 참조가 엉뚱한 새 벽을 가리킨다
         raise DobimError("CONSTRAINT", f"벽 분할 이력에 쓰인 id 라 다시 쓸 수 없다: {a.id}", path="/id",
                          hint="새 id 를 쓰거나 생략하세요")
-    if kind in ("view", "dim", "tag", "sheet", "grid", "draft", "revision", "vtemplate", "larea", "opening", "wallsweep", "borg", "guidegrid") and ctx.external_def(a.id):   # 가져온 파일에 되살리지 않은 외부 정의가 이 id 로 있다
+    if kind in ("view", "dim", "tag", "sheet", "grid", "draft", "revision", "vtemplate", "larea", "opening", "wallsweep", "borg", "guidegrid", "cadlink") and ctx.external_def(a.id):   # 가져온 파일에 되살리지 않은 외부 정의가 이 id 로 있다
         ctx.warn(f"가져온 파일에 이 id 의 {kind} 정의가 되살려지지 않은 채 남아 있다: 새 정의가 그 속성을 덮어쓴다(지우거나 되돌리면 원래 정의가 돌아온다)")
     return a.id
 
@@ -4793,6 +4793,15 @@ def _warn_fsym(ctx, vid) -> None:
                  "(문: 왼쪽 외여닫이, 창: 칸 하나)로 그렸다. IFC 의 방식 값을 확인하라")
 
 
+def _warn_cad(ctx, vid) -> None:
+    """원본을 못 쓰는 CAD 링크(없음·바뀜·못 읽음·작업 폴더 밖)가 있으면 그 링크를 그리지 않았다고 알린다(W2 마흔일곱 번째 PR, IO-11). 링크가 없는 프로젝트는 바로 돌아온다."""
+    if not ctx.st.by_kind.get("cadlink"):
+        return
+    from dobim_core import drafting as DRF
+    for _id, name, path, st, why in ctx.g.q(DRF.view_cad_status, vid):
+        ctx.warn(f"CAD 링크 '{name}'({path})를 그리지 않았다[{st}]: {why}" + (" - cad.reload 로 원본을 다시 읽으세요" if st == "stale" else ""))
+
+
 def _render_view(ctx, vid, detail=False, hidden=False, hier=False):
     """뷰의 선분·채움·기준선(레벨)·제목을 내보내기용 데이터로 묶는다. detail 이면 큰 축척(1:50 이하) 상세 선을 더한다(SC-09).
     hier 이면 비내력벽(LoadBearing 거짓)의 절단선을 "cutn" 등급으로 나눈다(LN-04, 선 굵기 위계).
@@ -4821,6 +4830,7 @@ def _render_view_plain(ctx, vid, detail=False, hidden=False, hier=False):
         lines = lines + ctx.g.q(D.view_hidden_lines, vid)
     _warn_omitted(ctx, ctx.g.q(D.view_omitted, vid))
     _warn_fsym(ctx, vid)
+    _warn_cad(ctx, vid)
     return {"type": p["type"], "name": p["name"], "scale": p["scale"], "lines": lines, "fills": ctx.g.q(D.view_fills, vid),
             "datums": levels, "annots": ctx.g.q(AN.view_annots, vid) + ctx.g.q(D.site_dims, vid) + ctx.g.q(D.view_dims, vid), "labels": ctx.g.q(D.view_labels, vid),
             **_drafts_of(ctx, vid), **_mode_of(p)}
@@ -4845,6 +4855,7 @@ def _render_view_vg(ctx, vid, p, levels, vgd, detail, hidden):
         lines = lines + ctx.g.q(D.view_hidden_lines, vid)
     _warn_omitted(ctx, ctx.g.q(D.view_omitted, vid))
     _warn_fsym(ctx, vid)
+    _warn_cad(ctx, vid)
     annots = tuple(it for it in ctx.g.q(AN.view_annots, vid) + ctx.g.q(D.site_dims, vid) + ctx.g.q(D.view_dims, vid) if VG.annot_kind(it) not in hid)
     items = vitems + (() if "draft" in hid else ctx.g.q(DRF.view_drafts, vid))
     out = {"type": p["type"], "name": p["name"], "scale": p["scale"], "lines": lines, "fills": fills, "datums": levels, "annots": annots, "labels": labels, **_mode_of(p)}
@@ -6308,6 +6319,8 @@ def ifc_export(ctx, a: IfcExport):
         _drop_snapshot(p, snap, ctx.eng.workspace)   # 쓰지 못했으면 방금 만든 스냅숏은 필요 없다(재시도마다 쌓이지 않게)
         raise
     out = {"path": p.name, "bytes": p.stat().st_size, "rev": ctx.eng.rev, "snapshot": snap}
+    if ctx.st.by_kind.get("cadlink"):   # CAD 링크(W2 마흔일곱 번째 PR, IO-11): 링크 정의는 DoBIM_Defs 로 왕복하지만 CAD 선은 IFC 도형이 아니다. 링크가 없으면 응답은 이전과 같다
+        ctx.warn(f"CAD 링크 {len(ctx.st.by_kind['cadlink'])}개의 선은 IFC 에 싣지 않았다(IFC 에 대응하는 표현이 없다): 링크 정의(경로·해시·단위·정렬·층)만 DoBIM_Defs 로 왕복한다")
     if remapped:   # 무효한 GlobalId 가 없으면 응답은 이전과 같다(있으면 경고 한 줄만 더한다: 응답 키는 그대로)
         ctx.warn(f"첫 글자가 0~3 이 아닌 id {remapped}개는 IFC GlobalId 로 무효라 파일에서는 유효한 값으로 바꿔 썼다. 원래 id 는 IfcProject 의 "
                  f"{GI.IDMAP_PSET} 에 있고 ifc.import 가 되돌린다. 새 요소 id 는 첫 글자를 0~3 으로 쓰세요")
@@ -6474,3 +6487,4 @@ from dobim_core import commands_vstyle  # noqa: E402,F401   뷰 시각 스타일
 from dobim_core import commands_guidegrid  # noqa: E402,F401   시트 안내 격자·뷰포트 맞춤(W2 마흔세 번째 PR, DOC-03)
 from dobim_core import commands_coords  # noqa: E402,F401   공유 좌표·기준점(W2 마흔다섯 번째 PR, COL-06)
 from dobim_core import commands_catalog  # noqa: E402,F401   패밀리 유형 카탈로그(W2 마흔여섯 번째 PR, FAM-11)
+from dobim_core import commands_cad  # noqa: E402,F401   DXF 가져오기·링크 CAD(W2 마흔일곱 번째 PR, IO-11)
