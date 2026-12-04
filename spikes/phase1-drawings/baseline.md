@@ -4842,3 +4842,74 @@ Revit 프로젝트 단위의 길이 형식에는 피트-인치(`6' - 4 1/2"`)와
 - 덮어쓰기는 치수 요소마다 정한다: 치수 유형(여러 치수가 한 형식을 공유하고 유형을 고치면 따라 바뀌는 구조)과 연속·기준선 묶음 전체에 한 번에 적용하는 입력은 없다. 템플릿·파일 사이 복사도 없다.
 - 이번에도 따르지 않는 표시: 대지·계단 상세·구역 라벨(`drawing._fmt_mm`)·표고(`EL+3000`)·좌표·경사 기호·글로벌 매개변수·키 일람표 값·`assembly.list` 의 `units`·GUI 속성 표시(100.10 과 같다. 새 단위를 설정해도 그 표시는 이전 형식이다).
 - 다음 PR 제안: 와이어프레임 숨은 선 계산 가속(101절 남은 것), 뷰포트 원점 고정 저장·어긋남 점검(102절 남은 것), 대지·계단 상세·표고·좌표 문자의 단위 적용, 일람표 필드별 서식.
+
+## 104. W2 마흔다섯 번째 PR: 공유 좌표·기준점 COL-06 — 내부 원점의 공유 좌표(동·북·고도)·진북 각·좌표계 이름, IFC4 IfcMapConversion·TrueNorth, DXF 공유 좌표 옵션 (2026-12-04, 브랜치 phase2/w2-shared-coordinates)
+
+Revit 의 공유 좌표는 내부 원점이 측량(공유) 좌표계의 어디에 놓이는지를 이동(동·북)·고도·진북 회전각으로 정한다. 요소의 내부 좌표는 바뀌지 않고, 표고·좌표 표시와 내보내기 좌표계(IFC·DXF), 링크 모델 배치가 이 값을 쓴다. 요구 원본은 revit-feature-gap.md 의 COL-06(이전 상태 "없음"). 먼저 확인한 내용: 요구 원본 표의 상태 칸은 오래됐다(ARC-39·ARC-42·ARC-45·VIEW-18 등이 이미 91~95절에 있다). 레지스트리와 baseline 1~103절에 프로젝트 단위의 공유 좌표 설정은 없었다. 있었던 것은 대지 요소의 선택 속성 `survey [E, N]`·`north_angle`(36절, ANN-04)로, 좌표 기호(`spot_coord`)만 읽고 IFC 에는 의도(DoBIM_Intent)로만 실린다(IfcMapConversion·TrueNorth 는 없다). 그래서 FAM-11·IO-11 로 넘어가지 않고 이 주제로 한다. 시험은 `tests/test_w2_shared_coordinates.py`(합성 데이터). 이번 PR 은 기준점 설정과 좌표 변환 질의(기능 1), IFC4·IFC2X3 내보내기 적용과 왕복·좌표 기호(기능 2), DXF 공유 좌표 옵션(기능 3, 둘 중 하나)을 한다. 외래 IFC 의 IfcMapConversion 읽기는 하지 않고 104.9 에 남겼다.
+
+### 104.1 기존 규약 조사 (코드 확인)
+- 대지(`site`): `north_angle`(정북이 도면 위에서 시계방향으로 몇 도, 기본 0)·선택 `survey [E, N]`(프로젝트 원점의 측량 좌표 mm)·`elevation`(대지 표고, 하위 `IfcSite.RefElevation`). `drafting.site_survey` 가 좌표 기호에서만 읽는다(`E = E0 + x cos θ - y sin θ`, `N = N0 + x sin θ + y cos θ`). 표고 기호(`EL+3000`)는 내부 z 그대로, 레벨의 `IfcBuildingStorey.Elevation` 도 내부 z 다.
+- IFC 내보내기: 하나뿐인 Model 문맥(`IfcGeometricRepresentationContext`, `TrueNorth` 비어 있음)과 뼈대 `IfcSite`(`RefElevation`·`RefLatitude`·`RefLongitude` 비어 있음). `IfcMapConversion`·`IfcProjectedCRS` 는 쓰지 않는다. 뼈대 판정은 비형상 속성을 보지 않는다(architecture.md 129행).
+- IFC 가져오기: `IfcMapConversion`·`TrueNorth` 를 읽지 않는다. 외래 파일에 있으면 파일을 그대로 이어받아 보존한다(`_open_base`). 다만 진북이 표현 문맥(Model 문맥의 `TrueNorth`)에 실려 있으면 의도 요소의 형상 클로저 비교(`Closure`)가 그 문맥까지 펼쳐 보므로, 의도가 있는 파일에 `TrueNorth` 가 있으면 요소가 "들어온 형상이 의도의 투영과 다르다"로 분리(동결)된다(재현: main 에서 DoBIM IFC 의 문맥에 `TrueNorth` 만 더해 가져오면 요소 5개가 분리됨, `check-main-truenorth.py`). 이번에 고쳤다(104.6).
+- DXF: 뷰 내보내기는 모델 mm 실척 내부 좌표(`$INSUNITS` 4 = mm). 좌표 변환 옵션은 없었다.
+
+### 104.2 정의·저장 모양
+| 항목 | 규칙 |
+|---|---|
+| 공유 좌표 | 내부 좌표 (x, y, z) mm -> `E = east + x cos θ - y sin θ`, `N = north + x sin θ + y cos θ`, `H = elevation + z`. `east`·`north`·`elevation` = 내부 원점(0, 0, 0)의 공유 좌표(`IfcMapConversion` 의 Eastings·Northings·OrthogonalHeight 와 같은 뜻), θ = `north_angle` |
+| 진북 각 | 진북이 내부 +y 에서 시계방향으로 θ 도(-360~360). **대지 `north_angle` 과 같은 규약**이라 같은 값이면 같은 좌표 기호 값이 나온다(시험). 진북은 내부 좌표에서 (sin θ, cos θ), 공유 좌표의 동(E)축은 내부 좌표에서 (cos θ, -sin θ) 방향이다 |
+| 좌표계 이름 | 자유 글 1~100 자(예: `EPSG:5186`), 앞뒤 공백·제어 문자 없음. 좌표계 해석(투영 변환)은 하지 않는다 |
+| 저장 | 새 비 IFC 의도 요소 `pcoords`(family_id `project.coords`, 고정 id `coords.ID`, 프로젝트당 하나): `params = {"name": "coords", "east"?, "north"?, "elevation"?, "north_angle"?, "crs"?}`. **기본 값(모두 0, 이름 없음)과 다른 키만 있다**(정규형): 모두 기본이면 행이 없다. 수는 실수형만, 범위 ±1e12(각은 ±360). 행 검사(`kinds._pcoords_params` → `coords.params_error`)가 정규형·범위·이름을 본다 |
+| 영향 | 요소의 내부 좌표와 계산은 바뀌지 않는다(시험: 설정 전후 요소 행·일람표·SVG·DXF 바이트 같음). 표시·내보내기만 이 값을 쓴다 |
+
+### 104.3 명령 (레지스트리 3개, 그룹 `project.coords`, CLI·MCP 같음, `tools/parity.py` 준비 `_CRD1`)
+- `coords.get`(설정·기본 여부·진북 방향·동쪽 축 방향·`external`(가져온 파일에 외부 IfcMapConversion 이 있는가))·`coords.set`(`east`·`north`·`elevation`·`north_angle`·`crs` 를 바꾸거나 `reset` 으로 기본으로. 빈 `crs` 는 이름을 지움. 같은 설정은 쓰지 않고 `changed: false`. 모두 기본이 되면 행을 지움. 범위 밖·모순 입력은 거절. 되돌리기·다시 하기·병합·`dry_run` 은 기존 경로를 그대로 탄다)·`coords.transform`(점 [x, y(, z)] 1~1000 개를 내부 -> 공유(`to: shared`) 또는 거꾸로(`internal`), 소수 6 자리. 설정이 없으면 같은 값). GUI: 동작 표 항목 `project.coords`.
+
+### 104.4 IFC 매핑(스키마로 확인)
+- ifcopenshell 0.9.0.post1 의 IFC4·IFC2X3 선언을 읽어 확인(schema-check.txt): **IFC4** 에는 `IfcMapConversion`(SourceCRS·TargetCRS·Eastings·Northings·OrthogonalHeight 필수, XAxisAbscissa·XAxisOrdinate·Scale 선택)·`IfcProjectedCRS`(Name 필수, Description·GeodeticDatum·VerticalDatum·MapProjection·MapZone·MapUnit 선택)·`IfcCoordinateReferenceSystem`·`IfcCoordinateOperation` 이 있고, 두 스키마 모두 `IfcGeometricRepresentationContext.TrueNorth`(선택 IfcDirection)와 `IfcSite.RefElevation`·`RefLatitude`·`RefLongitude` 가 있다. **IFC2X3** 에는 이름에 map·crs·coordinate reference·georef·projected·easting·northing 이 든 엔티티가 없다(`IfcMapConversion` 계열은 IFC4 전용). buildingSMART 의 속성셋 ePSet_MapConversion 은 EXPRESS 스키마가 아니라 선언으로 확인할 수 없어 쓰지 않는다.
+- 규칙: IFC4 는 Model 문맥을 SourceCRS 로 하는 `IfcMapConversion`(Eastings = east, Northings = north, OrthogonalHeight = elevation, XAxisAbscissa = cos θ, XAxisOrdinate = sin θ, Scale 없음 = 1)과 `IfcProjectedCRS`(Name = 좌표계 이름, 없으면 필수 속성이라 `UNSPECIFIED`, Description = `DoBIM shared coordinates` 표식, MapUnit 없음 = 프로젝트 길이 단위 mm)를 싣는다. θ 가 0 이 아니면 문맥의 `TrueNorth` = (sin θ, cos θ), 고도가 0 이 아니면 뼈대 `IfcSite.RefElevation` = elevation. cos·sin 은 소수 12 자리로 맞춰 잡음(`6e-17`)과 `-0.0` 을 없앤다. **IFC2X3** 은 `IfcMapConversion`·`IfcProjectedCRS` 를 빼고(`ifc.export` 의 `losses` 에 `IfcMapConversion` 으로 알림) `TrueNorth`·`RefElevation` 은 두 스키마에 같은 이름이라 그대로 남는다. 동·북 이동과 좌표계 이름은 두 스키마 모두 기존 비 IFC 정의 왕복(`DoBIM_Defs` 의 `pcoords` 정의 JSON)이 싣는다.
+- 소유 규칙(결과가 (기준 파일, 행)의 함수가 되도록): 표식이 있는 `IfcMapConversion` 은 DoBIM 이 쓴 것이라 행이 맞춘다(행이 없어지면 지운다. `TrueNorth`·`RefElevation` 은 처음 읽은 값으로 되돌린다: 표식이 있는 파일에서는 없음). **표식이 없는 `IfcMapConversion`(외래 파일의 공유 좌표)은 건드리지 않는다**: 내보내기에서 값 그대로 남고(`TargetCRS` 의 Description 같은 외부 값 포함), `coords.set` 은 외부 값을 덮어쓰게 되므로 거절하고, `coords.get` 의 `external` 이 참이다. 외래 `TrueNorth`(IfcMapConversion 없이 문맥에만)는 설정하면 덮어쓰고 기본으로 되돌리면 그 값으로 돌아간다(시험).
+- 가져오기: DoBIM 이 내보낸 IFC 는 정의(`pcoords`, 고정 id·변조 검사)로 되살린다. 표식이 있는 `IfcMapConversion` 을 외부에서 고쳐 정의와 값이 다르면 경고하고 정의를 따른다(내보낼 때 정의 값으로 다시 쓴다). 고정 id 가 아닌 정의·변조·정규형 밖의 값은 되살리지 않는다. 가져오기의 형상 클로저 비교는 문맥의 `TrueNorth` 를 파일 값에 맞춰 비교한다(104.1: 이전에는 `TrueNorth` 만으로 요소가 분리됐다).
+- IFC 출력 변화: 공유 좌표를 설정하면 `IfcMapConversion`·`IfcProjectedCRS`(·`IfcDirection`)·`DoBIM_Defs` 정의 하나가 더해지고 `TrueNorth`·`RefElevation` 이 채워진다(의도한 변화). **설정하지 않은(그리고 켰다 끈) 프로젝트의 IFC4·IFC2X3 는 바이트까지 같다**(시험·`cmp-coords.py`). 의미 해시(`ifc_hash`)에는 `IfcMapConversion`·`IfcProjectedCRS` 를 더했다(없으면 아무것도 더하지 않아 해시 그대로). IFC4·IFC2X3 검증 오류 0, 가져오기 왕복 해시·바이트 같음(설정 → 내보내기 → 가져오기 → 다시 내보내기 바이트 같음, 가져온 프로젝트에서 기본으로 되돌리면 처음 IFC 바이트). 되돌리기·다시 하기: 되돌리면 처음 IFC 바이트, 다시 하면 같은 해시(STEP 번호는 이력에 따라 다를 수 있다).
+
+### 104.5 도면·DXF 적용
+- 좌표 기호(`spot_coord`, 평면·배치도): **대지의 `survey` > 프로젝트 공유 좌표 > 내부 좌표**. 프로젝트 공유 좌표에 이동·회전이 하나도 없으면(고도·이름만) 내부 좌표 그대로다(`coords.survey`). 증분 그래프 == 전체 계산(시험: 설정·되돌리기마다). 표고 기호(`EL+…`)·시트 방위표(대지 정북 각)는 이번에 따르지 않는다(104.9).
+- DXF: `view.export` 의 새 선택 인자 `coords`(`internal` 기본 | `shared`, DXF 만). `shared` 면 모델 mm 좌표를 `coords.to_shared` 와 같은 식으로 이동·회전하고(선·폴리선·원 중심·해치·문자 기준점) 문자 회전각에 진북 각을 더한다. 반지름·문자 높이·선 굵기는 그대로, `$INSUNITS`(mm) 는 바꾸지 않는다. 옵션을 주지 않으면(설정이 있어도) 바이트가 같다. 공유 좌표가 없으면 `shared` 를 줘도 같다. DXF 가 아닌 형식에 `shared` 는 거절(`CONSTRAINT`). 2D DXF 라 고도는 쓰지 않는다(z = 0).
+
+### 104.6 하위호환·기준 변화
+- 저장 형식: 새 요소 종류 1개(`pcoords`, 쓸 때만), 새 커맨드 3개, `view.export` 의 선택 인자 `coords`(기본 `internal`), 동작 표 항목 1개. 공유 좌표를 쓰지 않은 프로젝트의 요소 행·저장·해시·IFC 바이트·도면·일람표는 그대로다.
+- 코드 변경 범위: `coords.py`(새, 순수)·`commands_coords.py`(새)·`ifc_georef.py`(새, IFC 투영)·`kinds.py`(종류 등록·행 검사)·`viewdefs.py`·`foreign.py`(정의 왕복·고정 id 규칙·`TrueNorth` 비교 보정·외부 수정 경고)·`engine.py`(`georef_want`·`_flush_defs` 에서 `sync_georef`)·`ifc_model.py`(`sync_georef`·`georef_foreign`·의미 해시)·`ifc2x3.py`(`IfcMapConversion` 제거와 손실 알림)·`drafting.py`(`site_survey` 가 프로젝트 공유 좌표로 내려감)·`dxf_export.py`(`shared`)·`commands.py`(모듈 등록·`view.export` `coords`)·`tools/parity.py`·`s12-gui/gui/actions.json`. 도면 경로 파일 `drafting.py` 를 바꿨으므로 bench 를 했다(104.8).
+- 의도한 동작 변화(기존 시험 기준값을 바꾼 곳): `tests/test_integration_g1.py` 의 "모든 요소 종류를 한 프로젝트에서 만든다" 시험이 종류 집합을 검사하므로 새 종류 `pcoords` 를 만드는 명령 1줄을 더했다. C-4 코퍼스·골든은 그대로다. 관찰되는 변화: 레지스트리에 명령 3개가 더해진다(parity 예시 실행 대상 399개), `view.export` 입력 스키마에 선택 인자 `coords` 가 더해진다, **외래 `TrueNorth` 가 든 DoBIM IFC 를 가져와도 요소가 분리되지 않는다**(이전에는 분리됨: 104.1).
+- 기존 도면·IFC·일람표(설정하지 않은 프로젝트): 기준 도면 `run_baseline.py --sheets` 183 파일이 main e9df3af 와 바이트 같음. 같은 합성 모델(대지 `survey` 있음·없음 두 벌)에서 좌표·표고 기호가 든 평면의 SVG·PDF·DXF·시트 SVG·일람표·물량표·IFC4·IFC2X3(정렬 해시)·모델 해시가 main 과 브랜치에서 같고, 켰다 끈 브랜치에서도 같다(`cmp-coords.py`).
+
+### 104.7 검증
+- 새 시험 `tests/test_w2_shared_coordinates.py`(함수 34개, 매개변수 포함 80건, 합성 데이터): 재현(이전에는 명령·종류·IFC 표현이 없음, 대지 측량점은 이전처럼 우선)·정규형·값 검사(거절 20건·정상 4건)·내부 <-> 공유 변환의 왕복(9개 각도)·알려진 값과 회전 방향(대지 정북 각과 같은 규약)·고정 id·명령(기본·바꾸기·같은 값은 쓰지 않음·0 으로 돌리면 키가 빠지고 모두 기본이면 행이 지워짐·오류 12건·되돌리기·다시 하기·dry_run·행 삭제)·변환 질의(2D·3D·역변환·오류 9건)·공유 좌표를 바꿔도 요소 행·일람표·SVG·DXF 바이트 같음·좌표 기호(대지 > 프로젝트 > 내부, 증분 == 전체)·IFC4(개체 값·검증 오류 0·정의 왕복·가져오기 해시·다시 내보내기 바이트 같음·되돌리면 처음 바이트)·일부만 설정(UNSPECIFIED·TrueNorth·RefElevation 생략·제자리 고침)·되돌리기·다시 하기와 IFC·IFC2X3(손실 알림·TrueNorth·RefElevation·검증 오류 0)·IFC2X3 로 내보낸 파일 가져오기·기본/켰다 끈 IFC4·IFC2X3 바이트 같음·DXF 옵션(선·문자·원·폴리선 변환, 옵션 없으면 같음, 형식·값 오류)·외래 IfcMapConversion 보존·외래 TrueNorth(덮어쓰기·되돌리기·분리 없음)·외부 수정 경고·정의 검사(변조·고정 id 아님)·병합·저장 재열기·쓰지 않은/켰다 끈 프로젝트의 출력·스키마·예시.
+- 고친 기존 시험: `tests/test_integration_g1.py` 의 "모든 요소 종류를 한 프로젝트에서 만든다" 시험에 새 종류 `pcoords` 를 만드는 명령 1줄(의도한 변화).
+- run-all 은 마지막 코드 커밋 fd63b47(origin/main e9df3af 기준)에서 한 번(2026-12-04 11:11 시작, 병행 실행 없음): s1-core 전체(test_slow 제외) 통과, test_slow 통과(C-4 회귀 코퍼스 기준값 그대로), parity 불일치 0·통과(커맨드 399개 전부 예시 실행: 새 명령 3개 포함), parity_g 통과, 로컬 외래 표본(test_foreign_drawings·test_foreign_occlusion) 저장소 밖 기준선과 같음, s10-headless 통과, 기준 도면 `run_baseline.py --sheets` 183 파일이 main e9df3af 와 바이트 같음(`diff exit 0`). 실패·재시작 없이 한 번에 통과했다.
+- 탐색용(합격 기록 아님): 코드 커밋 전에 s1-core 전체 시험(test_slow 제외)·parity·parity_g 를 한 번씩 돌렸고(parity 399개 불일치 0), 공유 좌표를 쓰지 않은(그리고 켰다 끈) 합성 모델(대지 survey 있음·없음)의 출력 해시를 main 과 브랜치에서 비교했다(`cmp-coords.py`: 좌표·표고 기호가 든 평면의 SVG·PDF·DXF·시트 SVG, 일람표·물량표, IFC4·IFC2X3(정렬 해시), 모델 해시. main == 브랜치 == 켰다 끈 브랜치).
+
+### 104.8 bench
+도면 경로 파일 `drafting.py`(`site_survey` 가 프로젝트 공유 좌표로 한 단계 내려감)를 바꿨다. 좌표 기호를 그릴 때 그래프 입력 하나(`g.input(("el", id))`)를 더 읽는 것이 전부이고 그 밖의 뷰는 이 경로를 지나지 않는다. `dxf_export.py`·`kinds.py` 도 바꿨다(DXF 좌표 함수 한 겹, 종류 등록). 브랜치 fd63b47 과 main e9df3af 를 번갈아 3회, 중앙값(같은 노트북, 측정 전 DoBIM python 0개: 남은 python 은 이 저장소와 무관한 MCP 서버 프로세스뿐이며 python-before-bench.txt 에 기록, 병행 실행 없음).
+
+| 모델 | 뷰 | main 중앙값 | 브랜치 중앙값 | 변화 | 선분·SVG |
+|---|---|---|---|---|---|
+| 5만 요소 | 평면 | 9.04초 | 8.64초 | -4.5% | 같음 |
+| 5만 요소 | 단면 | 17.84초 | 17.41초 | -2.4% | 같음 |
+| 5만 요소 | 입면 | 25.21초 | 24.72초 | -2.0% | 같음 |
+| 5만 요소 | 반사 천장 평면 | 8.49초 | 8.23초 | -3.1% | 같음 |
+| 5만 요소 | 면적 평면 gross | 9.79초 | 9.41초 | -3.9% | 같음 |
+| 5만 요소 | 면적 평면 legal | 10.90초 | 10.59초 | -2.9% | 같음 |
+| 외래 혼합 | 평면 | 13.68초 | 13.39초 | -2.1% | 같음 |
+| 외래 혼합 | 단면 | 20.11초 | 19.53초 | -2.9% | 같음 |
+| 외래 혼합 | 입면 | 22.86초 | 22.48초 | -1.6% | 같음 |
+
+- 모든 뷰가 +10% 안이다(-4.5~-1.6%: 이전 PR 들과 같이 브랜치가 일관되게 조금 빨랐고 측정 잡음·실행 순서 효과로 본다. 코드가 시간을 줄이는 변경은 없다). 5만 요소 입면은 main 도 25.21초로 30초 안이다(브랜치 24.72초). 선분 수·SVG 바이트가 같다(외래 혼합 SVG 도 main 과 바이트 같음). 외래 혼합 단면 브랜치 두 번째 실행이 21.74초로 튀었으나(중앙값 19.53초) 일시적 잡음이다. results.txt·results-mixed.txt 끝 DONE. 외래 혼합 프로젝트 열기 시간 -0.8~+0.2%(main 7.33~7.38초, 브랜치 7.29~7.34초).
+- 외래 혼합 모델 파일(저장소 밖 로컬 캐시)은 템플릿 폴더에 없어 이전 PR(#119) 산출 폴더에서 복사해 썼다(같은 입력).
+
+### 104.9 한계(다음 PR)
+- 외래 IFC 의 `IfcMapConversion`·`TrueNorth` 를 읽어 측량점으로 채우는 가져오기는 하지 않았다: 외래 값은 보존만 하고(`coords.get` 의 `external`) DoBIM 의 `coords.*` 는 그것을 읽거나 바꾸지 못한다. `MapUnit`·`Scale` 이 있는 외래 값(미터 지도 좌표 + 밀리미터 모델의 Scale 0.001)의 단위 환산 읽기가 필요하다.
+- 좌표계 이름은 글일 뿐이다: EPSG 코드 검증·투영 변환·`GeodeticDatum`·`MapProjection`·`MapZone`·`MapUnit` 은 없다. `IfcSite.RefLatitude`·`RefLongitude` 도 쓰지 않는다.
+- 프로젝트 기준점(Project Base Point)과 측량점(Survey Point)을 구분하지 않고 "내부 원점의 공유 좌표" 하나로 둔다. 요소로서의 기준점·측량점 기호, 여러 위치 사이 전환(Revit 의 "위치"), 링크 모델 좌표 정렬(COL-05)은 없다.
+- 표고 기호(`EL+…`)·레벨 표고·시트 방위표(대지 정북 각만 따른다)·일람표·치수는 공유 고도·진북 각을 따르지 않는다. 좌표 기호만 따른다.
+- DXF 공유 좌표 옵션은 뷰 내보내기(`view.export`)에만 있다(시트 DXF 는 용지 좌표). 고도는 쓰지 않는다.
+- 다음 PR 제안: FAM-11 유형 카탈로그, IO-11 DXF 가져오기(링크 CAD, 2D 선만), 외래 `IfcMapConversion` 읽기(단위 환산 포함).
