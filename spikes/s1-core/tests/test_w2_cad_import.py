@@ -14,7 +14,7 @@ import hashlib
 import json
 import random
 import sys
-from math import atan2, cos, degrees, hypot, radians, sin
+from math import degrees, hypot
 
 import pytest
 
@@ -685,6 +685,16 @@ def test_5_뷰_출력에_밑그림이_나온다_SVG_층_묶음_DXF_층_PDF(vb):
     ok(vb.run("cad.unlink", {"id": rid}))
     _, svg2 = export(vb, "v2.svg")
     assert b"CAD-WALL" not in svg2 and svg2 != svg
+
+
+def test_5_장면과_집기_스냅은_링크_선을_링크_id_의_작도_항목으로_본다(vb):
+    rid = link(vb, text=dxf(LINE("A", (0, 2000), (6000, 2000)), CIRCLE("A", (3000, 3000), 500), header=MM))["id"]      # 기준 프로젝트의 벽(y=0, x=6000, y=4000)과 겹치지 않는 자리
+    sc = ok(vb.run("view.scene", {"id": V}))
+    row = next(x for x in sc["items"] if x["id"] == rid)
+    assert row["kind"] == "draft" and row["bb"][:2] == pytest.approx([0.0, 2000.0], abs=0.1) and row["bb"][2] == pytest.approx(6000.0, abs=0.1)
+    pk = ok(vb.run("view.pick", {"id": V, "x": 3000.0, "y": 2002.0, "tol": 50.0}))
+    assert [(h["id"], h["kind"]) for h in pk["items"]] == [(rid, "draft")]
+    assert ok(vb.run("view.pick", {"id": V, "x": 3000.0, "y": 1000.0, "tol": 50.0}))["items"] == []
 
 
 def test_5_밑그림은_마스킹_뒤_다른_2D_요소_앞에_그려진다(vb):

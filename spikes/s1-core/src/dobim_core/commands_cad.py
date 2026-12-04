@@ -18,7 +18,6 @@ from pydantic import Field, model_validator
 from dobim_core import cadio
 from dobim_core import cadlink as CL
 from dobim_core import coords as PC
-from dobim_core import drafting as DR
 from dobim_core import fixture as F
 from dobim_core import kinds as K
 from dobim_core import limits
