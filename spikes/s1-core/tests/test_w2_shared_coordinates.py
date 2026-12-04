@@ -443,6 +443,29 @@ def test_6_IFC2X3_는_TrueNorth_와_RefElevation_만_남고_검증_오류가_없
         b.close()
 
 
+def test_6_IFC2X3_로_내보낸_파일을_가져와도_설정이_이어지고_되돌리면_진북과_고도가_없어진다(tmp_path):
+    import ifcopenshell
+    b = S.Bench(tmp_path)
+    try:
+        S.build_authored(b)
+        ok(b.run("coords.set", SETV))
+        _export2x3(b, "x1.ifc")
+        r = b.import_ifc("x1.ifc", "x.dobim")
+        assert r["ok"], r
+        g = ok(b.run("coords.get", {}, project="x.dobim"))
+        assert (g["east"], g["north"], g["elevation"], g["north_angle"], g["crs"], g["external"]) == (210000000.0, 450000000.0, 35000.0, 30.0, "EPSG:5186", False)
+        f = ifcopenshell.open(str(b.export("x2.ifc", "x.dobim")))                                                    # 가져온 프로젝트의 IFC4: 정의로 IfcMapConversion 을 다시 쓴다
+        (m,) = f.by_type("IfcMapConversion")
+        assert (m.Eastings, m.Northings, m.OrthogonalHeight) == (210000000.0, 450000000.0, 35000.0) and m.TargetCRS.Name == "EPSG:5186"
+        assert [round(v, 9) for v in _model_ctx(f).TrueNorth.DirectionRatios] == [0.5, 0.866025404] and [s.RefElevation for s in f.by_type("IfcSite")] == [35000.0]
+        assert _ifc_errors(f) == []
+        ok(b.run("coords.set", {"reset": True}, project="x.dobim"))                                                  # 되돌리면 DoBIM 이 쓴 진북·고도도 없어진다(경로와 무관)
+        f = ifcopenshell.open(str(b.export("x3.ifc", "x.dobim")))
+        assert not f.by_type("IfcMapConversion") and _model_ctx(f).TrueNorth is None and all(s.RefElevation is None for s in f.by_type("IfcSite"))
+    finally:
+        b.close()
+
+
 def test_6_공유_좌표를_쓰지_않으면_IFC4_IFC2X3_바이트가_켰다_끈_프로젝트와_같다(tmp_path):
     b = S.Bench(tmp_path)
     try:

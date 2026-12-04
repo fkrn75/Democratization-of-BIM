@@ -11,7 +11,8 @@
 
 소유 규칙(결과가 (기준 파일, 행)의 함수가 되도록): 표식(MARK)이 있는 IfcMapConversion 은 DoBIM 이 쓴 것이라 행이 맞춘다(행이 없어지면 지운다).
 표식이 없는 IfcMapConversion(외래 파일의 공유 좌표)은 건드리지 않는다: 행이 있어도 쓰지 않고 그대로 보존한다(coords.set 은 이때 거절한다).
-TrueNorth·RefElevation 은 처음 읽은 값(기준)을 기억해 행이 없어지거나 0 이 되면 기준으로 되돌린다(표식이 있는 파일에서는 기준 = 없음).
+TrueNorth·RefElevation 은 처음 읽은 값(기준)을 기억해 행이 없어지거나 0 이 되면 기준으로 되돌린다(표식이 있거나 공유 좌표 정의가 실린 파일에서는 기준 = 없음:
+그 값은 DoBIM 이 쓴 것이다. IFC2x3 로 내보낸 파일은 IfcMapConversion 이 없어 정의로 알아본다).
 """
 from __future__ import annotations
 
@@ -72,18 +73,34 @@ def marked_differs(f, params) -> bool:
     return (not all(_close(a, b) for a, b in pairs) or m.Scale not in (None, 1.0) or m.TargetCRS.Name != (e["crs"] or UNSPEC))
 
 
+def _has_def(f) -> bool:
+    """파일에 공유 좌표 정의(DoBIM_Defs 의 pcoords 고정 id 속성)가 있는가: DoBIM 이 공유 좌표를 싣고 내보낸 파일이다(IFC2X3 로 내보낸 파일은 IfcMapConversion 이 없어
+    이것으로 알아본다). 이런 파일의 TrueNorth·RefElevation 은 DoBIM 이 쓴 것이다."""
+    from dobim_core import coords as PC
+    from dobim_core.viewdefs import DEFS_PSET
+    projs = f.by_type("IfcProject")
+    if len(projs) != 1:
+        return False
+    for r in projs[0].IsDefinedBy or ():
+        d = r.RelatingPropertyDefinition if r.is_a("IfcRelDefinesByProperties") else None
+        if d is not None and d.is_a("IfcPropertySet") and d.Name == DEFS_PSET:
+            return any(getattr(p, "Name", None) == PC.ID for p in d.HasProperties or ())
+    return False
+
+
 def read_base(model) -> _Base:
     """모델이 처음 읽은 시점의 공유 좌표 관련 상태."""
     f = model.f
     ms = sorted(f.by_type("IfcMapConversion"), key=lambda x: x.id())
     m = ms[0] if ms else None
     tgt = m.TargetCRS if m is not None else None
-    ours = m is not None and tgt is not None and tgt.is_a("IfcProjectedCRS") and tgt.Description == MARK
+    marked = m is not None and tgt is not None and tgt.is_a("IfcProjectedCRS") and tgt.Description == MARK
     st = _Base()
-    st.foreign = m is not None and not ours
-    st.m = m if ours else None
-    src = m.SourceCRS if ours else None
+    st.foreign = m is not None and not marked
+    st.m = m if marked else None
+    src = m.SourceCRS if marked else None
     st.ctx = src if src is not None and src.is_a("IfcGeometricRepresentationContext") else _model_ctx(f)
+    ours = marked or _has_def(f)   # 표식이 있거나 공유 좌표 정의가 실린 파일: TrueNorth·RefElevation 도 DoBIM 이 쓴 것(기준 = 없음)
     cur = st.ctx.TrueNorth if st.ctx is not None else None
     st.base_dir = None if ours else cur
     st.our_dir = cur if ours else None
