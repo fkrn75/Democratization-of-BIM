@@ -4775,6 +4775,7 @@ class ViewExport(A):
     overwrite: bool = Field(False, description="거짓이면 이미 있는 파일을 덮어쓰지 않는다. 참이면 덮어쓰며 덮어쓰기 전에 자동 스냅숏을 남긴다(이 커맨드는 destructive 라 확인 토큰이 필요하다)")
     max_px: PngMaxPx = 1600
     crop: PngCrop | None = None
+    coords: Literal["internal", "shared"] = Field("internal", description="DXF 만: shared 면 좌표를 공유 좌표(coords.set 의 동·북 이동·진북 회전)로 옮겨 쓴다. 기본 internal 은 내부 좌표(이전과 같다). $INSUNITS 는 그대로")
 
 
 def _warn_omitted(ctx, omitted: dict) -> None:
@@ -4875,6 +4876,8 @@ def _view_export_target(ctx, a: ViewExport):
     ext = p.suffix.lower()
     if ext not in (".svg", ".pdf", ".png", ".dxf"):
         raise DobimError("PATH_DENIED", f"내보내기 대상은 .svg·.pdf·.png·.dxf 여야 한다: {p.name}", path="/path")
+    if getattr(a, "coords", "internal") == "shared" and ext != ".dxf":   # 공유 좌표 옵션(view.export 만 가진다, W2 마흔다섯 번째 PR, COL-06)은 DXF 만 쓴다: 다른 형식은 좌표가 용지 좌표라 뜻이 없다
+        raise DobimError("CONSTRAINT", "coords=shared 는 .dxf 내보내기에만 쓴다", path="/coords", hint="SVG·PDF·PNG 는 용지 좌표다")
     if SNAP_DIR.lower() in [x.lower() for x in p.parts] or p.is_dir() or ":" in p.name:
         raise DobimError("PATH_DENIED", f"쓸 수 없는 경로다: {p.name}", path="/path")
     if p.exists() and not a.overwrite:
@@ -4903,9 +4906,16 @@ def view_export(ctx, a: ViewExport):
     if ext == ".svg":
         blob = DX.render_svg(data)
     elif ext == ".dxf":
+        from dobim_core import coords as PCO
         from dobim_core import dxf_export as DXF
         from dobim_core import sheet as SH
-        blob, dxf = DXF.render_dxf(SH.build_view_page(data), model=DXF.view_model_xform(data), captions=(DX.title_text(data),))
+        shared = None
+        if a.coords == "shared":   # 내부 좌표 -> 공유 좌표(coords.transform 과 같은 식). 설정이 없으면 이동·회전 0 이라 좌표가 같다
+            e = PCO.effective((ctx.st.el.get(PCO.ID) or {}).get("params"))
+            shared = (e["east"], e["north"], e["north_angle"])
+        blob, dxf = DXF.render_dxf(SH.build_view_page(data), model=DXF.view_model_xform(data), captions=(DX.title_text(data),), shared=shared)
+        if shared is not None:
+            dxf["coords"] = "shared"
     elif ext == ".png":
         from dobim_core import sheet as SH
         rr = png_of(ctx, SH.build_view_page(data), a)
@@ -6462,3 +6472,4 @@ from dobim_core import commands_units  # noqa: E402,F401   프로젝트 단위·
 from dobim_core import commands_dimfmt  # noqa: E402,F401   치수 하나의 형식 덮어쓰기·피트-인치 분수 표기(W2 마흔네 번째 PR, DATA-07 후속)
 from dobim_core import commands_vstyle  # noqa: E402,F401   뷰 시각 스타일(W2 마흔두 번째 PR, VIS-04)
 from dobim_core import commands_guidegrid  # noqa: E402,F401   시트 안내 격자·뷰포트 맞춤(W2 마흔세 번째 PR, DOC-03)
+from dobim_core import commands_coords  # noqa: E402,F401   공유 좌표·기준점(W2 마흔다섯 번째 PR, COL-06)

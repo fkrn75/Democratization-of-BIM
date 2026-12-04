@@ -626,6 +626,9 @@ class IfcModel:
         # 가져온 파일에 있던, 이 모델이 소유하지 않은 정의 속성의 원본: {이름: (값 타입 이름, 값) | None(단일값 속성이 아니라 복원 불가)}.
         # 같은 id 의 정의를 새로 만들면 이 속성을 덮어쓰고, 그 정의가 사라지면(지우기·되돌리기) 원본을 되돌려 놓는다 → 경로와 무관하게 결과가 같다.
         self._ext_defs: dict[str, tuple | None] = {}
+        # 공유 좌표(W2 마흔다섯 번째 PR, COL-06): 처음 읽은 IfcMapConversion·TrueNorth·RefElevation 상태와 마지막으로 맞춘 설정(ifc_georef.py)
+        self._geo: Any = None
+        self._geo_sig: Any = None
         if base is not None:
             self._open_base(base)
             return
@@ -3361,7 +3364,7 @@ class IfcModel:
         for st in f.by_type("IfcStyledItem"):
             if st.id() not in reached:
                 others.append(json.dumps({"styled_other": {"name": st.Name, "styles": val(st.Styles)}}, sort_keys=True, separators=(",", ":")))
-        for t in ("IfcTypeObject", "IfcElementQuantity"):
+        for t in ("IfcTypeObject", "IfcElementQuantity", "IfcMapConversion", "IfcProjectedCRS"):   # 공유 좌표(W2 마흔다섯 번째 PR): 없으면 아무것도 더하지 않는다(해시 그대로)
             others.extend(json.dumps(ent(e), sort_keys=True, separators=(",", ":")) for e in f.by_type(t))
         others.sort()
         return [prods, rels, others]
@@ -3454,6 +3457,16 @@ class IfcModel:
             self._defs_text.pop(i, None)
         self._defs_text.update(changed)
         return True
+
+    def sync_georef(self, want) -> bool:
+        """IFC4 의 공유 좌표(IfcMapConversion·IfcProjectedCRS·TrueNorth·뼈대 RefElevation)를 want(None = 행 없음)와 같게 한다. 행이 없으면 아무것도 하지 않는다(ifc_georef.py)."""
+        from dobim_core import ifc_georef as GEO
+        return GEO.sync(self, want)
+
+    def georef_foreign(self) -> bool:
+        """가져온 파일에 외래 IfcMapConversion(DoBIM 이 쓰지 않은 공유 좌표)이 있는가: 있으면 DoBIM 은 그것을 건드리지 않는다."""
+        from dobim_core import ifc_georef as GEO
+        return GEO.foreign(self)
 
     def defs_texts(self) -> dict[str, str]:
         """IFC 에 실려 있는 정의 텍스트(소유한 것만, 일관성 시험용)."""

@@ -18,6 +18,7 @@ from typing import Callable, NamedTuple
 
 from dobim_core import arcgeom as AG
 from dobim_core import beams as BM
+from dobim_core import coords as PCO
 from dobim_core import curtain as CW
 from dobim_core import detailcomp as DCP
 from dobim_core import foundations as FD
@@ -3122,6 +3123,11 @@ def _punits_params(p):
     return PUN.params_error(p)
 
 
+def _pcoords_params(p):
+    """공유 좌표 행(W2 마흔다섯 번째 PR, COL-06, coords.params_error): name = coords + 기본과 다른 값(동·북·고도·진북 각·좌표계 이름, 쓸 때만 키가 있다). 기본 값은 저장하지 않는다."""
+    return PCO.params_error(p)
+
+
 def _guidegrid_params(p):
     """안내 격자 행(W2 마흔세 번째 PR, DOC-03, guidegrid.shape_error): 이름 + 가로 간격 + 선택 세로 간격·범위(쓸 때만 키가 있다)."""
     if isinstance(p, dict) and "name" in p and not _name(p["name"]):
@@ -3247,6 +3253,8 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     ElementKind("dctype", False, None, False, 5, _dctype_params),
     # 프로젝트 단위(W2 마흔한 번째 PR, DATA-07): 측정 종류별 표시 단위·자릿수·기호. 프로젝트당 하나(고정 id punits.ID), 기본이면 행이 없다. 참조가 없는 비 IFC 의도 요소(정의는 DoBIM_Defs)
     ElementKind("punits", False, None, False, 5, _punits_params),
+    # 공유 좌표(W2 마흔다섯 번째 PR, COL-06): 내부 원점의 공유 좌표(동·북·고도)·진북 각·좌표계 이름. 프로젝트당 하나(고정 id coords.ID), 기본이면 행이 없다. 참조가 없는 비 IFC 의도 요소(정의는 DoBIM_Defs, IFC 4 는 IfcMapConversion·TrueNorth 에도 싣는다)
+    ElementKind("pcoords", False, None, False, 5, _pcoords_params),
     # 안내 격자(W2 마흔세 번째 PR, DOC-03): 이름 있는 시트 격자(간격·범위). 시트가 guide_grid 로 가리킨다. 비 IFC 의도 요소(정의는 DoBIM_Defs). 시트(order 8)보다 먼저 만든다
     ElementKind("guidegrid", False, None, False, 5, _guidegrid_params),
 )}

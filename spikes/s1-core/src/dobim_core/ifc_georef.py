@@ -1,0 +1,172 @@
+# SPDX-License-Identifier: MPL-2.0
+"""공유 좌표의 IFC 투영 (W2 마흔다섯 번째 PR, COL-06). 설계는 baseline.md 104절.
+
+공유 좌표 행(coords.py, pcoords)을 IFC4 작업 사본에 싣는다(IFC2x3 내보내기는 ifc2x3.py 가 IfcMapConversion 을 빼고 나머지를 그대로 둔다):
+  * IfcMapConversion(SourceCRS = Model 표현 문맥, TargetCRS = IfcProjectedCRS, Eastings·Northings·OrthogonalHeight = 내부 원점의 공유 좌표,
+    XAxisAbscissa·XAxisOrdinate = 내부 X 축의 공유 좌표계 방향 (cos θ, sin θ), Scale 없음 = 1)
+  * IfcProjectedCRS(Name = 좌표계 이름, 없으면 UNSPECIFIED. Description = MARK: DoBIM 이 쓴 항목의 표식. MapUnit 없음 = 프로젝트 길이 단위 mm)
+  * IfcGeometricRepresentationContext.TrueNorth = 진북 방향 (sin θ, cos θ)(θ 가 0 이 아닐 때만)
+  * 뼈대 IfcSite.RefElevation = 고도(0 이 아닐 때만. IFC2x3 에는 IfcMapConversion 이 없어 고도를 담는 표준 속성이 이것뿐이다)
+행이 없으면(기본) 아무것도 쓰지 않는다: 공유 좌표를 쓰지 않은 프로젝트의 IFC 는 그대로다.
+
+소유 규칙(결과가 (기준 파일, 행)의 함수가 되도록): 표식(MARK)이 있는 IfcMapConversion 은 DoBIM 이 쓴 것이라 행이 맞춘다(행이 없어지면 지운다).
+표식이 없는 IfcMapConversion(외래 파일의 공유 좌표)은 건드리지 않는다: 행이 있어도 쓰지 않고 그대로 보존한다(coords.set 은 이때 거절한다).
+TrueNorth·RefElevation 은 처음 읽은 값(기준)을 기억해 행이 없어지거나 0 이 되면 기준으로 되돌린다(표식이 있는 파일에서는 기준 = 없음).
+"""
+from __future__ import annotations
+
+import math
+
+import ifcopenshell.api.context as api_context
+
+MARK = "DoBIM shared coordinates"   # IfcProjectedCRS.Description: DoBIM 이 쓴 IfcMapConversion 의 표식
+UNSPEC = "UNSPECIFIED"              # 좌표계 이름이 없을 때의 IfcProjectedCRS.Name(Name 은 필수다)
+_NOT_YET = object()
+
+
+class _Base:
+    """처음 읽은 파일 상태(기준)와 우리가 쓴 엔티티."""
+    __slots__ = ("foreign", "m", "ctx", "base_dir", "our_dir", "base_ref")
+
+
+def _close(a, b) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return abs(a - b) <= 1e-12 * max(1.0, abs(a), abs(b))
+
+
+def _same(a, b) -> bool:
+    return (a is None and b is None) or (a is not None and b is not None and a == b)
+
+
+def _clean(v: float) -> float:
+    return round(v, 12) + 0.0   # 부동소수 잡음과 -0.0 을 없앤다
+
+
+def _model_ctx(f):
+    """MapConversion 의 SourceCRS 로 쓰는 문맥: 하위 문맥이 아닌 Model 표현 문맥 중 번호가 가장 작은 것(없으면 None)."""
+    cs = sorted((c for c in f.by_type("IfcGeometricRepresentationContext")
+                 if not c.is_a("IfcGeometricRepresentationSubContext") and c.ContextType == "Model"), key=lambda c: c.id())
+    return cs[0] if cs else None
+
+
+def mirror_true_north(src, dst) -> None:
+    """src 파일의 Model 문맥 TrueNorth 를 dst 파일의 Model 문맥에 복사한다. 가져오기가 의도를 새 모델에 다시 투영해 형상 클로저를 비교할 때(foreign.plan_import)
+    진북이 표현 문맥에 실려 있다는 이유만으로(요소의 형상이 아닌데) 요소가 분리되지 않게 한다."""
+    s, d = _model_ctx(src), _model_ctx(dst)
+    if s is None or d is None or s.TrueNorth is None:
+        return
+    d.TrueNorth = dst.create_entity("IfcDirection", DirectionRatios=tuple(s.TrueNorth.DirectionRatios))
+
+
+def marked_differs(f, params) -> bool:
+    """DoBIM 이 쓴(표식이 있는) IfcMapConversion 의 값이 공유 좌표 행 params 와 다른가(외부 도구가 파일에서 고쳤다). 가져오기는 행(정의)을 따르고 내보낼 때 정의 값으로 다시 쓰므로 알린다."""
+    ms = sorted(f.by_type("IfcMapConversion"), key=lambda x: x.id())
+    if not ms or ms[0].TargetCRS is None or not ms[0].TargetCRS.is_a("IfcProjectedCRS") or ms[0].TargetCRS.Description != MARK:
+        return False
+    from dobim_core import coords as PC
+    m, e = ms[0], PC.effective(params)
+    t = math.radians(e["north_angle"])
+    pairs = ((m.Eastings, e["east"]), (m.Northings, e["north"]), (m.OrthogonalHeight, e["elevation"]),
+             (m.XAxisAbscissa if m.XAxisAbscissa is not None else 1.0, _clean(math.cos(t))), (m.XAxisOrdinate if m.XAxisOrdinate is not None else 0.0, _clean(math.sin(t))))
+    return (not all(_close(a, b) for a, b in pairs) or m.Scale not in (None, 1.0) or m.TargetCRS.Name != (e["crs"] or UNSPEC))
+
+
+def read_base(model) -> _Base:
+    """모델이 처음 읽은 시점의 공유 좌표 관련 상태."""
+    f = model.f
+    ms = sorted(f.by_type("IfcMapConversion"), key=lambda x: x.id())
+    m = ms[0] if ms else None
+    tgt = m.TargetCRS if m is not None else None
+    ours = m is not None and tgt is not None and tgt.is_a("IfcProjectedCRS") and tgt.Description == MARK
+    st = _Base()
+    st.foreign = m is not None and not ours
+    st.m = m if ours else None
+    src = m.SourceCRS if ours else None
+    st.ctx = src if src is not None and src.is_a("IfcGeometricRepresentationContext") else _model_ctx(f)
+    cur = st.ctx.TrueNorth if st.ctx is not None else None
+    st.base_dir = None if ours else cur
+    st.our_dir = cur if ours else None
+    site = model.site_root
+    st.base_ref = None if ours or site is None else site.RefElevation
+    return st
+
+
+def foreign(model) -> bool:
+    """외래 파일의 IfcMapConversion(표식 없음)이 있는가: 있으면 DoBIM 은 그 공유 좌표를 건드리지 않는다."""
+    if model._geo is None:
+        model._geo = read_base(model)
+        model._geo_sig = _NOT_YET
+    return model._geo.foreign
+
+
+def sync(model, want) -> bool:
+    """IFC 의 공유 좌표를 want 와 같게 한다. want = None(행 없음) | (east, north, elevation, north_angle, crs 또는 None). 바꾼 게 없으면 False."""
+    if model._geo is None:
+        model._geo = read_base(model)
+        model._geo_sig = _NOT_YET
+    st = model._geo
+    if st.foreign or model._geo_sig == want:   # 외래 공유 좌표는 그대로 둔다 / 지난번과 같은 설정이면 읽지도 않는다
+        return False
+    f = model.f
+    changed = False
+    # 1) IfcMapConversion + IfcProjectedCRS
+    if want is None:
+        if st.m is not None:
+            crs = st.m.TargetCRS
+            f.remove(st.m)
+            if crs is not None and not f.get_total_inverses(crs):
+                f.remove(crs)
+            st.m = None
+            changed = True
+    else:
+        east, north, elev, ang, name = want
+        t = math.radians(ang)
+        vals = {"Eastings": east, "Northings": north, "OrthogonalHeight": elev, "XAxisAbscissa": _clean(math.cos(t)), "XAxisOrdinate": _clean(math.sin(t))}
+        nm = name or UNSPEC
+        if st.m is None:
+            if st.ctx is None:   # Model 표현 문맥이 없는 파일: 하나 만든다
+                st.ctx = api_context.add_context(f, context_type="Model")
+            crs = f.create_entity("IfcProjectedCRS", Name=nm, Description=MARK)
+            st.m = f.create_entity("IfcMapConversion", SourceCRS=st.ctx, TargetCRS=crs, **vals)
+            changed = True
+        else:
+            for k, v in vals.items():
+                if not _close(getattr(st.m, k), v):
+                    setattr(st.m, k, v)
+                    changed = True
+            if st.m.TargetCRS.Name != nm:
+                st.m.TargetCRS.Name = nm
+                changed = True
+    # 2) 진북(TrueNorth): 각이 0 이 아닐 때만 쓰고, 아니면 기준으로 되돌린다
+    ctx = st.ctx
+    if ctx is not None:
+        if want is not None and want[3] != 0.0:
+            t = math.radians(want[3])
+            ratios = (_clean(math.sin(t)), _clean(math.cos(t)))
+            if st.our_dir is None:
+                st.our_dir = f.create_entity("IfcDirection", DirectionRatios=ratios)
+                ctx.TrueNorth = st.our_dir
+                changed = True
+            else:
+                if not all(_close(a, b) for a, b in zip(st.our_dir.DirectionRatios, ratios)):
+                    st.our_dir.DirectionRatios = ratios
+                    changed = True
+                if not _same(ctx.TrueNorth, st.our_dir):
+                    ctx.TrueNorth = st.our_dir
+                    changed = True
+        elif st.our_dir is not None or not _same(ctx.TrueNorth, st.base_dir):
+            ctx.TrueNorth = st.base_dir
+            if st.our_dir is not None:
+                f.remove(st.our_dir)
+                st.our_dir = None
+            changed = True
+    # 3) 뼈대 대지의 RefElevation: 고도가 0 이 아닐 때만 쓰고, 아니면 기준으로 되돌린다
+    site = model.site_root
+    if site is not None:
+        ref = want[2] if want is not None and want[2] != 0.0 else st.base_ref
+        if not _close(site.RefElevation, ref):
+            site.RefElevation = ref
+            changed = True
+    model._geo_sig = want
+    return changed

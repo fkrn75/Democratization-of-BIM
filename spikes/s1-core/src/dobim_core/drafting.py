@@ -18,6 +18,7 @@ from math import atan2, ceil, cos, degrees, hypot, radians, sin, sqrt
 from dobim_core import detailcomp as DCP
 from dobim_core import drawing as D
 from dobim_core import kinds as K
+from dobim_core import coords as PC
 from dobim_core import punits as PU
 from dobim_core import queries as Q
 
@@ -566,7 +567,8 @@ def plan_spot_z(g, lv, cut, x, y):
 
 
 def site_survey(g):
-    """측량 기준점 변환 (E0, N0, cos, sin) — 저작 대지의 survey 와 정북 각. 없으면 None(좌표 기호는 프로젝트 원점 기준)."""
+    """측량 기준점 변환 (E0, N0, cos, sin) — 저작 대지의 survey 와 정북 각, 대지에 survey 가 없으면 프로젝트 공유 좌표(coords.set, W2 마흔다섯 번째 PR).
+    둘 다 없으면 None(좌표 기호는 프로젝트 원점 기준)."""
     for b in range(Q.NB):
         for e in sorted(Q.bucket_ids(g, "site", b)):
             row = Q.el(g, e)
@@ -574,7 +576,7 @@ def site_survey(g):
                 t = radians(float(row["params"]["north_angle"]))
                 e0, n0 = row["params"]["survey"]
                 return (e0, n0, cos(t), sin(t))
-    return None
+    return PC.survey(PC.of(g))
 
 
 def survey_en(sv, x, y):

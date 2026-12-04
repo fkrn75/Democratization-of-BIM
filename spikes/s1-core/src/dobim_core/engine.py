@@ -28,6 +28,7 @@ import ifcopenshell.guid
 
 from dobim_core import annot as AN
 from dobim_core import beams as BM
+from dobim_core import coords as PCO
 from dobim_core import drawing as D
 from dobim_core import foreign_geom as FG
 from dobim_core import queries as Q
@@ -1194,6 +1195,14 @@ class Engine:
             asms[aid] = (p["name"], p["type"], lv, ms)
         return groups, asms
 
+    def georef_want(self):
+        """공유 좌표 행(pcoords, W2 마흔다섯 번째 PR) -> IFC 에 맞출 설정 (동, 북, 고도, 진북 각, 좌표계 이름) 또는 None(행 없음)."""
+        r = self.st.el.get(PCO.ID)
+        if r is None:
+            return None
+        e = PCO.effective(r["params"])
+        return (e["east"], e["north"], e["elevation"], e["north_angle"], e["crs"])
+
     def _flush_defs(self) -> None:
         """뷰·치수·태그의 정의를 IFC 프로젝트 속성셋에 맞춘다(ADR-0015). 정의가 없으면 아무것도 하지 않는다(IFC 가 그대로다).
         행은 불변이라 같은 객체면 텍스트를 다시 만들지 않는다. 바뀐 정의의 속성만 쓴다."""
@@ -1214,6 +1223,7 @@ class Engine:
             self.ifc.sync_foundation_types(self.fndtype_map())   # 기초 유형(W2 스물아홉 번째 PR): IfcFootingType. 유형이 없으면 아무것도 하지 않는다
             self.ifc.sync_grids(self.grid_map())   # 통심선 IfcGrid(W2 열 번째 PR, ARC-38). 통심선이 없으면 아무것도 하지 않는다
             self.ifc.sync_groups(*self.group_maps())   # 모델 그룹 IfcGroup·조립품 IfcElementAssembly(W2 열한 번째 PR). 없으면 아무것도 하지 않는다
+            self.ifc.sync_georef(self.georef_want())   # 공유 좌표 IfcMapConversion·TrueNorth(W2 마흔다섯 번째 PR, COL-06). 행이 없으면 아무것도 하지 않는다
         except BaseException as ex:
             self._taint("정의 속성", ex)
             try:

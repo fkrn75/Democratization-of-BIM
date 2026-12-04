@@ -140,12 +140,25 @@ def _drop_footing_types(work, losses) -> None:
         work.remove(t)
 
 
+def _drop_map_conversion(work, losses) -> None:
+    """IFC4 의 IfcMapConversion·IfcProjectedCRS(공유 좌표, W2 마흔다섯 번째 PR, COL-06)는 IFC2x3 에 없다(스키마 선언 확인: docs baseline.md 104.4).
+    좌표 변환 개체와 그 좌표계를 빼고 손실로 알린다. 진북(IfcGeometricRepresentationContext.TrueNorth)과 고도(IfcSite.RefElevation)는 두 스키마에 같은 이름으로 있어 그대로 남고,
+    동·북 이동과 좌표계 이름은 DoBIM_Defs 의 정의로 왕복한다."""
+    for m in list(work.by_type("IfcMapConversion")):
+        crs = m.TargetCRS
+        work.remove(m)
+        if crs is not None and not work.get_total_inverses(crs):
+            work.remove(crs)
+        losses.add("IfcMapConversion", "IFC2x3 에 없는 클래스(공유 좌표 변환·좌표계를 뺀다. 진북·고도는 TrueNorth·RefElevation 으로 남는다)")
+
+
 def to_ifc2x3(src: ifcopenshell.file, version: str = "0", stamp: int = 0) -> tuple[ifcopenshell.file, list]:
     """IFC4 파일 -> (IFC2x3 파일, 손실 목록). src 는 바꾸지 않는다(문자열로 복사해 작업한다)."""
     work = ifcopenshell.file.from_string(src.to_string())
     losses = _Losses()
     _profile_sets_to_material(work, losses)
     _drop_footing_types(work, losses)
+    _drop_map_conversion(work, losses)
     oh = _owner_history(work, version, stamp)
     for e in work.by_type("IfcRoot"):
         if e.OwnerHistory is None:
