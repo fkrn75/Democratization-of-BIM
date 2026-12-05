@@ -1196,12 +1196,13 @@ class Engine:
         return groups, asms
 
     def georef_want(self):
-        """공유 좌표 행(pcoords, W2 마흔다섯 번째 PR) -> IFC 에 맞출 설정 (동, 북, 고도, 진북 각, 좌표계 이름) 또는 None(행 없음)."""
+        """공유 좌표 행(pcoords, W2 마흔다섯 번째 PR) -> IFC 에 맞출 설정 (동, 북, 고도, 진북 각, 좌표계 이름, 위도, 경도) 또는 None(행 없음).
+        위도·경도는 프로젝트 위치(W2 쉰 번째 PR)이고 없으면 None 이다."""
         r = self.st.el.get(PCO.ID)
         if r is None:
             return None
         e = PCO.effective(r["params"])
-        return (e["east"], e["north"], e["elevation"], e["north_angle"], e["crs"])
+        return (e["east"], e["north"], e["elevation"], e["north_angle"], e["crs"], e.get("latitude"), e.get("longitude"))
 
     def _flush_defs(self) -> None:
         """뷰·치수·태그의 정의를 IFC 프로젝트 속성셋에 맞춘다(ADR-0015). 정의가 없으면 아무것도 하지 않는다(IFC 가 그대로다).
