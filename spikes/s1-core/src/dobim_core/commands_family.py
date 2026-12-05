@@ -201,40 +201,41 @@ def _recipe_of(ctx, family_id: str) -> dict:
     return data
 
 
+def _derived_tid(ctx, rhash: str, key: str) -> str:
+    """레시피 해시 + 유형 값 표준형에서 파생한 결정적 id(내용 주소). 새 유형의 id 후보다."""
+    return ctx.det_id(f"ftype:{rhash}:{key}")
+
+
+def _pick_twin(ctx, rhash: str, key: str, twins: list[str]) -> str:
+    """같은 값의 저작 유형이 여럿일 때 어느 것을 쓸지 정한다(W2 쉰두 번째 PR): 파생 id(내용 주소)인 유형이 있으면 그것(값을 편집한 적 없는 프로젝트가 예전과 같다),
+    없으면 id 가 가장 작은 것(결정적). twins 는 id 순 목록이다."""
+    d = _derived_tid(ctx, rhash, key)
+    return d if d in twins else twins[0]
+
+
 def _content_tid(ctx, rhash: str, tv: dict) -> str:
-    """같은 레시피·타입 값의 타입 id(내용 주소). 평소에는 프로젝트 UUID 에서 파생한 결정적 id 다.
-    가져온 프로젝트는 UUID 가 타입 id 의 출처가 아니다(타입은 내보내기 전 프로젝트의 UUID 로 정해졌다): 파생 id 의 타입이 없고
-    같은 내용의 기존 타입이 있으면 그것을 쓴다(없으면 같은 타입이 둘이 된다). id 가 가장 작은 것을 고른다(결정적).
+    """같은 레시피·타입 값의 타입 id. 평소에는 프로젝트 UUID 에서 파생한 결정적 id(내용 주소)다.
+    **지금 저장된 값**으로 같은 유형을 먼저 찾는다(W2 쉰두 번째 PR): 유형 값 편집(family.type.set·카탈로그 overwrite)은 유형 id 를 그대로 두므로 id 와 값이 어긋나고,
+    명시 id 로 만든 유형·가져온 프로젝트(타입은 내보내기 전 프로젝트의 UUID 로 정해졌다)도 id 가 값에서 나온 것이 아니다. 그래서 파생 id 를 짐작하지 않고 값 색인
+    (State.ftypes_by_value)에서 같은 레시피·같은 값의 저작 유형을 찾는다. 여럿이면 _pick_twin(파생 id 가 있으면 그것, 없으면 가장 작은 id)을 고르고 경고한다.
     재사용 후보는 저작(authored) 타입뿐이다: 분리·외래 타입에 새 인스턴스를 달면 인스턴스는 저작인데 타입은 아니라서
-    재가져오기에서 인스턴스가 분리되고 해시가 어긋난다. 파생 id 가 비저작 요소로 이미 차 있으면 다음 파생 id 로 새 타입을 만든다."""
+    재가져오기에서 인스턴스가 분리되고 해시가 어긋난다. 같은 값의 유형이 없으면 새 id 를 돌려준다: 파생 id 가 비어 있으면 그것, 비저작 요소로 차 있거나
+    다른 값으로 편집된 유형이 쓰고 있으면 다음 파생 id(`#n`)다. 값을 편집한 적도 명시 id 를 쓴 적도 없는 프로젝트는 예전과 결과가 같다(파생 id 의 유형이 곧 같은 값의 유형)."""
     key = FE.canon(tv)
-    base = f"ftype:{rhash}:{key}"
-    tid = ctx.det_id(base)
-    st = ctx.st
-
-    def _authored_type(i: str) -> bool:
-        row = st.el[i]
-        return row["kind"] == "ftype" and row.get("origin") == "authored"
-
-    def _same(i: str) -> bool:
-        """저작 타입이고 내용(레시피·타입 값)이 같은가. 평소에는 파생 id 가 곧 내용이라 첫 조건과 같다. 유형 카탈로그의 덮어쓰기(W2 마흔여섯 번째 PR)는
-        타입 값을 제자리에서 바꾸므로 파생 id 의 타입이 다른 값을 가질 수 있다: 그 id 를 재사용하면 안 된다."""
-        p = st.el[i]["params"]
-        return _authored_type(i) and p["recipe_hash"] == rhash and FE.canon(p["type_values"]) == key
-
-    if tid in st.el and _same(tid):
-        return tid
-    if ctx.eng.has_base:
-        for other in sorted(st.by_kind.get("ftype", ())):
-            p = st.el[other]["params"]
-            if _authored_type(other) and p["recipe_hash"] == rhash and FE.canon(p["type_values"]) == key:
-                return other
+    twins = ctx.st.ftypes_by_value(rhash, key)
+    if twins:
+        if len(twins) > 1:   # 이전 버그·명시 id 로 같은 값의 유형이 둘 이상이다: 고르는 규칙을 알린다(합치기는 family.type.delete replace_with)
+            pick = _pick_twin(ctx, rhash, key, twins)
+            ctx.warn(f"같은 값의 유형이 {len(twins)}개 있다({', '.join(twins[:3])}{' 외' if len(twins) > 3 else ''}): "
+                     f"{pick} 를 골랐다(내용 주소 id 가 있으면 그것, 없으면 가장 작은 id). family.type.list 의 duplicates 로 확인하고 "
+                     "family.type.delete 의 replace_with 로 하나로 합치세요")
+            return pick
+        return twins[0]
+    tid = _derived_tid(ctx, rhash, key)
     n = 0
-    while tid in st.el:   # 파생 id 가 비저작(분리·외래) 요소로 차 있거나 다른 값으로 덮어써졌다
+    while tid in ctx.st.el:   # 파생 id 가 비저작(분리·외래) 요소로 차 있거나 다른 값으로 편집된 유형이 쓰고 있다
         n += 1
-        tid = ctx.det_id(f"{base}#{n}")
-        if tid in st.el and _same(tid):   # 앞서 이 내용으로 만든 대체 id 를 다시 쓴다(거듭 불러도 같은 타입이 늘지 않는다)
-            return tid
+        tid = ctx.det_id(f"ftype:{rhash}:{key}#{n}")
     return tid
 
 

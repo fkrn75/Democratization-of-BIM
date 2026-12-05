@@ -11,7 +11,9 @@
                        같으면 거절한다: 유형 id 가 내용 주소라 값이 같은 유형은 하나이기 때문이다.
 - family.type.set     기존 유형의 매개변수 값을 바꾼다(유형 id 는 그대로). 쓰는 인스턴스는 family.catalog.load 의 overwrite 와 같은 규칙으로
                        새 값으로 다시 평가하고, 호스트에 안 맞으면 아무것도 바꾸지 않고 거절한다.
-모두 한 번의 실행 취소 단위다. 유형 id 는 내용 주소(레시피 해시 + 타입 값)에서 정해지지만 이름은 행의 값이라 이름을 바꿔도 id 는 그대로다.
+- family.type.list    유형 목록과 값이 같은 유형 묶음(W2 쉰두 번째 PR). 합치기는 family.type.delete 의 replace_with 가 이미 한다(인스턴스를 옮기고 지우며 한 번의 실행 취소 단위).
+모두 한 번의 실행 취소 단위다(list 는 읽기). 유형 id 는 내용 주소(레시피 해시 + 타입 값)에서 정해지지만 이름은 행의 값이라 이름을 바꿔도 id 는 그대로다.
+값을 편집하면 id 는 옛 값의 내용 주소로 남으므로, 같은 값인지는 id 가 아니라 State.ftypes_by_value(지금 저장된 값의 색인)로 본다.
 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -144,14 +146,9 @@ def _merge_values(r, plan, old_tv: dict, values: dict) -> dict:
 
 
 def _twin_type(ctx, rhash: str, tv: dict, *, skip: str | None = None) -> str | None:
-    """같은 레시피·같은 값의 저작 유형 id(id 순으로 첫 번째). _content_tid 가 같은 유형으로 보는 것과 같은 기준이다. skip 은 빼고 본다."""
-    key = FE.canon(tv)
-    for t in sorted(ctx.st.by_kind.get("ftype", ())):
-        row = ctx.st.el[t]
-        p = row["params"]
-        if t != skip and row.get("origin") == "authored" and p["recipe_hash"] == rhash and FE.canon(p["type_values"]) == key:
-            return t
-    return None
+    """같은 레시피·같은 값의 저작 유형 id(id 순으로 첫 번째). _content_tid 가 같은 유형으로 보는 것과 같은 기준(값 색인: 지금 저장된 값)이다. skip 은 빼고 본다."""
+    twins = [t for t in ctx.st.ftypes_by_value(rhash, FE.canon(tv)) if t != skip]
+    return twins[0] if twins else None
 
 
 def _same_values(ctx, twin: str, what: str) -> DobimError:
@@ -247,3 +244,69 @@ def family_type_set(ctx, a: FamilyTypeSet):
     ids = [d for d, _, _, _ in inst]
     return {"type": a.type, "name": tp["name"], "changed": changed, "changed_total": total,
             "instances": {"count": len(ids), "ids": ids[:INSTANCES_SHOWN]}}
+
+
+# ---------------------------------------------------------------- family.type.list (W2 쉰두 번째 PR)
+LIST_LIMIT_MAX = 500
+GROUPS_SHOWN = 20           # 응답에 보이는 같은 값 묶음 수(전체 개수는 groups_total)
+GROUP_TYPES_SHOWN = 10      # 한 묶음에서 보이는 유형 id 수(전체는 total)
+SAME_SHOWN = 5              # 유형 한 줄에 보이는 같은 값 유형 id 수
+
+
+class FamilyTypeList(A):
+    family: CF.FamilyId | None = Field(None, description="이 패밀리(레시피 id)의 유형만. 생략하면 모든 패밀리")
+    duplicates: bool = Field(False, description="true 면 같은 레시피·같은 값을 가진 저작 유형이 둘 이상인 것만(이전 버그나 명시 id 로 생긴 값이 같은 유형)")
+    limit: int = Field(100, ge=1, le=LIST_LIMIT_MAX, description="한 번에 돌려줄 최대 유형 수")
+    cursor: str | None = Field(None, max_length=2048, description="이전 응답의 page.next_cursor")
+
+
+def _value_groups(ctx, family: str | None) -> list[dict]:
+    """같은 레시피·같은 값(지금 저장된 값)의 저작 유형이 둘 이상인 묶음(id 순). keep 은 값으로 유형을 찾을 때(family.place 등) 고르는 유형이다."""
+    seen: set[tuple] = set()
+    out = []
+    for t in sorted(ctx.st.by_kind.get("ftype", ())):
+        row = ctx.st.el[t]
+        if row.get("origin") != "authored" or (family is not None and row["family_id"] != family):
+            continue
+        p = row["params"]
+        key = FE.canon(p["type_values"])
+        if (p["recipe_hash"], key) in seen:
+            continue
+        seen.add((p["recipe_hash"], key))
+        twins = ctx.st.ftypes_by_value(p["recipe_hash"], key)
+        if len(twins) > 1:
+            out.append({"family": row["family_id"], "types": twins, "keep": CF._pick_twin(ctx, p["recipe_hash"], key, twins)})
+    return out
+
+
+@command("family.type.list", kind="query", risk="read", group="family",
+         summary="패밀리 유형 목록(이름·패밀리·쓰는 인스턴스 수)과 값이 같은 유형 묶음(duplicates). 합치려면 family.type.delete 의 replace_with 를 쓴다",
+         args=FamilyTypeList, idempotent=True, since="0.52", examples=[{}, {"family": "door.single", "duplicates": True}])
+def family_type_list(ctx, a: FamilyTypeList):
+    """규칙:
+    - 패밀리·유형 id 순. 항목 = {id, name, family, origin, version(레시피), instances(쓰는 인스턴스 수), same_values(같은 레시피·같은 값의 다른 저작 유형 id)}
+    - groups = 같은 레시피·같은 **지금 값**의 저작 유형이 둘 이상인 묶음(값 편집으로 id 가 어긋나도 지금 값으로 본다): {family, types, keep, merge}.
+      keep 은 값으로 유형을 찾을 때(family.place type_values·카탈로그 load 의 reused) 고르는 유형이다(내용 주소 id 가 있으면 그것, 없으면 가장 작은 id).
+      merge 는 나머지를 keep 으로 합치는 family.type.delete 인자다(인스턴스를 옮기고 지우며 한 번의 실행 취소 단위: 108절)
+    - 가져온(외래·분리) 유형은 값 비교에서 빼고 그대로 나열한다(origin)"""
+    groups = _value_groups(ctx, a.family)
+    twin_of = {t: [x for x in g["types"] if x != t] for g in groups for t in g["types"]}
+    ids = [t for t in sorted(ctx.st.by_kind.get("ftype", ()), key=lambda t: (ctx.st.el[t]["family_id"], t))
+           if (a.family is None or ctx.st.el[t]["family_id"] == a.family) and (not a.duplicates or t in twin_of)]
+    after = C._dec_cursor(a.cursor, "pair")   # 키셋 커서: 마지막으로 읽은 (패밀리, id)
+    keys = [[ctx.st.el[t]["family_id"], t] for t in ids]
+    start = 0 if after is None else next((k for k, n in enumerate(keys) if n > after), len(keys))
+    rows = []
+    for t in ids[start:start + a.limit]:
+        row = ctx.st.el[t]
+        it = {"id": t, "name": limits.clip_chars(row["params"]["name"], 64), "family": row["family_id"], "origin": row["origin"],
+              "version": row["params"].get("recipe", {}).get("version"), "instances": len(ctx.rels_in("of_type", t))}
+        if t in twin_of:
+            it["same_values"] = twin_of[t][:SAME_SHOWN]
+        rows.append(it)
+    gout = [{"family": g["family"], "types": g["types"][:GROUP_TYPES_SHOWN], "total": len(g["types"]), "keep": g["keep"],
+             "merge": [{"type": x, "replace_with": g["keep"]} for x in g["types"] if x != g["keep"]][:GROUP_TYPES_SHOWN]} for g in groups[:GROUPS_SHOWN]]
+    base = {"groups": gout, "groups_total": len(groups)}
+    items, cut = C._fit(rows, base=base, cursor_of=lambda k: C._enc_cursor(keys[start + k]))
+    more = start + len(items) < len(ids)
+    return {**base, "items": items, "page": C._page(C._enc_cursor(keys[start + len(items) - 1]) if more and items else None, len(ids), cut)}
