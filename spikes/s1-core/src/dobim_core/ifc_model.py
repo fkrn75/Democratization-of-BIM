@@ -914,6 +914,13 @@ class IfcModel:
         if kind == "finst":
             fp.unproject_inst(self, eid)
         elif kind == "ftype":
+            # 타입을 지우면 표현 지도가 사라져, 아직 이 타입을 가리키는 인스턴스의 매핑 항목이 끊긴다. 평소에는 인스턴스가 없을 때만 타입을 지우지만
+            # family.type.delete(W2 마흔아홉 번째 PR)는 같은 실행에서 인스턴스를 다른 유형으로 옮기고 지운다: dry_run·실패 롤백은 투영 없이 되돌리므로
+            # 인스턴스 스탬프가 그대로라 끊긴 채 남는다. 이 타입을 가리키던 인스턴스를 알려 다시 투영하게 한다(인스턴스가 없으면 아무 일도 없다)
+            users = sorted(i for i, t in self.type_of.items() if t == eid)
+            for d in users:
+                self.base_ents.discard(d)
+            lost += users
             fp.unproject_type(self, eid)
         cur_mat = ue.get_material(e, should_inherit=False)
         lset = usage_set(cur_mat) if our_usage(cur_mat) else None

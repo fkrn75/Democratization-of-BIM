@@ -12,6 +12,8 @@
 - 매개변수 이름은 레시피 이름과 같아야 한다. 대소문자·공백·하이픈만 다른 것은 같은 이름으로 본다(공백·하이픈은 밑줄).
 - 인코딩은 UTF-8(BOM 허용)과 BOM 이 있는 UTF-16 만 받는다. 그 밖은 거절하고, 명시 인자(cp949 등)로 읽을 수 있다.
 
+내보내기(W2 마흔아홉 번째 PR)는 같은 형식을 쓴다: 프로젝트의 유형 -> 이 모듈이 다시 읽는 텍스트(export_text, 바이트 규칙은 그 앞의 주석).
+
 순수 모듈이다(ifcopenshell·파일·시각·난수 없음, 표준 csv 모듈만). 오류는 구조화된 사전 {code, line|column, name, message} 목록으로 모은다.
 """
 from __future__ import annotations
@@ -22,7 +24,7 @@ import io
 import math
 import re
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from dobim_core import limits
 from dobim_core import punits as PU
@@ -222,11 +224,15 @@ def _finite(x: float, s: str) -> float:
     return x
 
 
+def scale_dim(factor: float, s: str) -> float:
+    """차원 칸의 글자를 내부 단위 값으로 환산한다(읽기 규칙 한 곳: 내보내기가 같은 식으로 왕복을 확인한다). 소수 9자리까지."""
+    return round(float(_number(s) * Decimal(repr(factor))), 9)
+
+
 def dim_value(col: Column, s: str) -> float:
     """차원 칸 -> 내부 단위 값. 십진 계산으로 환산해 부동소수 잡음(1.1 m -> 1100.0000000000002)을 없앤다(소수 9자리까지)."""
     assert col.factor is not None
-    d = _number(s) * Decimal(repr(col.factor))
-    return _finite(round(float(d), 9), s)
+    return _finite(scale_dim(col.factor, s), s)
 
 
 def yesno(s: str) -> bool:
@@ -341,6 +347,155 @@ def row_values(row: Row, bound: list[Bound]) -> tuple[dict, dict | None]:
         except FamilyError as ex:
             return {}, issue("bad_value", ex.issues[0].message, line=row.line, name=_clip(row.name, 40), column=b.column.index)
     return out, None
+
+
+# ================================================================ 내보내기 (W2 마흔아홉 번째 PR)
+# 프로젝트의 유형 -> 위 읽기 규칙으로 되읽히는 카탈로그 텍스트. 바이트는 입력(유형 이름·값·단위·줄바꿈 선택)의 함수다.
+#  - 열: 레시피의 유형 매개변수를 이름 순(코드 포인트 순)으로. 저장할 때 키가 정렬되므로 레시피 파일의 키 순서를 따르면 열었다 다시 열 때 바이트가 달라진다
+#  - 행: 유형 이름의 자연 순서(숫자 덩어리는 수로 비교: D900 < D1000), 같으면 이름 글자 순
+#  - 머리글 종류: mm 수 LENGTH(고른 길이 단위)·deg 수 ANGLE(고른 각도 단위)·단위 없는 수 NUMBER·정수 INTEGER·참거짓 YESNO·문자·열거 OTHER(Revit 유형 카탈로그와 같은 종류 이름)
+#  - 값: 십진 문자열, 지수 표기 없음, 끝의 0과 소수점 제거(900.0 -> 900), -0 은 0, 참거짓 yes/no, 문자는 CSV 따옴표 규칙(쉼표·따옴표·줄바꿈이 있을 때만)
+#  - 모든 유형 매개변수 칸을 채운다(기본값도 쓴다): 읽으면 비어 있는 칸이 없어 레시피 기본값이 바뀌어도 같은 값이 나온다
+EOLS = {"crlf": "\r\n", "lf": "\n"}
+LENGTH_UNITS = tuple(DIM_KINDS["LENGTH"][1])
+ANGLE_UNITS = tuple(DIM_KINDS["ANGLE"][1])
+_NAT = re.compile(r"(\d+)")
+
+
+def nat_key(name: str) -> tuple:
+    """이름의 자연 순서 키: 숫자 덩어리는 수로(앞의 0 이 달라 수가 같으면 글자로 가른다). split 결과는 항상 글자·수가 번갈아 나와 비교가 된다."""
+    parts = _NAT.split(name)
+    return tuple(int(p) if i % 2 else p for i, p in enumerate(parts)), name
+
+
+def _plain(d: Decimal) -> str:
+    """십진수 -> 지수 없는 글자(끝의 0·소수점 제거, -0 은 0)."""
+    s = format(d, "f")
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    return "0" if s in ("-0", "") else s
+
+
+def dim_text(v: float, factor: float) -> str | None:
+    """내부 값(mm·도)을 머리글 단위의 값 글자로. 읽었을 때 v 가 그대로 나오는 가장 짧은 글자를 찾는다(자릿수 0~15).
+    소수 9자리를 넘는 값은 읽기가 9자리로 반올림하므로 그 값과 가장 가까운 글자를 쓴다(왕복 확인이 어긋남으로 알린다). 칸에 쓸 수 없으면 None."""
+    fd = Decimal(repr(factor))
+    for target in (v, round(v, 9)):
+        q = None
+        for nd in range(16):
+            with localcontext() as c:
+                c.prec = 60   # 기본 28자리면 큰 값·15자리 소수에서 quantize 가 실패한다
+                if q is None:
+                    q = Decimal(repr(float(target))) / fd
+                s = _plain(q.quantize(Decimal(1).scaleb(-nd)))
+            if len(s) <= NUM_CHARS_MAX and scale_dim(factor, s) == target:
+                return s
+    return None
+
+
+def value_text(col_kind: str, factor: float | None, v) -> str | None:
+    """한 칸의 글자(csv 따옴표 전). 쓸 수 없으면 None."""
+    if col_kind in DIM_KINDS:
+        return dim_text(float(v), factor)
+    if col_kind == "NUMBER":
+        s = _plain(Decimal(repr(float(v))))
+        return s if len(s) <= NUM_CHARS_MAX else None
+    if col_kind == "INTEGER":
+        return str(int(v))
+    if col_kind == "YESNO":
+        return "yes" if v else "no"
+    return str(v)
+
+
+def header_of(name: str, p: Param, length_unit: str, angle_unit: str) -> tuple[str, str, str]:
+    """레시피 유형 매개변수 -> (머리글 칸 글자, 종류, 단위)."""
+    if p.type == "number" and p.unit == "mm":
+        kind, unit = "LENGTH", length_unit
+    elif p.type == "number" and p.unit == "deg":
+        kind, unit = "ANGLE", angle_unit
+    elif p.type == "number":
+        kind, unit = "NUMBER", ""
+    elif p.type == "int":
+        kind, unit = "INTEGER", ""
+    elif p.type == "bool":
+        kind, unit = "YESNO", ""
+    else:
+        kind, unit = "OTHER", ""
+    return f"{name}##{kind}##{unit}", kind, unit
+
+
+def name_problem(name: str) -> str | None:
+    """읽기가 이름 그대로 돌려줄 수 없는 이름이면 이유(앞뒤 공백·길이·제어 문자). 쓸 수 있으면 None."""
+    if not name or name != name.strip():
+        return "이름이 비었거나 앞뒤에 공백이 있다(읽기가 공백을 뗀다)"
+    if len(name) > NAME_MAX:
+        return f"이름이 {NAME_MAX}자를 넘는다"
+    if any(ord(c) < 32 for c in name):
+        return "이름에 제어 문자(줄바꿈·탭 등)가 있다"
+    return None
+
+
+def export_text(r: Recipe, rows: list[tuple[str, dict]], *, length_unit: str = "MILLIMETERS", angle_unit: str = "DEGREES",
+                newline: str = "crlf") -> tuple[str, list[dict], list[dict], list[str]]:
+    """유형 (이름, 타입 값) 목록 -> (카탈로그 텍스트, 열 요약, 쓰지 못한 유형, 왕복에서 값이 달라지는 유형 이름).
+    타입 값은 레시피로 완전하게 채워(resolve_values) 쓴다. 이름이 쓸 수 없거나 칸을 쓸 수 없는 유형은 건너뛰고 이유를 알린다.
+    마지막에 만든 텍스트를 위 읽기 규칙으로 실제로 다시 읽어 값이 같은지 본다(문자의 앞뒤 공백·빈 문자·9자리 넘는 소수 등)."""
+    eol = EOLS[newline]
+    names = sorted(k for k, p in r.params.items() if p.kind == "type")
+    heads = [header_of(k, r.params[k], length_unit, angle_unit) for k in names]
+    factors = [PU.UNITS[DIM_KINDS[h[1]][0]][DIM_KINDS[h[1]][1][h[2]]] if h[1] in DIM_KINDS else None for h in heads]
+    skipped: list[dict] = []
+    out_rows: list[tuple[str, list[str], dict]] = []
+    for name, tv in sorted(rows, key=lambda x: nat_key(x[0])):
+        why = name_problem(name)
+        if why:
+            skipped.append({"name": limits.clip_chars(name, 40), "code": "name_unwritable", "reason": why})
+            continue
+        try:
+            full, _ = FE.resolve_values(r, tv, None)
+        except FamilyError as ex:
+            skipped.append({"name": limits.clip_chars(name, 40), "code": "invalid_values", "reason": limits.clip_chars(ex.issues[0].message, 140)})
+            continue
+        cells, bad = [], None
+        for k, h, f in zip(names, heads, factors):
+            s = value_text(h[1], f, full[k])
+            if s is None:
+                bad = k
+                break
+            cells.append(s)
+        if bad is not None:
+            skipped.append({"name": limits.clip_chars(name, 40), "code": "value_unwritable", "reason": f"{bad} 의 값을 칸에 쓸 수 없다({NUM_CHARS_MAX}자 넘음·범위 밖)"})
+            continue
+        out_rows.append((name, cells, full))
+    buf = io.StringIO(newline="")
+    w = csv.writer(buf, lineterminator=eol)
+    w.writerow([""] + [h[0] for h in heads])
+    for name, cells, _ in out_rows:
+        w.writerow([name] + cells)
+    text = buf.getvalue()
+    columns = [{"name": k, "kind": h[1], **({"unit": h[2]} if h[2] else {})} for k, h in zip(names, heads)]
+    return text, columns, skipped, roundtrip_diff(text, r, out_rows)
+
+
+def roundtrip_diff(text: str, r: Recipe, rows: list[tuple[str, list[str], dict]]) -> list[str]:
+    """만든 텍스트를 읽기 규칙(parse·bind·row_values)으로 다시 읽어, 값이 처음과 다른 유형의 이름을 돌려준다."""
+    cat = parse(text)
+    bound, _, _ = bind(cat, r)
+    by = {row.name: row for row in cat.rows}
+    bad: list[str] = []
+    for name, _, full in rows:
+        row = by.get(name)
+        if row is None:
+            bad.append(name)
+            continue
+        vals, err = row_values(row, bound)
+        try:
+            again = FE.resolve_values(r, vals, None)[0] if err is None else None
+        except FamilyError:
+            again = None
+        if again is None or FE.canon(again) != FE.canon(full):
+            bad.append(name)
+    return bad
 
 
 def plain_row_values(row: Row, cat: Catalog) -> tuple[dict, dict | None]:

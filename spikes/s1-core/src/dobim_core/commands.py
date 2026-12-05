@@ -6487,4 +6487,5 @@ from dobim_core import commands_vstyle  # noqa: E402,F401   뷰 시각 스타일
 from dobim_core import commands_guidegrid  # noqa: E402,F401   시트 안내 격자·뷰포트 맞춤(W2 마흔세 번째 PR, DOC-03)
 from dobim_core import commands_coords  # noqa: E402,F401   공유 좌표·기준점(W2 마흔다섯 번째 PR, COL-06)
 from dobim_core import commands_catalog  # noqa: E402,F401   패밀리 유형 카탈로그(W2 마흔여섯 번째 PR, FAM-11)
+from dobim_core import commands_ftype  # noqa: E402,F401   패밀리 유형 이름 바꾸기·삭제(W2 마흔아홉 번째 PR)
 from dobim_core import commands_cad  # noqa: E402,F401   DXF 가져오기·링크 CAD(W2 마흔일곱 번째 PR, IO-11)
