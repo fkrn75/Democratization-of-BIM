@@ -5328,3 +5328,51 @@ IFC 투영 경로(`ifc_georef.sync`·`read_base`·`ifc_model._open_base`)를 바
 - 복제·값 편집은 패밀리 유형(`ftype`)만 한다. 벽·지붕·난간·보 유형은 각자의 `.duplicate`·`.set` 이 이미 있다. `transoms`·`bays`·`cols` 같은 목록 인자는 받지 않고 `values` 의 개별 매개변수(`transom2`·`bay1` 등)로 준다. 복제된 유형이 쓰는 인스턴스는 옮기지 않는다(`family.set_type`·`family.type.delete replace_with` 가 그 길이다).
 - 선택 기능 3(카탈로그 내보내기에 여러 레시피 version 의 유형을 함께 쓰는 옵션, 분수 인치 단위 읽기·쓰기)은 하지 않았다. 내보내기는 여전히 가장 높은 version 의 유형만 쓴다(108.8).
 - 다음 PR 제안: 카탈로그 내보내기의 여러 version 옵션 또는 분수 인치 열(108.8), `family.place` 가 값 편집으로 어긋난 내용 주소를 같은 유형으로 보게 하기, CAD 링크 중심 맞춤·오프셋(106.8), `IfcMapConversion` 여러 개 보기·`IfcMapConversionScaled` 읽기(109.9).
+
+## 111. W2 쉰두 번째 PR: 편집된 유형의 값 조회 정합 110.8 후속 — 값을 편집해 id 와 값이 어긋난 유형도 지금 값으로 찾고, 값이 같은 유형 묶음을 보여 주는 `family.type.list` (2026-12-06, 브랜치 phase2/w2-type-value-lookup)
+
+110.8 이 남긴 결함(값 편집 뒤 `family.place(type_values=지금 값)` 이 같은 값의 유형을 하나 더 만든다)을 고친다. 먼저 확인했다(`repro.py`, 시험 `test_1_*`): 카탈로그로 문 유형 3개를 만들고 `family.type.set` 으로 D900 의 폭을 1100 으로 편집한 뒤 `family.place(family=door.single, type_values={width: 1100})` 을 부르면 유형이 3개에서 4개가 됐다(자동 이름의 같은 값 유형). 재현돼서 이 주제로 진행했다(CAD 링크·`IfcMapConversionScaled` 로 넘어가지 않았다). 이번 PR 은 기능 1(값으로 유형 찾기 정합)과 기능 2(진단)를 하고, 선택 기능 3(분수 인치·여러 version 내보내기)은 하지 않았다(111.9).
+
+### 111.1 원인 (코드 확인)
+- 유형 id 는 만들 때 레시피 해시 + 유형 값의 내용 주소다(`_content_tid`). 값 편집(`family.type.set`·카탈로그 overwrite)은 id·IFC GlobalId·인스턴스 관계를 지키려고 id 를 그대로 둔다. 그래서 편집한 유형의 id 는 **옛 값**의 내용 주소로 남고 지금 값의 내용 주소 id 는 비어 있다.
+- `_content_tid` 는 파생 id 하나만 봤다(가져온 프로젝트만 `has_base` 일 때 전수 검색). 그래서 같은 값으로 `family.place`·`family.register`·`family.set_type`·카탈로그 `load`(reused)를 부르면 파생 id 가 비어 있다고 보고 새 유형을 만들었고, 카탈로그 overwrite 의 `duplicate_values` 판정(`_content_tid` 가 돌려준 id 가 이미 있는가)은 편집된 유형을 놓쳤다. 명시 id 로 만든 유형도 같은 이유로 놓쳤다.
+- 이미 지금 값으로 보던 곳: 카탈로그 `unchanged`(이름이 같은 유형의 값 비교)·`family.type.duplicate`·`set` 의 같은 값 거절(`_twin_type` 이 전수 검색). 다만 전수 검색이라 유형이 많으면 호출마다 O(n) 이다.
+
+### 111.2 설계 근거: 유형 id 를 바꾸지 않고, 값→유형 조회를 지금 저장된 값의 색인으로 바꾼다
+- 후보 A: 값 편집 때 유형 id 를 다시 계산해 바꾼다 — 거절. IFC GlobalId·인스턴스 관계·`of_type` 관계·기존 프로젝트(저장 파일)·해시 기준값이 모두 바뀐다.
+- 후보 B: `_content_tid` 가 호출마다 모든 유형을 훑는다 — 거절. 카탈로그 load 가 행마다 부르므로 행 수 × 유형 수의 값 표준형 계산이 된다(어긋남이 없는 프로젝트의 비용도 늘어난다).
+- 채택 C: `State.ftypes_by_value(레시피 해시, 값 표준형)` — (해시, 표준형) → 저작 유형 id 집합 색인. **처음 찾을 때 만들고**(O(유형 수)) 그 뒤로는 `State.apply_el`(요소 행이 바뀌는 유일한 길: 명령·실행 취소·다시 하기·병합·다시 열기 재생·dry_run 되돌리기)이 키가 바뀐 유형만 따라간다. 찾지 않는 프로젝트는 색인을 만들지 않으며 `apply_el` 에 더해진 비용은 요소마다 속성 하나 읽기 + 문자열 비교 하나다.
+- `_content_tid`: 색인에서 지금 값이 같은 저작 유형을 먼저 찾고, 없을 때만 예전처럼 새 id(파생 id, 차 있으면 `#n`)를 돌려준다. 값을 편집한 적도 명시 id 를 쓴 적도 없는 프로젝트는 파생 id 의 유형이 곧 같은 값의 유형이라 결과가 예전과 같다(111.6 기준값).
+- 카탈로그 overwrite 의 `duplicate_values`, `family.type.duplicate`·`set` 의 같은 값 거절(`_twin_type`)도 같은 색인을 쓴다. 이 둘은 동작 변화가 아니라 비용 절감과 편집된 유형·명시 id 유형을 빠뜨리지 않는 정합이다.
+- 분리·외래(비저작) 유형은 색인에서 뺀다(기존 규칙 그대로: 새 인스턴스를 달면 재가져오기에서 인스턴스가 분리된다). 파생 id 가 비저작·편집된 유형으로 차 있으면 `#n` 으로 새 유형을 만든다(기존 동작).
+
+### 111.3 같은 값을 가진 유형이 이미 둘 이상인 프로젝트
+이전 버그(편집 뒤 값으로 배치)나 명시 id(`family.register id=`, 110.4 가 남긴 길)로 생긴다. 규칙: **내용 주소 id 인 유형이 있으면 그것, 없으면 id 가 가장 작은 것**(결정적: 저장·다시 열기·가져오기 뒤에도 같다). 첫째 항이 있는 이유는 값 편집이 없는 프로젝트가 예전(파생 id 우선)과 같은 유형을 고르게 하려는 것이다. 고르면 경고한다(`같은 값의 유형이 N개 있다(...): <id> 를 골랐다 ... family.type.list 의 duplicates 로 확인하고 family.type.delete 의 replace_with 로 합치세요`). 오류가 아니다: 이미 있는 프로젝트를 열어 쓸 수 있어야 하고, 합치는 것은 사용자의 선택이다. 시험: `test_4_*`.
+
+### 111.4 `family.type.list` (신규 읽기 명령, 그룹 `family`)
+- 항목: `id`·`name`·`family`·`origin`·`version`(레시피)·`instances`(쓰는 인스턴스 수)·`same_values`(같은 값의 다른 저작 유형 id, 있을 때만). 패밀리·id 순, 키셋 커서 쪽 나누기(`limit` 1~500), `family` 로 거르고 `duplicates=true` 로 같은 값 유형만 본다.
+- `groups`(앞 20개)·`groups_total`: 같은 레시피·같은 **지금 값**의 저작 유형이 둘 이상인 묶음 `{family, types, total, keep, merge}`. `keep` 은 값으로 찾을 때 고르는 유형(111.3), `merge` 는 나머지를 `keep` 으로 합치는 `family.type.delete` 인자다.
+- 값 편집으로 id 가 어긋난 유형도 지금 값으로 묶는다(시험).
+
+### 111.5 합치기 명령(`family.type.merge`)을 만들지 않는 이유
+`family.type.delete(type=X, replace_with=keep)`(108절)가 이미 합치기다: 쓰는 인스턴스를 `keep` 으로 바꿔 끼워 다시 평가(같은 값이라 결과 동일)하고 X 를 지우며 한 번의 실행 취소 단위다. 시험이 못 박는다: 합친 프로젝트가 처음부터 한 유형이던 프로젝트와 모델·파생·IFC 해시가 같고, 한 번 되돌리면 합치기 전 상태·파생 해시로 돌아오며, IFC4·IFC2X3 검증 오류 0 이다. 새 명령은 같은 코드의 별칭이라 표면만 늘린다. 그래서 진단(`family.type.list` 의 `merge` 인자)만 두고 안내한다.
+
+### 111.6 IFC 매핑·하위호환
+- IFC: 새 개체·속성 없음(유형 행을 읽는 경로를 바꾸지 않았다). 값 편집 없는 흐름(카탈로그 load → 배치 → 값 배치 → 등록 → `set_type` → 카탈로그 overwrite)의 모델·파생·IFC 해시가 main 6a1e106 과 같다(`test_7`: 기준값을 main 에서 얻어 고정). 기준 도면 `run_baseline.py --sheets` 183 파일 main 과 바이트 같음(111.7).
+- 의도한 동작 변화: 값 편집·명시 id 로 id 와 값이 어긋난 유형이 있는 프로젝트에서 값으로 배치·등록·카탈로그 load 하면 새 유형을 만드는 대신 그 유형을 쓴다(110.8 의 결함 수정), 카탈로그 overwrite 가 편집된 유형과 값이 같아지면 `duplicate_values` 로 거절한다. **고친 기존 시험은 없다**(영향 시험 전부 그대로 통과). C-4 코퍼스·골든·스키마 기준값은 바꾸지 않았다.
+- 코드: `engine.py`(`State` 색인 + `apply_el` 훅), `commands_family.py`(`_content_tid`·`_pick_twin`), `commands_catalog.py`·`commands_ftype.py`(같은 색인 사용, `family.type.list`), `tools/parity.py`(기존 준비 `_FTY1` 재사용: 새 준비 이름 없음), `s12-gui/gui/actions.json`(항목 `family.type.list`, 기존 항목 그대로). 레지스트리 416개(415 + 1).
+
+### 111.7 검증
+- 새 시험 `tests/test_w2_type_value_lookup.py`(29건, 합성 데이터): 재현(편집 뒤 id 는 옛 값의 내용 주소로 남고 지금 값의 내용 주소는 비어 있음)·값으로 배치(새 유형이 늘지 않음, 자동 id 배치도 같다)·옛 값은 새 유형이 되고 다시 찾음·`family.register`·`family.set_type`(같은 값이면 "지금과 같은 타입")·카탈로그 `reused`·`unchanged`·overwrite `duplicate_values`·`duplicate`·`set` 거절과 옛 값 허용·편집 -> 배치 -> 실행 취소 -> 다시 배치·실행 취소/다시 하기·저장 후 다시 열기·IFC 내보내기·가져오기 뒤(`has_base`)·같은 값 둘 이상(내용 주소 id 우선·가장 작은 id·경고·다시 열어도 같은 선택·정상 프로젝트는 경고 없음)·`family.type.list`(순서·인스턴스 수·쪽 나누기·잘못된 커서·묶음·`merge` 인자·편집으로 어긋난 유형 묶기·분리 유형)·합치기(`delete replace_with`: 처음부터 한 유형이던 프로젝트와 해시 3종 같음·한 번의 실행 취소·IFC4·IFC2X3 검증 오류 0·왕복)·값 색인 전수 대조(70단계 무작위 열: 편집·복제·삭제·실행 취소·다시 하기·overwrite·등록·배치마다 색인 == 전수 조사)·`dry_run` 이 색인을 바꾸지 않음·값 편집 없는 흐름의 해시 기준값(main 6a1e106 에서 얻음)·레지스트리·스키마·예시·동작 표.
+- 고친 기존 시험 0건(111.6). 영향 시험(`test_w2_type_duplicate`·`test_w2_type_catalog`·`test_w2_catalog_export`·`test_arch_w1f3`·`test_integration_family_rt`·`test_w1f5`·`test_registry`)은 코드 수정 뒤 218건 그대로 통과했다.
+- run-all 은 마지막 코드 커밋 514e7ca(origin/main 6a1e106 기준)에서 한 번(2026-12-06 02:45 시작, 06:17 종료, 병행 실행 없음): s1-core 전체(test_slow 제외) 통과(tests exit 0), test_slow 통과(C-4 회귀 코퍼스 기준값 그대로), parity 불일치 0·통과(`commands_in_registry` 416 = `commands_executed_with_examples` 416: 새 명령 포함), parity_g 통과, 로컬 외래 표본(test_foreign_drawings·test_foreign_occlusion) 저장소 밖 기준선과 같음, s10-headless 통과, 기준 도면 `run_baseline.py --sheets` 183 파일이 main 6a1e106 과 바이트 같음(`diff exit 0`). 실패·재시작 없이 한 번에 통과했다. 같은 코드에서 전체 시험을 run-all 전에 탐색용으로 한 번 더 돌려 통과를 확인했다(합격 기록 아님).
+- 비용: 카탈로그 새 유형 300개 load 0.55s(main)·0.57s(브랜치)·값으로 배치 100회 0.25s·0.25s(번갈아 3회, 합성).
+
+### 111.8 bench
+`engine.py` 의 `State.apply_el`(열기 때 요소마다 지나는 길)에 한 줄이 더해졌으므로 도면 경로 파일은 아니지만 이전 PR 과 같은 방식으로 bench 를 돌렸다(5만 요소 합성 모델 `bench.sh`, 외래 혼합 모델 `bench_mixed.sh`, main 6a1e106 과 번갈아 각 3회, 같은 노트북, 시작 전 남은 python 점검). 결과(`results.txt`·`results-mixed.txt` 끝 DONE): 평면 -7.0%·단면 -2.6%·입면 -2.2%·반사 천장 평면 -5.6%·면적 gross -6.2%·legal -6.4%(모두 +10% 이내. 5만 요소 뷰 30초 이내 기준은 평면·단면·rcp·gross·legal 이 만족하고, 입면은 main 도 30초를 넘어(31.98s) 상대 비교로 본다: 브랜치 31.29s), 혼합 모델 평면 -5.7%·단면 -3.1%·입면 -1.6%, 프로젝트 열기 시간 -1.5~-4.2%(main 이 매 쌍의 앞이라 캐시가 차 있지 않은 쪽이어서 브랜치가 조금 빠르게 나오는 순서 효과가 있고, 느려지지 않았다는 것이 결론이다). 모든 뷰에서 선분 수·SVG 바이트가 main 과 같고(혼합 모델은 SVG `cmp` 같음) 기준 도면 183 파일도 같다.
+
+### 111.9 한계(다음 PR)
+- 값이 같은 유형이 둘 이상인 프로젝트는 경고만 하고 자동으로 합치지 않는다(합치기는 `family.type.delete replace_with`, `family.type.list` 의 `merge` 인자). 오래된 프로젝트의 중복은 사용자가 한 번 정리하면 경고가 사라진다.
+- 색인은 저작 유형만 본다: 가져온(외래·분리) 유형은 값이 같아도 새 인스턴스를 달지 않는다(기존 규칙). 명시 id 로 만든 유형도 값으로 찾을 수 있게 됐다: 명시 id 유형만 있고 내용 주소 id 의 유형이 없는 프로젝트에서 같은 값으로 배치하면 예전에는 내용 주소 유형을 새로 만들었으나 이제는 그 명시 id 유형을 쓴다(110.4 의 "같은 값의 별도 유형은 명시 id 로만" 은 그대로: 만들기는 막지 않고, 값으로 찾을 때의 선택 규칙만 111.3 이다).
+- 선택 기능 3(카탈로그 읽기·쓰기의 분수 인치 표기 `3'-0 1/2"`, 카탈로그 내보내기에서 여러 레시피 version 의 유형을 함께 쓰는 옵션)은 하지 않았다. 내보내기는 여전히 가장 높은 version 의 유형만 쓴다(108.8).
+- 다음 PR 제안: 분수 인치 표기(카탈로그) 또는 내보내기 여러 version 옵션, CAD 링크 중심 맞춤·오프셋(106.8), `IfcMapConversion` 여러 개 보기·`IfcMapConversionScaled` 읽기(109.9).
