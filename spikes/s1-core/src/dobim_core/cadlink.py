@@ -3,12 +3,15 @@
 
 링크는 한 뷰에 속한 비 IFC 의도 요소다(관계 annot_of, 정의는 DoBIM_Defs 로 IFC 를 왕복한다). 선 데이터는 저장하지 않고 그릴 때 원본 파일에서 읽는다:
     params = {"name", "view", "path"(작업 폴더 기준 상대 경로, / 구분), "sha256"(링크·다시 읽기 때 원본 바이트의 해시), "bytes", "unit"(mm 환산 이름),
-              "align"(internal | shared), "rev"(다시 읽기 횟수 + 1: 값이 바뀌어야 그림 질의가 파일 상태를 다시 본다), "layers"?(보일 층 이름, 없으면 켜진 층 전부)}
+              "align"(internal | shared | center), "rev"(다시 읽기 횟수 + 1: 값이 바뀌어야 그림 질의가 파일 상태를 다시 본다), "layers"?(보일 층 이름, 없으면 켜진 층 전부),
+              "offset"?([x, y] mm, 0 이 아닐 때만), "rotation"?(도 0 < r < 360, 0 이 아닐 때만)}
+배치(W2 쉰세 번째 PR): 원본 좌표 -> 맞춤(internal·shared·center) -> 회전(맞춰진 기준점 둘레, 반시계) -> 오프셋(뷰 좌표 mm) 순이다. offset·rotation 키가 없으면 이전과 같다.
 그림 항목은 2D 작도(drafting.py)와 같은 모양이다. 층 이름은 `CAD-<원본 층 이름>` 이라 draft.layer.set 으로 층별 선 굵기·선종류·색을 덮어쓸 수 있다.
 파일 상태가 ok 가 아니면(없음·해시 다름·못 읽음·작업 폴더 밖) 그리지 않는다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 from math import isfinite
@@ -20,7 +23,7 @@ from dobim_core.errors import DobimError
 from dobim_core.paths import resolve_in_workspace
 
 LAYER_PREFIX = "CAD-"
-ALIGNS = ("internal", "shared")
+ALIGNS = ("internal", "shared", "center")   # center(W2 쉰세 번째 PR): 원본 전체 범위의 중심을 뷰 좌표 원점에 놓는다(근거는 baseline.md 112절)
 VIEW_TYPES = ("plan", "section", "elevation", "site", "drafting", "legend")   # 링크를 둘 수 있는 뷰 종류(shared 는 plan·site 만)
 SHARED_VIEWS = ("plan", "site")
 LAYERS_MAX = 100          # 고른 층 수 상한(정의 텍스트 상한 안에 들도록)
@@ -28,6 +31,7 @@ LINKS_PER_VIEW = 32
 LINKS_MAX = 256
 COORD_MAX = 1e7           # 뷰 좌표 상한 mm(kinds.DRAFT_COORD_MAX 와 같다)
 PARAMS_CHARS_MAX = 12000
+DEF_ESC_MAX = 16254       # IFC 정의 텍스트(viewdefs.canon 은 한글을 \uXXXX 6자로 쓴다)가 정의 상한(16,384자) 안에 들도록 같은 params 를 ASCII 이스케이프로 센 상한 = 16,384 - 정의 감싸개 126자 - 여유 4(W2 쉰세 번째 PR: 한글 층 이름이 12,000자 안이어도 IFC 왕복이 막히던 틈. 시험이 viewdefs.MAX_DEF_CHARS 와 맞는지 본다)
 NAME_MAX = 64
 PATH_MAX = 260
 REV_MAX = 1_000_000_000
@@ -48,10 +52,21 @@ def layer_ok(v) -> bool:
     return isinstance(v, str) and 1 <= len(v) <= 255 and not _CTRL.search(v) and not any(0xD800 <= ord(c) <= 0xDFFF for c in v)
 
 
+def _num(v) -> bool:
+    """유한한 수(불리언 제외)."""
+    if type(v) not in (int, float):
+        return False
+    try:
+        return isfinite(v)
+    except OverflowError:
+        return False
+
+
 def params_error(p) -> str | None:
-    """cadlink 행 params 의 문제(없으면 None). 선택 키 layers 는 층 이름의 정렬된 중복 없는 목록이다(정규형)."""
+    """cadlink 행 params 의 문제(없으면 None). 선택 키 layers 는 층 이름의 정렬된 중복 없는 목록이다(정규형).
+    선택 키 offset([x, y] mm, ±COORD_MAX 안, 둘 다 0 이면 키를 두지 않는다)·rotation(도, 0 < r < 360, 0 이면 키를 두지 않는다)도 정규형이다."""
     req = {"name", "view", "path", "sha256", "bytes", "unit", "align", "rev"}
-    if not isinstance(p, dict) or req - set(p) or set(p) - req - {"layers"}:
+    if not isinstance(p, dict) or req - set(p) or set(p) - req - {"layers", "offset", "rotation"}:
         return "cadlink 의 파라미터 키가 다르다"
     if not (isinstance(p["name"], str) and 1 <= len(p["name"]) <= NAME_MAX and "\x00" not in p["name"]):
         return "cadlink.name 이 올바르지 않다"
@@ -66,15 +81,25 @@ def params_error(p) -> str | None:
     if p["unit"] not in cadio.UNIT_MM:
         return "cadlink.unit 이 올바르지 않다"
     if p["align"] not in ALIGNS:
-        return "cadlink.align 은 internal·shared 다"
+        return "cadlink.align 은 internal·shared·center 다"
     if type(p["rev"]) is not int or not 1 <= p["rev"] <= REV_MAX:
         return "cadlink.rev 가 올바르지 않다"
     if "layers" in p:
         ly = p["layers"]
         if not (isinstance(ly, list) and len(ly) <= LAYERS_MAX and all(layer_ok(x) for x in ly)) or ly != sorted(set(ly)):
             return f"cadlink.layers 는 층 이름({LAYERS_MAX}개 이하)의 정렬된 중복 없는 목록이다"
+    if "offset" in p:
+        o = p["offset"]
+        if not (isinstance(o, list) and len(o) == 2 and all(_num(x) and abs(x) <= COORD_MAX for x in o)) or not any(o):
+            return f"cadlink.offset 은 [x, y](mm, ±{COORD_MAX:g} 안, 둘 다 0 이면 키를 두지 않는다)다"
+    if "rotation" in p:
+        r = p["rotation"]
+        if not (_num(r) and 0 < r < 360):
+            return "cadlink.rotation 은 도(0 초과 360 미만, 0 이면 키를 두지 않는다)다"
     if len(json.dumps(p, sort_keys=True, ensure_ascii=False, separators=(",", ":"))) > PARAMS_CHARS_MAX:
         return "CAD 링크의 정의가 너무 크다"
+    if len(json.dumps(p, sort_keys=True, ensure_ascii=True, separators=(",", ":"))) > DEF_ESC_MAX:
+        return "CAD 링크의 정의가 IFC 정의 텍스트 상한을 넘는다(한글 층 이름은 글자당 6자로 센다)"
     return None
 
 
@@ -105,18 +130,46 @@ def file_state(workspace, p: dict, fresh: bool = False):
 
 
 # ================================================================ 변환·그림 항목
-def mapper(p: dict, eff: dict | None):
-    """원래 도면 좌표 -> 뷰 좌표(mm). internal 은 단위 환산만, shared 는 공유 좌표(E, N) 를 내부 좌표로(coords.to_internal 과 같은 식)."""
+def mapper(p: dict, eff: dict | None, cad: "cadio.Cad | None" = None):
+    """원래 도면 좌표 -> 뷰 좌표(mm)와 글에 더할 회전각(도). 순서: 원본 -> 맞춤 -> 회전 -> 오프셋(baseline.md 112절).
+    맞춤: internal 은 단위 환산만, shared 는 공유 좌표(E, N) 를 내부 좌표로(coords.to_internal 과 같은 식),
+    center 는 원본 전체 범위(cad.extents)의 중심을 뷰 원점에 놓는다(보일 층과 무관: 층을 껐다 켜도 도면이 움직이지 않는다).
+    회전(rotation, 반시계 도)은 맞춰진 기준점 둘레다: internal·shared 는 도면 원점이 놓인 자리, center 는 범위 중심(= 원점). 오프셋(offset)은 뷰 좌표 mm 로 마지막에 더한다.
+    offset·rotation 이 없으면 계산식이 이전과 같아 결과 바이트가 같다."""
     k = cadio.UNIT_MM[p["unit"]]
+    rot = 0.0
+    ax = ay = 0.0   # 회전 기준점(맞춘 뒤의 좌표)
     if p["align"] == "shared" and eff is not None:
         c, s = PC.axes(eff["north_angle"])
         e0, n0 = eff["east"], eff["north"]
 
-        def f(x, y):
+        def f0(x, y):
             dx, dy = x * k - e0, y * k - n0
             return dx * c + dy * s, -dx * s + dy * c
-        return f, -float(eff["north_angle"])
-    return (lambda x, y: (x * k, y * k)), 0.0
+        rot = -float(eff["north_angle"])
+        ax, ay = f0(0.0, 0.0)
+    elif p["align"] == "center" and cad is not None and cad.extents is not None:
+        x0, y0, x1, y1 = cad.extents
+        cx, cy = (x0 + x1) / 2.0 * k, (y0 + y1) / 2.0 * k
+
+        def f0(x, y):
+            return x * k - cx, y * k - cy
+    else:
+        def f0(x, y):
+            return x * k, y * k
+    th, off = p.get("rotation"), p.get("offset")
+    if not th and not off:
+        return f0, rot
+    rc, rs = PC.axes(th) if th else (1.0, 0.0)   # 맞춤의 c, s(진북 각)와 이름을 겹치지 않는다: f0 가 늦게 묶인 변수를 읽는다
+    ox, oy = (float(off[0]), float(off[1])) if off else (0.0, 0.0)
+
+    def f(x, y):
+        px, py = f0(x, y)
+        if th:
+            dx, dy = px - ax, py - ay
+            px, py = ax + dx * rc - dy * rs, ay + dx * rs + dy * rc
+        return px + ox, py + oy
+    return f, rot + (float(th) if th else 0.0)
 
 
 def layer_visible(cad: "cadio.Cad", p: dict, name: str) -> bool:
@@ -133,7 +186,7 @@ def display_layer(name: str) -> str:
 
 def extents_view(cad: "cadio.Cad", p: dict, eff: dict | None) -> tuple | None:
     """보일 항목의 뷰 좌표 범위 (x0, y0, x1, y1). 보일 항목이 없으면 None."""
-    f, _ = mapper(p, eff)
+    f, _ = mapper(p, eff, cad)
     xs, ys = [], []
     for pr in cad.prims:
         if not layer_visible(cad, p, pr[1]):
@@ -158,7 +211,7 @@ def _r(v: float) -> float:
 def shapes(p: dict, cad: "cadio.Cad", sc: float, eff: dict | None) -> tuple[list, int]:
     """링크를 도형 목록 [(2D 작도 층 이름, 종류, 값)] 으로(cad.explode 용). 종류 poly {"pts": [(x, y)], "closed"}, circle {"c", "r"}, text {"at", "text", "size"(용지 mm), "ang", "anchor"}.
     층 이름순·파일 순서, 좌표는 items 와 같이 소수 3자리다. 뷰 좌표 상한을 넘는 것은 빼고 그 수를 돌려준다."""
-    f, rot = mapper(p, eff)
+    f, rot = mapper(p, eff, cad)
     k = cadio.UNIT_MM[p["unit"]]
     out, dropped = [], 0
     by: dict[str, list] = {}
@@ -194,7 +247,7 @@ def items(d: str, p: dict, cad: "cadio.Cad", sc: float, eff: dict | None, style,
     """링크 하나의 그림 항목(뷰 좌표, 2D 작도 항목과 같은 모양: line·circle·text)과 뷰 좌표 상한을 넘어 그리지 않은 항목 수.
     style(층 이름) -> (굵기 mm, 선 마디|None, 색). dash_path·arc_points 는 drafting 의 같은 이름 함수(순환 import 를 피하려고 받는다).
     항목은 층 이름순, 층 안에서는 파일 순서다(같은 층이 이어져 도면의 층 묶음이 하나씩 된다)."""
-    f, rot = mapper(p, eff)
+    f, rot = mapper(p, eff, cad)
     k = cadio.UNIT_MM[p["unit"]]
     by: dict[str, list] = {}
     for pr in cad.prims:
@@ -235,3 +288,23 @@ def items(d: str, p: dict, cad: "cadio.Cad", sc: float, eff: dict | None, style,
                     continue
                 out.append(("text", d, lay, col, _r(x), _r(y), round(size, 3), pr[5], pr[7], round((pr[6] + rot) % 360.0, 4) + 0.0))
     return tuple(out), dropped
+
+# ================================================================ 뷰 사이 복사 (cad.copy_to_view·view.duplicate with_links 가 쓴다)
+def copy_links(ctx, src: str, dst: str, only=None) -> list:
+    """뷰 src 에 속한 CAD 링크를 새 id 로 복사해 뷰 dst 에 단다(경로·해시·단위·정렬·층·배치·rev 는 그대로, 뷰만 바뀐다). only 가 있으면 그 id 만. 새 id 목록(id 순)을 돌려준다.
+    프로젝트 256개·뷰마다 32개 상한을 넘으면 아무것도 만들지 않고 CONSTRAINT."""
+    st = ctx.st
+    ids = [a for a in sorted(ctx.rels_in("annot_of", src)) if st.el[a]["kind"] == "cadlink" and (only is None or a in only)]
+    if not ids:
+        return []
+    on_dst = sum(1 for i in st.by_kind.get("cadlink", ()) if st.el[i]["params"]["view"] == dst)
+    if len(st.by_kind.get("cadlink", ())) + len(ids) > LINKS_MAX or on_dst + len(ids) > LINKS_PER_VIEW:
+        raise DobimError("CONSTRAINT", f"CAD 링크는 프로젝트 {LINKS_MAX}개·뷰마다 {LINKS_PER_VIEW}개까지다(복사하면 넘는다)", path="/view")
+    out = []
+    for a in ids:
+        r = st.el[a]
+        nid = ctx.new_id("cadlink")
+        ctx.put_el(nid, dict(r, params={**copy.deepcopy(r["params"]), "view": dst}))
+        ctx.rel("annot_of", nid, dst, True)
+        out.append(nid)
+    return out

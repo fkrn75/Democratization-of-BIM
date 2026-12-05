@@ -2,7 +2,7 @@
 """뷰 복제(VIEW-19)·종속 뷰·맞춤선 커맨드 (W2 서른 번째 PR).
 
 view.duplicate           : 뷰를 복제한다. plain = 뷰 설정(종류·레벨·축척·가시성·필터·템플릿·자르기·뷰 범위·맞춤선)만, detailing = 거기에 그 뷰에 속한 주석(치수·태그·2D 작도,
-                           with_callouts 면 콜아웃 뷰도)까지 새 id 로 복사, dependent = 부모의 설정을 따르고 자르기(crop)만 자기 값인 종속 뷰.
+                           with_callouts 면 콜아웃 뷰도, with_links 면 CAD 링크도)까지 새 id 로 복사, dependent = 부모의 설정을 따르고 자르기(crop)만 자기 값인 종속 뷰.
 view.dependent.detach    : 종속 뷰를 독립 뷰로 굳힌다(보이던 부모 주석은 복사해 둔다).
 view.matchline.create·delete : 평면 뷰에 맞춤선(큰 평면을 종속 뷰로 나눌 때 이웃 뷰와 이어지는 선)을 긋거나 지운다. 종속 뷰는 부모의 맞춤선을 그대로 그린다.
 뷰 정의(params)의 선택 키(dependent_of·matchlines)라 DoBIM_Defs 로 IFC 를 왕복하고 실행 취소·병합을 그대로 탄다. 규칙 본체는 viewdep.py(순수).
@@ -16,6 +16,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
+from dobim_core import cadlink as CL
 from dobim_core import commands as C
 from dobim_core import fixture as F
 from dobim_core import kinds as K
@@ -35,6 +36,7 @@ class ViewDuplicate(A):
     crop: Annotated[list[C.VCoord], Field(min_length=4, max_length=4)] | None = Field(
         None, description="dependent 일 때 필수: 종속 뷰의 자르기 사각형 [x1, y1, x2, y2](뷰 좌표 mm: 평면은 모델 x,y, 단면·입면은 가로 s·높이 z). 다른 모드는 쓰지 않는다")
     with_callouts: bool = Field(False, description="detailing 만: 참이면 원본의 콜아웃 뷰도 새 뷰를 부모로 하는 콜아웃 뷰로 복제한다(주석 포함)")
+    with_links: bool = Field(False, description="detailing 만: 참이면 원본 뷰의 CAD 링크(cad.link)도 새 id 로 복사한다(배치 포함. with_callouts 면 콜아웃 뷰의 링크도). 기본은 복사하지 않는다(이전 동작)")
 
     @model_validator(mode="after")
     def _rules(self):
@@ -47,6 +49,8 @@ class ViewDuplicate(A):
             raise ValueError("crop 은 종속 복제(mode=dependent)에만 쓴다")
         if self.with_callouts and self.mode != "detailing":
             raise ValueError("with_callouts 는 상세 복제(mode=detailing)에만 쓴다")
+        if self.with_links and self.mode != "detailing":
+            raise ValueError("with_links 는 상세 복제(mode=detailing)에만 쓴다")
         return self
 
 
@@ -60,7 +64,7 @@ def _new_view_id(ctx, a) -> str:
 @command("view.duplicate", kind="mutation", risk="write", group="view",
          summary="뷰를 복제한다(plain 설정만·detailing 주석까지·dependent 종속 뷰)",
          args=ViewDuplicate, since="0.30",
-         examples=[{"id": F.V1}, {"id": F.V1, "mode": "detailing", "name": "1F 평면 상세"},
+         examples=[{"id": F.V1}, {"id": F.V1, "mode": "detailing", "name": "1F 평면 상세"}, {"id": F.V1, "mode": "detailing", "with_links": True, "name": "1F 평면 링크 상세"},
                    {"id": F.V1, "mode": "dependent", "crop": [-1000, -1000, 3500, 5000]}])
 def view_duplicate(ctx, a: ViewDuplicate):
     """원본 뷰는 그대로 두고 새 뷰를 만든다. 뷰 종류별 허용은 viewdep.duplicate_error(baseline.md 89.2 의 표). 종속 뷰는 복제하지 않는다."""
@@ -84,23 +88,30 @@ def view_duplicate(ctx, a: ViewDuplicate):
     out = {"id": nid, "mode": a.mode, "source": a.id, "name": name}
     if a.mode == "detailing":
         copied = VDP.copy_annots(ctx, a.id, nid)
+        links = len(CL.copy_links(ctx, a.id, nid)) if a.with_links else 0
         if a.with_callouts:
-            copied["callout"] = _copy_callouts(ctx, a.id, nid)
+            copied["callout"], more = _copy_callouts(ctx, a.id, nid, a.with_links)
+            links += more
+        if a.with_links:   # 옵션을 쓰지 않으면 응답에 이 키가 없다(이전과 같다)
+            copied["link"] = links
         out["copied"] = copied
     return out
 
 
-def _copy_callouts(ctx, src: str, dst: str) -> int:
-    """src 를 부모로 하는 콜아웃 뷰들을 dst 를 부모로 하는 새 콜아웃 뷰(이름 '<원본> 사본 N', 주석 포함)로 복제한다. 만든 개수."""
+def _copy_callouts(ctx, src: str, dst: str, with_links: bool = False) -> tuple[int, int]:
+    """src 를 부모로 하는 콜아웃 뷰들을 dst 를 부모로 하는 새 콜아웃 뷰(이름 '<원본> 사본 N', 주석 포함, with_links 면 CAD 링크도)로 복제한다. (만든 콜아웃 뷰 수, 복사한 링크 수)."""
     st = ctx.st
     n = 0
+    nl = 0
     for c in sorted(v for v in st.by_kind.get("view", ()) if st.el[v]["params"].get("parent") == src):
         cp = dict(copy.deepcopy(st.el[c]["params"]), parent=dst, name=VDP.free_name(st, st.el[c]["params"]["name"], VDP.COPY_WORD))
         cid = ctx.new_id("view")
         ctx.put_el(cid, row("view", "", "view.basic", cp))
         VDP.copy_annots(ctx, c, cid)
+        if with_links:
+            nl += len(CL.copy_links(ctx, c, cid))
         n += 1
-    return n
+    return n, nl
 
 
 class ViewDependentDetach(A):
