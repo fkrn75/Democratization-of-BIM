@@ -5,10 +5,13 @@
                        패밀리(레시피)를 주면 머리글의 매개변수 이름·종류를 레시피와 맞춰 보고 값을 레시피의 범위·제약으로 평가한다.
 - family.catalog.load  고른 유형 이름만 패밀리 유형(ftype)으로 만든다(한 번의 실행 취소 단위). 이름이 같은 유형이 이미 있으면
                        on_exists=skip(기본)은 건너뛰고 overwrite 는 그 유형의 값을 카탈로그 값으로 바꾼다(그 유형을 쓰는 인스턴스는 새 값으로 다시 평가한다).
+- family.catalog.export  패밀리의 프로젝트 유형을 위 두 명령이 그대로 읽는 카탈로그 파일(.txt·.csv)로 쓴다(W2 마흔아홉 번째 PR). 프로젝트는 바꾸지 않고 파일만 쓴다
+                       (schedule.export 와 같은 destructive 규칙: 확인 토큰·덮어쓰기 인자·스냅숏). 쓰기 규칙은 family/catalog.py 의 export_text.
 만들어진 유형은 family.register 가 만든 것과 같은 행이라 IFC 내보내기·가져오기·일람표·도면이 같은 길을 탄다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated, Literal
@@ -174,6 +177,138 @@ def family_catalog_list(env, a: FamilyCatalogList):
     return {**base, "items": shown, "page": C._page(C._enc_cursor(start + len(shown)) if more else None, len(items), cut)}
 
 
+# ---------------------------------------------------------------- family.catalog.export
+EXPORT_SKIPPED_SHOWN = 8   # export 응답에 보이는 건너뛴 유형 수
+EXPORT_LOSSY_SHOWN = 8     # export 응답에 보이는 왕복 불일치 이름 수
+
+
+class FamilyCatalogExport(A):
+    family: CF.FamilyId = Field(description="내보낼 패밀리의 레시피 id. 프로젝트에 그 패밀리의 유형이 있어야 한다(가장 높은 version 의 레시피로 열을 정한다)")
+    path: str = Field(max_length=260, description="작업 폴더 안의 .txt(Revit 유형 카탈로그와 같은 확장자) 또는 .csv 경로. 기존 파일은 overwrite=true 일 때만 덮어쓰며 덮어쓰기 전에 자동 스냅숏을 남긴다(확인 토큰 필요)")
+    types: Annotated[list[Name], Field(min_length=1, max_length=CAT.MAX_ROWS)] | None = Field(
+        None, description="내보낼 유형 이름 목록(그 패밀리의 유형 이름, 중복 없이). 생략하면 그 패밀리의 모든 유형. 순서는 무시한다(행은 이름의 자연 순서)")
+    unit: Literal["MILLIMETERS", "CENTIMETERS", "METERS", "INCHES", "FEET"] = Field(
+        "MILLIMETERS", description="길이 열의 머리글 단위(값도 이 단위로 쓴다). family.catalog.list·load 가 읽는 길이 단위만")
+    angle_unit: Literal["DEGREES", "RADIANS"] = Field("DEGREES", description="각도 열의 머리글 단위")
+    bom: bool = Field(False, description="참이면 UTF-8 BOM 을 앞에 붙인다(Excel 이 UTF-8 로 여는 데 필요할 수 있다). 읽기는 BOM 을 허용한다")
+    newline: Literal["crlf", "lf"] = Field("crlf", description="줄 끝: crlf(기본, 윈도우 텍스트 파일·CSV 표준) 또는 lf")
+    overwrite: bool = Field(False, description="거짓이면 이미 있는 파일을 덮어쓰지 않는다. 참이면 덮어쓰며 덮어쓰기 전에 자동 스냅숏을 남긴다(확인 토큰 필요)")
+
+    @model_validator(mode="after")
+    def _types(self):
+        if self.types is not None and len(set(self.types)) != len(self.types):
+            raise ValueError("types 에 같은 이름이 두 번 있다")
+        return self
+
+
+def _export_target(ctx, a: FamilyCatalogExport):
+    """.txt·.csv 만, 작업 폴더 안에서, 스냅숏 폴더·폴더·프로젝트 파일이 아닌 곳에(schedule.export 의 .csv 와 같은 검사). 기존 파일은 overwrite 여야 한다."""
+    p = resolve_in_workspace(ctx.eng.workspace, a.path)
+    name = p.name.lower()
+    if p.suffix.lower() not in (".txt", ".csv") or any(name.endswith(x) for x in C._FORBIDDEN_SUFFIX):
+        raise DobimError("PATH_DENIED", f"카탈로그는 .txt 또는 .csv 파일로만 내보낸다: {p.name}", path="/path")
+    if C.SNAP_DIR.lower() in [x.lower() for x in p.parts] or p.is_dir() or ":" in p.name:
+        raise DobimError("PATH_DENIED", f"쓸 수 없는 경로다: {p.name}", path="/path")
+    if p.exists() and not a.overwrite:
+        raise DobimError("FILE_EXISTS", f"이미 있는 파일이다: {p.name}", path="/path", hint="overwrite=true 로 덮어쓰거나 다른 이름을 쓰세요")
+    return p
+
+
+def _export_preview(ctx, a: FamilyCatalogExport):
+    p = _export_target(ctx, a)
+    C._snap_dir(p, ctx.eng.workspace)
+    return {"will_write": p.name, "family": a.family, "overwrites": p.exists(), "snapshot_before_overwrite": p.exists()}
+
+
+def _export_rows(ctx, a: FamilyCatalogExport):
+    """(Recipe, [(이름, 타입 값, 유형 id)], 다른 레시피라 건너뛴 [{...}]). 거절 사유는 DobimError."""
+    st = ctx.st
+    tids = [t for t in sorted(st.by_kind.get("ftype", ())) if st.el[t]["family_id"] == a.family]
+    if not tids:
+        raise DobimError("NOT_FOUND", f"프로젝트에 패밀리 {a.family} 의 유형이 없다", path="/family",
+                         hint="family.register 또는 family.catalog.load 로 유형을 먼저 만드세요")
+    data = CF._recipe_of(ctx, a.family)
+    try:
+        r, _ = FE.load_recipe(data)
+    except FamilyError as ex:
+        raise CF._fam_error(ex) from None
+    if not any(p.kind == "type" for p in r.params.values()):
+        raise DobimError("CONSTRAINT", f"{r.id} 에는 유형 매개변수가 없어 카탈로그로 내보낼 값이 없다", path="/family")
+    rhash = FS.recipe_hash_of(data)
+    want = set(a.types) if a.types is not None else None
+    rows: list[tuple[str, dict, str]] = []
+    other: list[dict] = []
+    seen: set[str] = set()
+    for t in tids:
+        tp = st.el[t]["params"]
+        nm = tp["name"]
+        if want is not None and nm not in want:
+            continue
+        seen.add(nm)
+        if tp["recipe_hash"] != rhash:
+            other.append({"name": limits.clip_chars(nm, 40), "code": "other_recipe",
+                          "reason": "다른 내용(또는 version)의 레시피로 올라온 유형이라 가장 높은 version 의 열과 맞지 않는다"})
+            continue
+        rows.append((nm, tp["type_values"], t))
+    if want is not None and want - seen:
+        miss = sorted(want - seen)
+        raise DobimError("NOT_FOUND", f"그 패밀리에 없는 유형 이름이다: {', '.join(limits.clip_chars(m, 30) for m in miss[:3])}" + (" 외" if len(miss) > 3 else ""),
+                         path="/types", details={"missing": [limits.clip_chars(m, 64) for m in miss[:20]], "total": len(miss)})
+    count: dict[str, int] = {}
+    for nm, _, _ in rows:
+        count[nm] = count.get(nm, 0) + 1
+    dup = sorted(n for n, c in count.items() if c > 1)
+    if dup:
+        raise DobimError("CONSTRAINT", f"같은 이름의 유형이 둘 이상이라 카탈로그의 한 줄로 쓸 수 없다: {', '.join(limits.clip_chars(d, 30) for d in dup[:3])}" + (" 외" if len(dup) > 3 else ""),
+                         path="/types", hint="family.type.rename 으로 이름을 달리하거나 types 에서 그 이름을 빼세요",
+                         details={"duplicates": [limits.clip_chars(d, 64) for d in dup[:20]], "total": len(dup)})
+    if len(rows) > CAT.MAX_ROWS:
+        raise DobimError("CONSTRAINT", f"유형이 {len(rows)}개라 카탈로그 상한 {CAT.MAX_ROWS}개를 넘는다", path="/types", hint="types 로 나눠 내보내세요")
+    return r, rows, other
+
+
+@command("family.catalog.export", kind="session", risk="destructive", group="family",
+         summary="패밀리의 프로젝트 유형을 유형 카탈로그(.txt·.csv)로 내보낸다(family.catalog.list·load 가 그대로 읽는 형식, 길이·각도 단위 선택). 프로젝트는 바꾸지 않는다",
+         args=FamilyCatalogExport, since="0.49", preview=_export_preview,
+         examples=[{"family": "door.single", "path": "catalog-door.txt", "unit": "METERS", "overwrite": True}])
+def family_catalog_export(ctx, a: FamilyCatalogExport):
+    """규칙:
+    - 열 = 레시피의 유형 매개변수를 이름 순으로(인스턴스 매개변수는 두지 않는다). 머리글 `이름##종류##단위`: mm 수 LENGTH(unit)·deg 수 ANGLE(angle_unit)·
+      단위 없는 수 NUMBER·정수 INTEGER·참거짓 YESNO·문자·열거 OTHER. 모든 칸을 채운다(기본값도 쓴다)
+    - 행 = 유형 이름의 자연 순서(D900 < D1000). 값은 지수 없는 십진 문자열(끝의 0 제거), 참거짓 yes/no, 문자는 CSV 따옴표 규칙. 인코딩 UTF-8(bom 선택)
+    - 쓸 수 없는 유형(이름이 64자 초과·앞뒤 공백·제어 문자, 값이 칸에 안 들어감, 다른 레시피로 올라온 유형)은 건너뛰고 skipped 로 알린다. 같은 이름의 유형이 둘이면 거절(CONSTRAINT)
+    - 만든 텍스트를 읽기 규칙으로 실제로 다시 읽어 값이 처음과 같은지 확인하고, 다른 유형(소수 9자리 넘는 값·앞뒤 공백 있는 문자 값)은 lossy 로 알린다
+    - 프로젝트(요소·이력·해시)는 바꾸지 않는다: 파일만 쓴다(schedule.export 와 같은 경로·덮어쓰기·스냅숏 규칙)"""
+    p = _export_target(ctx, a)
+    r, rows, other = _export_rows(ctx, a)
+    text, columns, cut, lossy = CAT.export_text(r, [(n, tv) for n, tv, _ in rows], length_unit=a.unit, angle_unit=a.angle_unit, newline=a.newline)
+    skipped = other + cut
+    written = len(rows) - len(cut)
+    if written <= 0:
+        raise DobimError("CONSTRAINT", "내보낼 수 있는 유형이 없다", path="/types", details={"skipped": skipped[:EXPORT_SKIPPED_SHOWN], "total": len(skipped)})
+    blob = (("﻿" if a.bom else "") + text).encode("utf-8")
+    if len(blob) > CAT.MAX_BYTES:
+        raise DobimError("CONSTRAINT", f"카탈로그가 {CAT.MAX_BYTES // 1024}KB 를 넘는다({len(blob)}바이트)", path="/types", hint="types 로 나눠 내보내세요")
+    if lossy:
+        ctx.warn(f"유형 {len(lossy)}개는 다시 읽으면 값이 달라진다(소수 9자리 넘는 값·앞뒤 공백이 있는 문자 값 등): {', '.join(limits.clip_chars(n, 30) for n in lossy[:3])}" + (" 외" if len(lossy) > 3 else ""))
+    snap = C._snapshot_existing(p, ctx.eng.workspace)
+    try:
+        C._replace(p, lambda tmp: tmp.write_bytes(blob))
+    except BaseException:
+        C._drop_snapshot(p, snap, ctx.eng.workspace)
+        raise
+    out = {"path": p.name, "family": {"id": r.id, "name": r.name}, "unit": a.unit, "angle_unit": a.angle_unit,
+           "encoding": "utf-8-bom" if a.bom else "utf-8", "newline": a.newline,
+           "counts": {"types": written, "skipped": len(skipped), "lossy": len(lossy)},
+           "columns": columns[:COLUMNS_SHOWN], "columns_total": len(columns), "bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest(),
+           "rev": ctx.eng.rev, "snapshot": snap}
+    if skipped:
+        out["skipped"] = skipped[:EXPORT_SKIPPED_SHOWN]
+    if lossy:
+        out["lossy"] = [limits.clip_chars(n, 40) for n in lossy[:EXPORT_LOSSY_SHOWN]]
+    return out
+
+
 # ---------------------------------------------------------------- family.catalog.load
 class FamilyCatalogLoad(CatalogSource):
     types: Annotated[list[Name], Field(min_length=1, max_length=TYPES_MAX)] = Field(description=f"불러올 유형 이름 목록(카탈로그 첫 칸의 이름, 중복 없이 {TYPES_MAX}개 이하)")
@@ -207,30 +342,50 @@ def _stale_props(ctx, tid: str, old: dict, new: dict) -> None:
                 ctx.set_prop(tid, pset, prop, None)
 
 
-def _plan_overwrite(ctx, tid: str, r, new_tp: dict) -> list[tuple[str, dict, dict, dict]]:
+def _plan_overwrite(ctx, tid: str, r, new_tp: dict, *, as_tid: str | None = None, tag: bool = False) -> list[tuple[str, dict, dict, dict]]:
     """덮어쓸 유형을 쓰는 인스턴스를 새 값으로 미리 다시 평가한다(아직 아무것도 쓰지 않는다). [(인스턴스 id, 새 params, 새 평가, 이전 인스턴스 속성)].
-    평가·호스트 적합이 하나라도 실패하면 DobimError(그 유형은 덮어쓰지 않는다)."""
+    평가·호스트 적합이 하나라도 실패하면 DobimError(그 유형은 덮어쓰지 않는다).
+    as_tid: 인스턴스를 다른 유형(as_tid, 값은 new_tp)으로 바꿔 끼울 때 그 유형 id(family.type.delete 의 replace_with). 생략하면 같은 유형 tid 다.
+    tag: 참이면 오류 메시지 앞에 어느 인스턴스인지 붙이고 details.instance 에 담는다."""
     old_tp = ctx.st.el[tid]["params"]
     out = []
     for d in sorted(ctx.rels_in("of_type", tid)):
         row = ctx.st.el[d]
-        if row["origin"] != "authored":
-            raise DobimError("ELEMENT_FROZEN", f"덮어쓸 유형을 쓰는 인스턴스 {d} 가 저작이 아니다", path="/types")
-        p = row["params"]
-        hosted = "offset" in p
         try:
-            _, iv = FE.resolve_values(r, new_tp["type_values"], p["values"])
-        except FamilyError as ex:
-            raise CF._fam_error(ex, "인스턴스") from None
-        host_id = ctx.rels_in("hosts", d)[0] if hosted else None
-        also = tuple(p.get("also_cuts", ()))
-        ev, host_ctx = CF._inst_geometry(ctx, new_tp, iv, host_id, p.get("offset"), p["elevation"], p["rotation"], also)
+            if row["origin"] != "authored":
+                raise DobimError("ELEMENT_FROZEN", f"덮어쓸 유형을 쓰는 인스턴스 {d} 가 저작이 아니다", path="/types")
+            p = row["params"]
+            hosted = "offset" in p
+            try:
+                _, iv = FE.resolve_values(r, new_tp["type_values"], p["values"])
+            except FamilyError as ex:
+                raise CF._fam_error(ex, "인스턴스") from None
+            host_id = ctx.rels_in("hosts", d)[0] if hosted else None
+            also = tuple(p.get("also_cuts", ()))
+            ev, host_ctx = CF._inst_geometry(ctx, new_tp, iv, host_id, p.get("offset"), p["elevation"], p["rotation"], also)
+        except DobimError as ex:
+            if not tag:
+                raise
+            raise DobimError(ex.code, f"인스턴스 {d}: {ex.message}", path=ex.path, hint=ex.hint, details={**(ex.details or {}), "instance": d}) from None
         try:   # 이전 속성(새 평가에 없어지는 것을 지우려고): 이전에 평가되던 인스턴스라 보통 성공한다. 실패하면 지울 것을 모른 채 넘어간다
             old_psets = FS.finst_eval(old_tp, {"values": p["values"]}, host_ctx)["psets"]["instance"]
         except FamilyError:
             old_psets = {}
-        out.append((d, CF._inst_params(p["name"], tid, iv, ev, hosted, p.get("offset"), p.get("position"), p["rotation"], p["elevation"], also), ev, old_psets))
+        out.append((d, CF._inst_params(p["name"], as_tid or tid, iv, ev, hosted, p.get("offset"), p.get("position"), p["rotation"], p["elevation"], also), ev, old_psets))
     return out
+
+
+def _apply_instances(ctx, inst: list[tuple[str, dict, dict, dict]], *, retype: tuple[str, str] | None = None) -> None:
+    """_plan_overwrite 가 계획한 인스턴스를 쓴다. retype=(옛 유형 id, 새 유형 id)면 유형 관계(of_type)도 바꿔 끼운다."""
+    for d, params, ev, old_psets in inst:
+        ctx.put_el(d, dict(ctx.st.el[d], params=params))
+        if retype is not None:
+            ctx.rel("of_type", d, retype[0], False)
+            ctx.rel("of_type", d, retype[1], True)
+        for pset, props in sorted(ev["psets"]["instance"].items()):
+            for prop, v in sorted(props.items()):
+                ctx.set_prop(d, pset, prop, v)
+        _stale_props(ctx, d, old_psets, ev["psets"]["instance"])
 
 
 def _apply_overwrite(ctx, tid: str, r, plan, new_tp: dict, inst: list[tuple[str, dict, dict, dict]]) -> None:
@@ -242,12 +397,7 @@ def _apply_overwrite(ctx, tid: str, r, plan, new_tp: dict, inst: list[tuple[str,
         for prop, v in sorted(props.items()):
             ctx.set_prop(tid, pset, prop, v)
     _stale_props(ctx, tid, old_ev["psets"]["type"], new_ev["psets"]["type"])
-    for d, params, ev, old_psets in inst:
-        ctx.put_el(d, dict(ctx.st.el[d], params=params))
-        for pset, props in sorted(ev["psets"]["instance"].items()):
-            for prop, v in sorted(props.items()):
-                ctx.set_prop(d, pset, prop, v)
-        _stale_props(ctx, d, old_psets, ev["psets"]["instance"])
+    _apply_instances(ctx, inst)
 
 
 @command("family.catalog.load", kind="mutation", risk="write", group="family",

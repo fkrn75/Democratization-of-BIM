@@ -880,6 +880,7 @@ def _also_list(also) -> tuple:
     return tuple(also)   # 정본은 family.spec (가져오기가 같은 식으로 대조한다)
 
 
+EXAMPLE_FTYPE = "0" * 21 + "2"   # family.type.rename·delete 예시가 가리키는 유형 id(parity 준비가 같은 id 로 family.register 한다. W2 마흔아홉 번째 PR)
 EXAMPLE_FINST = "0" * 21 + "1"   # IFC GlobalId 첫 글자는 0~3 만 유효하다; family.place 예시가 만들고 family.set 예시가 고치는 인스턴스 id(예시는 이름순으로 한 프로젝트에서 실행된다)
 
 
