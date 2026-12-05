@@ -5279,3 +5279,52 @@ IFC 투영 경로(`ifc_georef.sync`·`read_base`·`ifc_model._open_base`)를 바
 - 외래 `IfcMapConversion` 이 있는 프로젝트에서는 `coords.set` 이 위치도 거절한다(외래 값이 정본, 107.5): 위치를 다시 정하려면 외래 파일을 만든 도구에서 고쳐야 한다. `ifc.import adopt_georef` 가 채택하지 못한 파일(예: 유효 배율≠1)은 위경도도 함께 채택되지 않는다(`coords.adopt` 와 같은 규칙: 모호한 배율의 `IfcMapConversion` 때문에 위경도만 채택하지도 않는다. 위경도만 채택하는 부분 채택 옵션은 없다).
 - 가져오기는 여전히 IFC4(와 IFC2X3 를 올려서)만 받는다(IFC4X3 외래 파일 가져오기 없음).
 - 다음 PR 제안: `family.type.duplicate`(108.8), CAD 링크 중심 맞춤·오프셋(106.8), `IfcMapConversion` 여러 개 보기·`IfcMapConversionScaled` 읽기(107.9).
+
+## 110. W2 쉰한 번째 PR: 패밀리 유형 복제·값 편집 108.8 후속 — 기존 유형을 새 이름·다른 값의 유형으로 복제하고, 유형 하나의 매개변수 값을 바꾼다 (2026-12-06, 브랜치 phase2/w2-type-duplicate)
+
+108절이 유형 이름 바꾸기·삭제와 카탈로그 내보내기를 만들었지만, 프로젝트 안에서 기존 유형을 복제해 새 이름과 다른 값(예: 폭 900 -> 1000)으로 새 유형을 만들 수 없었고, 유형 하나의 값을 고치려면 카탈로그 텍스트를 써서 `on_exists=overwrite` 로 불러와야 했다. 먼저 확인한 내용: 레지스트리와 코드(`commands_ftype.py` 는 rename·delete 뿐)에 `family.type.duplicate`·`family.type.set` 이나 같은 일을 하는 일반 명령은 없었다. 값을 바꾸는 길은 `family.catalog.load` 의 overwrite 뿐이고(카탈로그 한 줄을 써야 하며 이름이 일치하는 유형을 덮어쓴다), 새 이름으로 복제하는 길은 없었다(같은 값을 다른 이름으로 불러오면 `reused`). 그래서 106.8·109.9 로 넘어가지 않고 이 주제로 한다. 시험은 `tests/test_w2_type_duplicate.py`(합성 데이터). 이번 PR 은 유형 복제(기능 1)와 유형 값 편집(기능 2)을 한다. 선택 기능 3(여러 version 내보내기·분수 인치 읽기·쓰기)은 하지 않고 110.8 에 남겼다.
+
+### 110.1 기존 규약 조사 (코드 확인)
+- 유형 id 는 `_content_tid`(레시피 해시 + 타입 값의 내용 주소)에서 정해진다. 같은 내용의 저작 유형이 있으면 그 id 를 돌려주고(`family.register` 는 `created: false`, 카탈로그 `load` 는 `reused`), 없으면 비어 있는 새 id 를 쓴다. `family.catalog.load` 의 overwrite 는 값을 제자리에서 바꾸므로 id 는 만든 때의 것 그대로이고, 새 값과 같은 내용의 다른 유형이 있으면 `duplicate_values` 로 거절한다.
+- 유형 값 검증은 카탈로그 `load` 가 하는 것(`resolve_values` 로 이름·종류·범위·열거, `_check_type`(문 높이 규칙 포함), `evaluate` 로 제약·형상)과 `family.register` 가 같은 규칙이다. 인스턴스 매개변수는 유형 값에 둘 수 없다(`E_WRONG_KIND`).
+- 쓰는 인스턴스의 재평가는 `_plan_overwrite`(아직 아무것도 쓰지 않고 새 값으로 미리 평가·호스트 적합, 실패하면 거절, `tag=True` 면 `details.instance`)와 `_apply_overwrite`(유형 행·유형 속성·인스턴스·인스턴스 속성)다. 108절 `family.type.delete replace_with` 가 같은 코드를 쓴다.
+- 같은 패밀리 안의 유형 이름 충돌 규칙은 `family.type.rename`(108절): 같은 `family_id` 의 다른 유형과 같으면 `CONSTRAINT`, 다른 패밀리끼리는 같아도 된다, 이름은 카탈로그가 그대로 읽는 이름(`CAT.name_problem`).
+- IFC 유형 개체의 `Name`·일람표의 유형 열·카탈로그 내보내기는 모두 `ftype` 행의 `params.name` 과 `params.type_values` 를 그때그때 읽는다. 새 유형을 위한 새 경로가 필요 없다.
+
+### 110.2 명령 (레지스트리 2개, 그룹 `family`, 변경(`write`), CLI·MCP 같음, `tools/parity.py` 예시 실행 대상에 포함)
+- **`family.type.duplicate`**: `type`(원본 유형 id)·`name`(새 이름)·`values`(덮어쓸 유형 매개변수 값, 선택, mm·도). 저작 유형만(가져온 외래·분리 유형은 `ELEMENT_FROZEN`). 원본과 같은 레시피(그 유형이 올라온 version)를 쓰고, 원본의 모든 유형 값 위에 `values` 를 덮어 위 검증을 한다. 오류 경로는 인자 이름에 맞춰 `/values/<이름>` 이다. 새 유형 id 는 `family.register`·카탈로그 `load` 와 같은 내용 주소다(처음부터 같은 값으로 만든 유형과 id·상태·IFC 해시가 같다: 시험). 인스턴스는 옮기지 않는다. 응답: `type`(새 id)·`name`·`from`·`family`·`changed`(바뀐 값 `{이름: {from, to}}`, 앞 16개)·`changed_total`.
+  - 거절: 같은 패밀리에 같은 이름(원본 포함)의 유형이 있음(`CONSTRAINT`, `/name`, `details.type`)·이름 규칙 위반·값 검증 실패(`FAMILY_INVALID`)·**값이 프로젝트의 어떤 저작 유형(원본 포함)과 같음**(`CONSTRAINT`, `/values`, `details.type`, 110.4).
+- **`family.type.set`**: `type`·`values`(바꿀 유형 매개변수 값, 1개 이상). 저작 유형만. 유형 id·이름은 그대로. 유형 속성은 새 평가에 맞추고(새 평가에 없어진 것은 지움), 쓰는 인스턴스는 **`_plan_overwrite` 로 먼저 모두 다시 평가**한 뒤 쓴다. 인스턴스 하나라도 받아들이지 못하면(레시피 제약·호스트 높이 등) 아무것도 바꾸지 않고 `details.instance` 와 함께 거절한다. 값이 모두 지금과 같으면 `CONSTRAINT`, 새 값이 다른 저작 유형과 같아지면 `CONSTRAINT`(`details.type`). 응답: `type`·`name`·`changed`·`changed_total`·`instances`(`count`·`ids` 앞 20개).
+- 둘 다 한 번의 실행 취소 단위(로그 항목 하나)이고 `dry_run` 은 쓰지 않는다(시험).
+- GUI: 동작 표 항목 `family.type.edit`(`actions.json`, 기존 `family.type.manage` 항목은 그대로).
+
+### 110.3 기능 2 가 새 명령인 이유와 기존 경로와의 관계
+`family.catalog.load(on_exists=overwrite)` 가 이미 한 유형의 값을 제자리에서 바꾸고 인스턴스를 재평가하지만, 입력이 카탈로그 파일(또는 전체 열을 갖춘 텍스트)이라 값 하나를 고치려면 머리글(`이름##종류##단위`)과 모든 열을 써야 하고, 같은 이름의 유형만 고를 수 있다(id 로 지정 불가). 그래서 새 평가 규칙을 만들지 않고 같은 내부 함수(`_plan_overwrite`·`_apply_overwrite`)를 `values` 사전으로 부르는 얇은 명령을 열었다. 시험이 두 길의 결과를 못 박는다: `family.type.set` 한 번과 같은 값을 카탈로그 overwrite 로 불러온 것이 모델·파생·IFC 해시가 같다. overwrite 와 달리 `type` 은 id 로 지정하므로 같은 이름의 유형이 둘이어도(`ambiguous_name`) 고칠 수 있고, 가장 높은 version 이 아니라 그 유형이 올라온 version 의 레시피로 검증한다(`other_recipe` 거절이 없다).
+
+### 110.4 설계 근거: 값이 같은 복제는 거절한다
+- 유형 id 는 내용 주소라 **값이 같은 유형은 하나**다. 카탈로그 `load` 는 같은 값의 유형을 새로 만들지 않고 기존 유형을 가리키고(`reused`), overwrite 는 새 값과 같은 내용의 다른 유형이 있으면 거절한다(`duplicate_values`). 복제만 이름이 다른 같은 내용의 유형을 허용하면 이 규칙과 어긋나 `_content_tid`(`family.place` 가 값으로 유형을 찾는 길)가 어느 쪽을 돌려줄지 모호해지고 일람표·카탈로그에 값이 같은 유형이 둘 나타난다. 그래서 새 값이 프로젝트의 어떤 저작 유형(원본 포함)과 같으면 거절하고, `details.type` 과 안내 문장(값을 다르게 주거나 이름만 바꾸려면 `family.type.rename`)을 돌려준다. `values` 를 주지 않은 복제도 원본과 같아 거절된다.
+- Revit 의 "복제"는 이름만 다른 같은 유형을 허용하지만, DoBIM 에서 같은 값의 유형은 이름 외에 구분되는 것이 없어 같은 유형에 이름만 바꾼 것과 같다(`family.type.rename`). 값이 같은 별도 유형이 꼭 필요하면 이전처럼 `family.register` 의 명시 id 로 만들 수 있다(이 PR 은 그 길을 건드리지 않았다).
+- 같은 값 판정은 저작 유형만 본다(`_content_tid` 가 같은 유형으로 보는 기준과 같다). 분리·외래 유형은 같은 내용이어도 새 저작 유형의 id 와 겹치지 않는다.
+- **복제·편집은 `family.register` 를 다시 쓰지 않는다**: `register` 는 레시피를 읽어 올리고 `create` 규칙(이미 있는 id 거절·`created: false`)을 따르지만, 복제는 원본 행의 레시피를 그대로 쓰므로 `_make_type` 만 불러 같은 행 모양을 만든다(IFC·일람표·도면이 같은 길).
+
+### 110.5 IFC 매핑·하위호환
+- IFC: 새 개체·속성 없음. 새 유형은 `IfcDoorType.Name`(IFC4)·`IfcDoorStyle.Name`(IFC2X3)으로 나오고(시험), 값을 바꾼 유형의 속성·인스턴스는 처음부터 그 값으로 배치한 것과 상태·IFC 해시·유형 속성·인스턴스 속성이 같다(시험: 같은 id 로 `family.register` 한 프로젝트와 비교). IFC4·IFC2X3 검증 오류 0, 내보내기 -> 가져오기 -> 내보내기 바이트 같음·모델 해시 3종 같음, 복제한 유형은 가져와도 `authored` 로 돌아오고 가져온 프로젝트에서 다시 복제·값 편집할 수 있다(시험).
+- 새 명령을 쓰지 않은 프로젝트는 그대로다: 거절만 했거나 복제·값 편집을 했다 되돌린 프로젝트의 해시·IFC4·IFC2X3 바이트가 처음과 같다(시험). 기준 도면 `run_baseline.py --sheets` 183 파일이 main 5e51719 와 바이트 같음(110.6).
+- 코드 변경 범위: `commands_ftype.py`(명령 2개와 공통 함수)·`tools/parity.py`(준비 `_FTY1` 을 두 명령에도 쓴다: 새 준비 이름 없음)·`s12-gui/gui/actions.json`(항목 1개). 레지스트리 415개(413 + 2).
+- 의도한 동작 변화(기존 시험 기준값을 바꾼 곳): 없다. **고친 기존 시험은 없다**(이번 PR 에는 destructive 명령이 늘지 않아 `test_registry` 의 목록도 그대로다). C-4 코퍼스·골든·스키마 기준값은 바꾸지 않았다.
+
+### 110.6 검증
+- 새 시험 `tests/test_w2_type_duplicate.py`(29건, 합성 데이터): 재현(이전에는 값 하나를 고치려면 카탈로그 overwrite 를 써야 했고 새 이름 복제는 `reused` 였다)·복제(원본과 같은 레시피·덮어쓴 값만 다름·원본 그대로·처음부터 같은 값으로 `family.register` 한 것과 id·해시 같음·여러 값 덮어쓰기와 바뀐 값 보고·이름 충돌(같은 패밀리·원본 이름·다른 패밀리는 허용)·이름 규칙·분리 유형 거절·없는 유형)·같은 값 거절(값을 주지 않음·같은 값·정수 표기·다른 유형과 같음·카탈로그 `load` 의 `reused` 와 같은 뜻)·값 검증(모르는 이름·인스턴스 매개변수·종류·범위, 카탈로그 `list` 와 같은 거절, 단위는 mm·도로 3.5ft = 1066.8)·실행 취소·다시 하기·`dry_run`·일람표·IFC4·IFC2X3 유형 Name·카탈로그 내보내기·왕복)·값 편집(처음부터 그 값으로 배치한 것과 상태·IFC·인스턴스·유형 속성 해시 같음·쓰는 인스턴스 없음·카탈로그 overwrite 와 해시 같음·검증·같은 값·다른 유형과 같아짐 거절·호스트에 안 맞으면 `details.instance` 와 함께 아무것도 바꾸지 않음·실행 취소·`dry_run`·사용자 속성 보존·이름은 그대로·IFC4·IFC2X3 검증 오류 0·저장 재열기)·쓰지 않은 프로젝트의 바이트 불변·레지스트리·스키마·예시·동작 표.
+- 고친 기존 시험 0건(110.5).
+- run-all 은 마지막 코드 커밋 017bd08(origin/main 5e51719 기준)에서 한 번(2026-12-05 21:34 시작, 01:10 종료, 병행 실행 없음): s1-core 전체(test_slow 제외) 통과(tests exit 0, 3,136건 통과·40건 건너뜀), test_slow 통과(C-4 회귀 코퍼스 기준값 그대로), parity 불일치 0·통과(커맨드 415개 전부 예시 실행: 새 명령 2개 포함), parity_g 통과, 로컬 외래 표본(test_foreign_drawings·test_foreign_occlusion) 저장소 밖 기준선과 같음, s10-headless 통과, 기준 도면 `run_baseline.py --sheets` 183 파일이 main 5e51719 와 바이트 같음(`diff exit 0`). 실패·재시작 없이 한 번에 통과했다.
+- 탐색용(합격 기록 아님): 코드 커밋 전에 새 시험·영향 시험(`test_registry`·`test_w2_catalog_export`·`test_w2_type_catalog`·`test_gui_b0`·`test_w2_site_latlong`·`test_lint_and_licenses`·`test_protocol`)을 부분 실행했고, 코드 커밋 뒤 run-all 전에 parity 를 한 번 돌려 통과를 확인했다(415개 불일치 0).
+
+### 110.7 bench
+**생략한다.** 이번 변경은 `commands_ftype.py`(명령)·`tools/parity.py`·`s12-gui/gui/actions.json`·새 시험뿐이고, 도면 경로 파일(`drawing.py`·`annot.py`·`scene.py`·`queries.py`·`kinds.py`·`drafting.py` 등)과 IFC 투영 파일(`ifc_model.py`·`ifc_georef.py`·`family/*`)을 바꾸지 않았다. 새 명령은 호출될 때만 도는 코드이고 뷰·열기·내보내기 경로에는 한 줄도 더하지 않았다. 도면 바이트는 기준 도면 183 파일이 main 과 같음으로 확인했다(110.6). 바꾼 파일 목록은 `bench-skip-names.txt` 에 있다.
+
+### 110.8 한계(다음 PR)
+- **값을 바꾼 유형이 있는 프로젝트에서 `family.place` 를 값으로 부르면 같은 값의 유형이 하나 더 생긴다**(기존 한계: 카탈로그 overwrite 도 같다). 값 편집은 유형 id 를 그대로 두므로(IFC GlobalId·인스턴스 관계 유지) 유형 id 와 내용 주소가 어긋나고, `family.place(family=..., type_values=...)` 가 새 값의 내용 주소 id 를 만들어 자동 이름(`패밀리 이름 + 해시 6자`)의 같은 값 유형을 따로 만든다(확인함: 값 편집 뒤 같은 값으로 배치하면 유형이 둘). `_content_tid` 가 비어 있는 파생 id 일 때도 같은 내용의 저작 유형을 찾게 하려면 `family.register` 의 명시 id 로 만든 유형과 기존 시험 기준값에 영향이 있어 이번 PR 에서는 건드리지 않았다. 유형 id 로 배치(`family.place type`)하면 일어나지 않는다.
+- 복제는 이름만 다른 같은 값의 유형을 만들지 않는다(110.4). 값이 같은 별도 유형은 `family.register` 의 명시 id 로만 만들 수 있다.
+- 복제·값 편집은 패밀리 유형(`ftype`)만 한다. 벽·지붕·난간·보 유형은 각자의 `.duplicate`·`.set` 이 이미 있다. `transoms`·`bays`·`cols` 같은 목록 인자는 받지 않고 `values` 의 개별 매개변수(`transom2`·`bay1` 등)로 준다. 복제된 유형이 쓰는 인스턴스는 옮기지 않는다(`family.set_type`·`family.type.delete replace_with` 가 그 길이다).
+- 선택 기능 3(카탈로그 내보내기에 여러 레시피 version 의 유형을 함께 쓰는 옵션, 분수 인치 단위 읽기·쓰기)은 하지 않았다. 내보내기는 여전히 가장 높은 version 의 유형만 쓴다(108.8).
+- 다음 PR 제안: 카탈로그 내보내기의 여러 version 옵션 또는 분수 인치 열(108.8), `family.place` 가 값 편집으로 어긋난 내용 주소를 같은 유형으로 보게 하기, CAD 링크 중심 맞춤·오프셋(106.8), `IfcMapConversion` 여러 개 보기·`IfcMapConversionScaled` 읽기(109.9).
