@@ -17,6 +17,11 @@ TrueNorth·RefElevation 은 처음 읽은 값(기준)을 기억해 행이 없어
 외래 지리 참조 읽기·채택(W2 마흔여덟 번째 PR, baseline.md 107절): describe 가 외래 IfcMapConversion·IfcProjectedCRS·TrueNorth·IfcSite 위경도를 mm·도로 읽는다(읽기만).
 채택(coords.adopt)은 공유 좌표 행(pcoords)만 만든다. 외래 IfcMapConversion 이 있는 동안 sync 는 아무것도 쓰지 않으므로(위 소유 규칙) 채택한 행은 IFC 에
 정의(DoBIM_Defs)로만 실리고 IfcMapConversion·TrueNorth·RefElevation 은 외래 값 그대로 남는다(중복이 없다).
+
+프로젝트 위치(W2 쉰 번째 PR, baseline.md 109절): 공유 좌표 행의 latitude·longitude(십진 도)를 뼈대 IfcSite.RefLatitude·RefLongitude 에 싣는다
+(IfcCompoundPlaneAngleMeasure = [도, 분, 초, 백만분초] 정수 4개, 0 이 아닌 성분은 모두 같은 부호: coords.deg_to_dms). 행에 위치가 없으면 쓰지 않고
+처음 읽은 값(기준)으로 되돌린다(DoBIM 이 정의를 싣고 내보낸 파일의 기준 = 없음). 위치만 있는 행(동·북·고도·각·좌표계 이름이 모두 기본)은 IfcMapConversion·
+IfcProjectedCRS 를 만들지 않는다(항등 변환에 UNSPECIFIED 좌표계를 싣는 것은 잡음이다). 외래 IfcMapConversion 이 있는 동안에는 대지도 건드리지 않는다(위 소유 규칙).
 """
 from __future__ import annotations
 
@@ -31,7 +36,7 @@ _NOT_YET = object()
 
 class _Base:
     """처음 읽은 파일 상태(기준)와 우리가 쓴 엔티티."""
-    __slots__ = ("foreign", "m", "ctx", "base_dir", "our_dir", "base_ref")
+    __slots__ = ("foreign", "m", "ctx", "base_dir", "our_dir", "base_ref", "base_lat", "base_lon", "ours0")
 
 
 def _close(a, b) -> bool:
@@ -92,6 +97,23 @@ def _has_def(f) -> bool:
     return False
 
 
+def _angle(v):
+    """IfcSite 위경도 속성값 -> 정수 목록 또는 None."""
+    return [int(x) for x in v] if v else None
+
+
+def snapshot_latlong(f, site):
+    """파일을 처음 열 때(투영·정의 동기화 전) 뼈대 대지의 위경도 기준 (위도 목록 또는 None, 경도 목록 또는 None, ours).
+    ours = DoBIM 이 공유 좌표를 싣고 내보낸 파일(표식이 있는 IfcMapConversion 또는 공유 좌표 정의): 그 위경도는 DoBIM 이 쓴 것이라 기준이 없다.
+    정의는 첫 동기화 때 현재 행으로 다시 쓰이므로 세션 순서에 따라 같은 파일이 다르게 읽히지 않도록 연 직후에 한 번 잰다(ifc_model._open_base)."""
+    ms = sorted(f.by_type("IfcMapConversion"), key=lambda x: x.id())
+    tgt = ms[0].TargetCRS if ms else None
+    ours = (tgt is not None and tgt.is_a("IfcProjectedCRS") and tgt.Description == MARK) or _has_def(f)
+    if site is None:
+        return None, None, ours
+    return _angle(site.RefLatitude), _angle(site.RefLongitude), ours
+
+
 def read_base(model) -> _Base:
     """모델이 처음 읽은 시점의 공유 좌표 관련 상태."""
     f = model.f
@@ -110,6 +132,9 @@ def read_base(model) -> _Base:
     st.our_dir = cur if ours else None
     site = model.site_root
     st.base_ref = None if ours or site is None else site.RefElevation
+    ll0 = getattr(model, "_ll0", None)   # 연 직후 잰 위경도 기준(없으면 지금 파일에서 잰다)
+    lat0, lon0, st.ours0 = ll0 if ll0 is not None else snapshot_latlong(f, site)
+    st.base_lat, st.base_lon = (None, None) if st.ours0 else (lat0, lon0)
     return st
 
 
@@ -253,34 +278,67 @@ def describe(model) -> dict:
         else:
             issue("error", "true_north", "문맥 TrueNorth 가 영벡터이거나 2차원 방향이 아니다")
     # IfcSite: 위경도(도·분·초·백만분초 목록)·RefElevation
+    site_ll = None
     sites = sorted(f.by_type("IfcSite"), key=lambda x: x.id())
     pick = next((s for s in sites if s.RefLatitude or s.RefLongitude or s.RefElevation is not None), sites[0] if sites else None)
     if pick is not None:
         if len(sites) > 1:
             issue("note", "many_site", f"IfcSite 가 {len(sites)}개 있다: 위경도·고도가 있는 첫 대지만 읽는다")
         site: dict = {"name": pick.Name}
-        for key, attr, lim in (("latitude", "RefLatitude", 90), ("longitude", "RefLongitude", 180)):
-            parts = getattr(pick, attr)
+        # 뼈대 대지의 위경도는 DoBIM 이 덮어썼을 수 있어(coords.set) 처음 읽은 외래 값(기준)을 보고한다. DoBIM 이 쓴 파일(ours0)은 파일의 값 그대로다
+        use_base = model.site_root is not None and pick == model.site_root and not st.foreign and not st.ours0
+        ll: dict = {}
+        for key, attr, lim, base in (("latitude", "RefLatitude", 90, st.base_lat), ("longitude", "RefLongitude", 180, st.base_lon)):
+            parts = base if use_base else getattr(pick, attr)
             if parts:
                 entry: dict = {"raw": [int(v) for v in parts]}
                 try:
                     entry["deg"] = PC.dms_to_deg(parts, lim)
+                    ll[key] = entry["deg"]
                 except ValueError as ex:
                     issue("error", attr.lower(), f"IfcSite.{attr}: {ex}")
                 site[key] = entry
+        if ("latitude" in site) != ("longitude" in site) and ll:   # 한쪽만 있고 올바른 값이다(둘 중 하나가 틀렸으면 오류가 이미 알렸다)
+            issue("warn", "latlong_incomplete", "IfcSite 에 위도와 경도 중 하나만 있어 위치로 채택하지 않는다")
+        site_ll = ll if len(ll) == 2 else None
         ref = st.base_ref if (pick is model.site_root and not st.foreign) else pick.RefElevation
         if ref is not None:
             site["ref_elevation"] = None if pu is None else _round6(ref * pu)
         if len(site) > 1:
             out["site"] = site
+    # 프로젝트 위치(W2 쉰 번째 PR): 올바른 위경도 한 쌍이 있으면 채택 값에 더한다. IfcMapConversion 이 없는 파일(IFC2x3 등)은 위경도만 채택한다
+    # (DoBIM 이 정의를 싣고 내보낸 파일의 위경도는 DoBIM 이 쓴 것이라 행이 정본이다: 위경도만 있는 경우는 채택하지 않는다)
+    if site_ll is not None and not block:
+        if adopt is not None:
+            adopt = {**adopt, "latitude": site_ll["latitude"], "longitude": site_ll["longitude"]}
+        elif not ms and not st.ours0:
+            adopt = {"latitude": site_ll["latitude"], "longitude": site_ll["longitude"]}
     out["issues"] = issues
     out["adoptable"] = adopt is not None and not block
     out["adopt"] = adopt if out["adoptable"] else None
     return out
 
 
+def _site_angle(site, attr: str, deg, base, limit: int) -> bool:
+    """뼈대 대지의 RefLatitude·RefLongitude 를 deg(십진 도, None 이면 기준 base 로 되돌린다)에 맞춘다. 바꿨으면 True.
+    이미 같은 각을 담고 있으면(도·분·초 3개든 백만분초까지 4개든) 다시 쓰지 않는다: 외래 값을 채택해 그대로 내보낼 때 바이트가 그대로다."""
+    from dobim_core import coords as PC
+    cur = getattr(site, attr)
+    if deg is not None:
+        if PC.dms_matches(cur, deg, limit):
+            return False
+        setattr(site, attr, PC.deg_to_dms(deg))
+        return True
+    if _angle(cur) == base:
+        return False
+    setattr(site, attr, base)
+    return True
+
+
 def sync(model, want) -> bool:
-    """IFC 의 공유 좌표를 want 와 같게 한다. want = None(행 없음) | (east, north, elevation, north_angle, crs 또는 None). 바꾼 게 없으면 False."""
+    """IFC 의 공유 좌표·프로젝트 위치를 want 와 같게 한다.
+    want = None(행 없음) | (east, north, elevation, north_angle, crs 또는 None, latitude 또는 None, longitude 또는 None). 바꾼 게 없으면 False.
+    동·북·고도·각·좌표계 이름이 모두 기본인(위치만 있는) 행은 IfcMapConversion·진북·RefElevation 에 대해서는 행이 없는 것과 같다."""
     if model._geo is None:
         model._geo = read_base(model)
         model._geo_sig = _NOT_YET
@@ -289,6 +347,10 @@ def sync(model, want) -> bool:
         return False
     f = model.f
     changed = False
+    sig = want
+    ll = (want[5], want[6]) if want is not None and len(want) > 5 and want[5] is not None else None
+    if want is not None and not (any(want[:4]) or want[4]):   # 위치만 있는 행: 공유 좌표 쪽은 행이 없는 것과 같다
+        want = None
     # 1) IfcMapConversion + IfcProjectedCRS
     if want is None:
         if st.m is not None:
@@ -299,7 +361,7 @@ def sync(model, want) -> bool:
             st.m = None
             changed = True
     else:
-        east, north, elev, ang, name = want
+        east, north, elev, ang, name = want[:5]
         t = math.radians(ang)
         vals = {"Eastings": east, "Northings": north, "OrthogonalHeight": elev, "XAxisAbscissa": _clean(math.cos(t)), "XAxisOrdinate": _clean(math.sin(t))}
         nm = name or UNSPEC
@@ -347,5 +409,10 @@ def sync(model, want) -> bool:
         if not _close(site.RefElevation, ref):
             site.RefElevation = ref
             changed = True
-    model._geo_sig = want
+        # 4) 뼈대 대지의 위경도: 행에 위치가 있으면 그 값, 없으면 기준으로 되돌린다(IfcCompoundPlaneAngleMeasure 정수 4개)
+        if _site_angle(site, "RefLatitude", None if ll is None else ll[0], st.base_lat, 90):
+            changed = True
+        if _site_angle(site, "RefLongitude", None if ll is None else ll[1], st.base_lon, 180):
+            changed = True
+    model._geo_sig = sig
     return changed

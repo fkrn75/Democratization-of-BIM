@@ -369,7 +369,9 @@ def test_3_IfcSite_위경도와_RefElevation_을_십진_도와_mm_로_보인다(
     s = d["site"]
     assert s["latitude"] == {"raw": [37, 33, 59, 120000], "deg": pytest.approx(37.566422222222, abs=1e-9)}
     assert s["longitude"]["deg"] == pytest.approx(-(126 + 58 / 60 + 40 / 3600), abs=1e-9) and s["ref_elevation"] == 38500.0                 # 프로젝트 단위 m -> mm
-    assert d["map_conversion"] is None and d["adoptable"] is False and d["true_north"] is None and codes(d) == []
+    # 쉰 번째 PR(109절): IfcMapConversion 이 없어도 올바른 위경도 한 쌍이면 위경도만 채택할 수 있다(이전에는 adoptable False)
+    assert d["map_conversion"] is None and d["true_north"] is None and codes(d) == []
+    assert d["adoptable"] is True and d["adopt"] == {"latitude": s["latitude"]["deg"], "longitude": s["longitude"]["deg"]}
     site.RefLatitude = [95, 0, 0]
     d = describe(f)
     assert "reflatitude" in codes(d, "error") and d["site"]["latitude"] == {"raw": [95, 0, 0]} and d["site"]["longitude"]["deg"] < 0   # 틀린 쪽만 오류이고 나머지는 그대로

@@ -629,6 +629,7 @@ class IfcModel:
         # 공유 좌표(W2 마흔다섯 번째 PR, COL-06): 처음 읽은 IfcMapConversion·TrueNorth·RefElevation 상태와 마지막으로 맞춘 설정(ifc_georef.py)
         self._geo: Any = None
         self._geo_sig: Any = None
+        self._ll0: Any = None   # 연 직후 잰 뼈대 대지 위경도 기준(W2 쉰 번째 PR, ifc_georef.snapshot_latlong). 가져온 파일만 있다
         if base is not None:
             self._open_base(base)
             return
@@ -665,6 +666,8 @@ class IfcModel:
         blds = self.f.by_type("IfcBuilding")
         self.building = sk[1] if sk is not None else (blds[0] if blds else None)
         self.site_root = sk[0] if sk is not None else None
+        from dobim_core import ifc_georef as GEO
+        self._ll0 = GEO.snapshot_latlong(self.f, self.site_root)   # 투영·정의 동기화가 대지를 고치기 전의 위경도(세션 순서와 무관한 기준)
         self._by_gid = {e.GlobalId: e for e in self.f.by_type("IfcProduct")}
         # 패밀리 타입(IfcTypeObject): 가져오기가 의도를 복원한 타입(ftype)만 요소가 된다. 요소가 아닌 타입은 파일에 그대로 남아야 하므로
         # 제품 색인(_by_gid, prune 이 요소 아닌 것을 지운다)과 따로 둔다

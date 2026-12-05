@@ -5,6 +5,8 @@ Revit 의 공유 좌표는 모델의 내부 원점이 측량(공유) 좌표계�
 요소의 내부 좌표는 바뀌지 않고, 표고·좌표 표시와 내보내기 좌표계(IFC)가 이 값을 쓴다. 이 모듈은 저장 규약·값 검사·좌표 변환(순수 계산)을 맡는다.
 명령은 commands_coords.py, IFC 에 싣는 일은 ifc_georef.py. ifcopenshell·파일·시각·난수를 쓰지 않는다.
 외래 IFC 의 IfcSite 위경도(도·분·초·백만분초 정수 목록) <-> 십진 도 변환(dms_to_deg·deg_to_dms)도 여기 둔다(W2 마흔여덟 번째 PR).
+프로젝트 위치(위도·경도, W2 쉰 번째 PR): 선택 키 latitude·longitude(십진 도, 둘이 함께 있거나 함께 없다)를 같은 행에 더한다. 0 도도 올바른 값(적도·본초 자오선)이라
+다른 숫자 필드와 달리 0.0 도 저장한다(없음 = 키 없음). IFC 내보내기는 IfcSite.RefLatitude·RefLongitude 에 싣는다(ifc_georef.py).
 
 정의(내부 좌표 (x, y, z) mm -> 공유 좌표 (E, N, H) mm):
     E = east  + x cos(θ) - y sin(θ)
@@ -15,9 +17,9 @@ Revit 의 공유 좌표는 모델의 내부 원점이 측량(공유) 좌표계�
     east·north·elevation 은 "내부 원점(0, 0, 0)의 공유 좌표"다(IfcMapConversion 의 Eastings·Northings·OrthogonalHeight 와 같은 뜻).
 
 저장(비 IFC 의도 요소 `pcoords`, family_id project.coords, 정의는 DoBIM_Defs 로 IFC 를 왕복한다):
-    params = {"name": "coords", "east"?: mm, "north"?: mm, "elevation"?: mm, "north_angle"?: 도, "crs"?: 좌표계 이름}
-    **기본 값(모두 0, 좌표계 이름 없음)과 다른 키만 있다**(정규형). 모두 기본이면 행이 없다: 공유 좌표를 쓰지 않은 프로젝트의 저장 바이트는 그대로다.
-    수는 모두 실수형(float)이고 0 이 아닌 것만 있다. 행 id 는 프로젝트마다 같은 고정 id(ID)라서 프로젝트당 하나뿐이다.
+    params = {"name": "coords", "east"?: mm, "north"?: mm, "elevation"?: mm, "north_angle"?: 도, "crs"?: 좌표계 이름, "latitude"?: 도, "longitude"?: 도}
+    **기본 값(모두 0, 좌표계 이름 없음, 위치 없음)과 다른 키만 있다**(정규형). 모두 기본이면 행이 없다: 공유 좌표를 쓰지 않은 프로젝트의 저장 바이트는 그대로다.
+    수는 모두 실수형(float)이고 0 이 아닌 것만 있다(위도·경도만 0.0 도 있는 값이다). 행 id 는 프로젝트마다 같은 고정 id(ID)라서 프로젝트당 하나뿐이다.
 """
 from __future__ import annotations
 
@@ -26,7 +28,10 @@ from math import cos, isfinite, radians, sin
 
 NAME = "coords"
 FIELDS = ("east", "north", "elevation", "north_angle")
+LATLON = ("latitude", "longitude")   # 프로젝트 위치(W2 쉰 번째 PR): 십진 도, 둘이 함께 있거나 함께 없다
+LATLON_LIMIT = {"latitude": 90.0, "longitude": 180.0}   # 절댓값 상한(도)
 LIMIT = {"east": 1e12, "north": 1e12, "elevation": 1e12, "north_angle": 360.0}   # 값의 절댓값 상한(mm·도). 측량 좌표 mm 값은 1e9(1,000,000 km) 안이면 충분하다
+LATLON_TOL = 1.5e-10   # 십진 도 <-> 백만분초 목록 왕복의 허용 오차(도). 백만분초 한 칸 = 2.78e-10 도 = 반올림 오차 상한 1.39e-10 도 + 12자리 반올림 여유
 CRS_MAX = 100          # 좌표계 이름 길이 상한(예: "EPSG:5186")
 DEFAULT = {"east": 0.0, "north": 0.0, "elevation": 0.0, "north_angle": 0.0, "crs": None}
 
@@ -54,7 +59,7 @@ def crs_ok(v) -> bool:
 
 def params_error(p) -> str | None:
     """pcoords 행 params 의 문제(없으면 None). 기본 값과 같은 키는 정규형이 아니라 거절한다."""
-    if not isinstance(p, dict) or p.get("name") != NAME or not set(p) <= {"name", *FIELDS, "crs"}:
+    if not isinstance(p, dict) or p.get("name") != NAME or not set(p) <= {"name", *FIELDS, "crs", *LATLON}:
         return "pcoords 의 파라미터 이름이 다르다"
     if len(p) == 1:
         return "pcoords 는 기본과 다른 값이 하나 이상 있어야 한다(모두 기본이면 행이 없다)"
@@ -67,6 +72,15 @@ def params_error(p) -> str | None:
                 return f"pcoords.{k} 가 기본 값(0)과 같다(기본 값은 저장하지 않는다)"
     if "crs" in p and not crs_ok(p["crs"]):
         return "pcoords.crs 값이 올바르지 않다"
+    if ("latitude" in p) != ("longitude" in p):
+        return "pcoords 의 위도와 경도는 함께 있어야 한다"
+    for k in LATLON:
+        if k in p:
+            v = p[k]
+            if type(v) is not float or not isfinite(v) or abs(v) > LATLON_LIMIT[k]:
+                return f"pcoords.{k} 값이 올바르지 않다(위도 ±90, 경도 ±180 도)"
+            if str(v) == "-0.0":
+                return f"pcoords.{k} 가 -0.0 이다(0.0 으로 저장한다)"
     return None
 
 
@@ -79,7 +93,17 @@ def params_of(values: dict) -> dict | None:
             out[k] = v
     if values.get("crs") is not None:
         out["crs"] = values["crs"]
+    for k in LATLON:   # 위치는 0.0 도 값이라 None 이 아니면 저장한다(-0.0 은 0.0 으로)
+        if values.get(k) is not None:
+            out[k] = float(values[k]) + 0.0
     return out if len(out) > 1 else None
+
+
+def latlon(params) -> tuple[float, float] | None:
+    """행의 프로젝트 위치 (위도, 경도) 십진 도. 없으면 None."""
+    if params is None or "latitude" not in params:
+        return None
+    return params["latitude"], params.get("longitude")
 
 
 def effective(params) -> dict:
@@ -150,6 +174,17 @@ def deg_to_dms(deg: float) -> list[int]:
     s, u = divmod(rest, 1_000_000)
     sign = -1 if deg < 0 else 1
     return [sign * v if v else 0 for v in (d, m, s, u)]
+
+
+def dms_matches(parts, deg: float, limit: int) -> bool:
+    """IfcCompoundPlaneAngleMeasure 목록 parts 가 십진 도 deg 와 같은 각인가(백만분초 반올림 오차 LATLON_TOL 안). 목록이 올바르지 않으면 False.
+    3개 목록(도·분·초)과 4개 목록(백만분초 0)은 같은 각이다: 파일이 이미 같은 위치를 담고 있으면 다시 쓰지 않으려는 비교다."""
+    if not parts:
+        return False
+    try:
+        return abs(dms_to_deg(parts, limit) - deg) <= LATLON_TOL
+    except ValueError:
+        return False
 
 
 def true_north(angle: float) -> tuple[float, float]:

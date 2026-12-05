@@ -2,11 +2,12 @@
 """공유 좌표·기준점 커맨드 (W2 마흔다섯 번째 PR, COL-06). 저장 규약·좌표 변환은 coords.py, IFC 에 싣는 일은 ifc_georef.py, 설계는 baseline.md 104절.
 
 - coords.get        지금 공유 좌표 설정(내부 원점의 동·북·고도, 진북 각, 좌표계 이름)과 진북 방향·좌표축 방향
-- coords.set        설정을 바꾸거나(reset 이면 기본으로) 되돌린다. 요소의 내부 좌표와 모든 계산은 바뀌지 않는다
+- coords.set        설정을 바꾸거나(reset 이면 기본으로) 되돌린다. 요소의 내부 좌표와 모든 계산은 바뀌지 않는다. 프로젝트 위치(위도·경도, W2 쉰 번째 PR)도 여기서 정한다
 - coords.transform  내부 좌표 <-> 공유 좌표 변환 질의(점 목록)
 - coords.georef     가져온 외래 IFC 의 지리 참조(IfcMapConversion·TrueNorth·IfcSite 위경도)를 mm·도로 환산해 읽는다(W2 마흔여덟 번째 PR, 읽기만)
-- coords.adopt      외래 IfcMapConversion 을 이 프로젝트의 공유 좌표로 채택한다(외래 값은 파일에 그대로 남는다)
-설정은 비 IFC 의도 요소(pcoords, 프로젝트당 하나)로 저장하고 기본(모두 0)이면 행이 없다. IFC4 내보내기는 IfcMapConversion·IfcProjectedCRS·TrueNorth·IfcSite.RefElevation 에도 싣는다.
+- coords.adopt      외래 IfcMapConversion·IfcSite 위경도를 이 프로젝트의 공유 좌표·위치로 채택한다(외래 값은 파일에 그대로 남는다)
+설정은 비 IFC 의도 요소(pcoords, 프로젝트당 하나)로 저장하고 기본(모두 0)이면 행이 없다. IFC4 내보내기는 IfcMapConversion·IfcProjectedCRS·TrueNorth·IfcSite.RefElevation·
+RefLatitude·RefLongitude 에도 싣는다.
 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -21,6 +22,8 @@ from dobim_core.errors import DobimError
 
 Mm = Annotated[float, Field(allow_inf_nan=False, ge=-PC.LIMIT["east"], le=PC.LIMIT["east"])]
 Angle = Annotated[float, Field(allow_inf_nan=False, ge=-PC.LIMIT["north_angle"], le=PC.LIMIT["north_angle"])]
+Lat = Annotated[float, Field(allow_inf_nan=False, ge=-PC.LATLON_LIMIT["latitude"], le=PC.LATLON_LIMIT["latitude"])]
+Lon = Annotated[float, Field(allow_inf_nan=False, ge=-PC.LATLON_LIMIT["longitude"], le=PC.LATLON_LIMIT["longitude"])]
 POINTS_MAX = 1000
 
 
@@ -39,6 +42,7 @@ def _view(params, ctx=None) -> dict:
     c, s = PC.axes(e["north_angle"])
     tn = PC.true_north(e["north_angle"])
     return {"east": e["east"], "north": e["north"], "elevation": e["elevation"], "north_angle": e["north_angle"], "crs": e["crs"],
+            "latitude": e.get("latitude"), "longitude": e.get("longitude"),
             "default": params is None, "id": PC.ID if params is not None else None,
             "true_north": [_clean(tn[0], 9), _clean(tn[1], 9)], "east_axis": [_clean(c, 9), _clean(-s, 9)]}
 
@@ -62,37 +66,49 @@ class CoordsSet(A):
     elevation: Mm | None = Field(None, description="내부 원점(z=0)의 공유 고도 mm(IfcMapConversion.OrthogonalHeight). 생략하면 그대로")
     north_angle: Angle | None = Field(None, description="진북이 내부 +y 에서 시계방향으로 몇 도 돌아 있는가(-360~360, 대지 site.north_angle 과 같은 규약. IfcGeometricRepresentationContext.TrueNorth 와 IfcMapConversion 의 X 축 방향이 된다). 생략하면 그대로")
     crs: Annotated[str, Field(min_length=0, max_length=PC.CRS_MAX)] | None = Field(None, description=f"좌표계 이름(IfcProjectedCRS.Name, 예: EPSG:5186, 1~{PC.CRS_MAX}자). 빈 글자는 이름을 지운다. 생략하면 그대로")
-    reset: bool = Field(False, description="참이면 모든 값을 기본(0·이름 없음)으로 되돌린다. 다른 필드와 함께 줄 수 없다")
+    latitude: Lat | None = Field(None, description="프로젝트 위치의 위도(십진 도, 북위 +, -90~90). IFC 내보내기가 IfcSite.RefLatitude 에 싣는다. 경도와 함께 정해야 한다(이미 위치가 있으면 하나만 바꿀 수 있다). 생략하면 그대로")
+    longitude: Lon | None = Field(None, description="프로젝트 위치의 경도(십진 도, 동경 +, -180~180). IFC 내보내기가 IfcSite.RefLongitude 에 싣는다. 생략하면 그대로")
+    clear_location: bool = Field(False, description="참이면 프로젝트 위치(위도·경도)만 지운다(나머지 공유 좌표는 그대로). latitude·longitude 와 함께 줄 수 없다")
+    reset: bool = Field(False, description="참이면 모든 값(위치 포함)을 기본(0·이름 없음·위치 없음)으로 되돌린다. 다른 필드와 함께 줄 수 없다")
 
     @model_validator(mode="after")
     def _check(self):
-        change = any(v is not None for v in (self.east, self.north, self.elevation, self.north_angle, self.crs))
+        change = any(v is not None for v in (self.east, self.north, self.elevation, self.north_angle, self.crs, self.latitude, self.longitude)) or self.clear_location
         if self.reset:
             if change:
                 raise ValueError("reset 은 다른 필드와 함께 줄 수 없다")
             return self
         if not change:
-            raise ValueError("바꿀 필드가 하나도 없다(east·north·elevation·north_angle·crs 중 하나, 또는 reset)")
+            raise ValueError("바꿀 필드가 하나도 없다(east·north·elevation·north_angle·crs·latitude·longitude 중 하나, clear_location, 또는 reset)")
+        if self.clear_location and (self.latitude is not None or self.longitude is not None):
+            raise ValueError("clear_location 은 latitude·longitude 와 함께 줄 수 없다")
         if self.crs and not PC.crs_ok(self.crs):
             raise ValueError("crs 는 앞뒤 공백·제어 문자가 없는 글이어야 한다")
         return self
 
 
 @command("coords.set", kind="mutation", risk="write", group="project.coords",
-         summary="공유 좌표를 바꾼다: 내부 원점의 공유 좌표(동·북·고도 mm)·진북 각·좌표계 이름(reset 이면 기본으로). 요소의 내부 좌표와 계산은 바뀌지 않고, 좌표 기호(대지에 측량점이 없을 때)와 IFC 내보내기가 이 값을 쓴다",
+         summary="공유 좌표를 바꾼다: 내부 원점의 공유 좌표(동·북·고도 mm)·진북 각·좌표계 이름과 프로젝트 위치(위도·경도 십진 도)(reset 이면 기본으로). 요소의 내부 좌표와 계산은 바뀌지 않고, 좌표 기호(대지에 측량점이 없을 때)와 IFC 내보내기가 이 값을 쓴다. "
+                 "위도·경도는 IFC 대지(IfcSite.RefLatitude·RefLongitude)에 실린다(한국 납품 규칙 KR-IDS-11)",
          args=CoordsSet, since="0.45",
-         examples=[{"east": 210000000.0, "north": 450000000.0, "elevation": 35000.0, "north_angle": 12.5, "crs": "EPSG:5186"}, {"reset": True}])
+         examples=[{"east": 210000000.0, "north": 450000000.0, "elevation": 35000.0, "north_angle": 12.5, "crs": "EPSG:5186"},
+                   {"latitude": 37.5665, "longitude": 126.978}, {"clear_location": True}, {"reset": True}])
 def coords_set(ctx, a: CoordsSet):
     old = _current(ctx)
     if a.reset:
         vals = dict(PC.DEFAULT)
     else:
         vals = PC.effective(old)
-        for k in ("east", "north", "elevation", "north_angle"):
+        for k in ("east", "north", "elevation", "north_angle", "latitude", "longitude"):
             if getattr(a, k) is not None:
                 vals[k] = getattr(a, k)
         if a.crs is not None:
             vals["crs"] = a.crs or None
+        if a.clear_location:
+            vals["latitude"] = vals["longitude"] = None
+        if (vals.get("latitude") is None) != (vals.get("longitude") is None):
+            raise DobimError("CONSTRAINT", "위도와 경도는 함께 정한다(하나만 있는 위치는 IFC 대지에 의미가 없다)", path="/longitude" if vals.get("latitude") is not None else "/latitude",
+                             hint="latitude 와 longitude 를 함께 주거나, 이미 위치가 있으면 하나만 바꾼다. 지우려면 clear_location")
     new = PC.params_of(vals)
     if new == old:   # 같은 설정: 아무것도 쓰지 않는다
         return {"changed": False, **_view(new)}
@@ -103,6 +119,9 @@ def coords_set(ctx, a: CoordsSet):
         if ctx.eng.has_base and ctx.eng.ifc.georef_foreign():
             raise DobimError("CONSTRAINT", "가져온 파일에 외부 IfcMapConversion(공유 좌표)이 있어 설정할 수 없다: 외부 값은 그대로 보존한다",
                              hint="외부 파일의 공유 좌표는 내보내기에서 그대로 남는다. 다른 값이 필요하면 그 파일을 만든 도구에서 고친다")
+        if "latitude" in new and ctx.eng.has_base and ctx.eng.ifc.site_root is None:
+            raise DobimError("CONSTRAINT", "가져온 파일에 뼈대 대지(IfcSite)가 없어 위치(위도·경도)를 실을 곳이 없다", path="/latitude",
+                             hint="대지가 있는 파일에서만 프로젝트 위치를 정할 수 있다")
         if old is None and ctx.external_def(PC.ID):
             ctx.warn("가져온 파일에 공유 좌표 정의가 되살려지지 않은 채 남아 있다: 새 정의가 그 속성을 덮어쓴다")
         ctx.put_el(PC.ID, row("pcoords", "", "project.coords", new))
@@ -134,18 +153,19 @@ class CoordsAdopt(A):
 
 
 @command("coords.adopt", kind="mutation", risk="write", group="project.coords",
-         summary="외래 IFC 의 IfcMapConversion 을 이 프로젝트의 공유 좌표(coords.get)로 채택한다: 동·북·고도(mm 로 환산)·X 축에서 구한 진북 각·좌표계 이름. 한 번의 실행 취소 단위. 이미 설정이 있으면 overwrite 가 필요하다. "
-                 "외래 IfcMapConversion·TrueNorth 는 파일에 그대로 남고(내보내기에서 중복해서 쓰지 않는다) 좌표 변환·좌표 기호·DXF·CAD 링크의 공유 좌표 정렬이 이 값을 따른다. 단위를 알 수 없거나 유효 배율이 1 이 아니면 거절",
+         summary="외래 IFC 의 IfcMapConversion 을 이 프로젝트의 공유 좌표(coords.get)로 채택한다: 동·북·고도(mm 로 환산)·X 축에서 구한 진북 각·좌표계 이름, IfcSite 위경도가 올바른 한 쌍이면 프로젝트 위치(위도·경도)도. "
+                 "IfcMapConversion 이 없는 파일(IFC2x3 등)은 위경도만 채택한다. 한 번의 실행 취소 단위. 이미 설정이 있으면 overwrite 가 필요하다. "
+                 "외래 IfcMapConversion·TrueNorth·IfcSite 는 파일에 그대로 남고(내보내기에서 중복해서 쓰지 않는다) 좌표 변환·좌표 기호·DXF·CAD 링크의 공유 좌표 정렬이 이 값을 따른다. 단위를 알 수 없거나 유효 배율이 1 이 아니면 거절",
          args=CoordsAdopt, since="0.48", examples=[{}])
 def coords_adopt(ctx, a: CoordsAdopt):
     if not ctx.eng.has_base:
         raise DobimError("NOT_FOUND", "채택할 외래 IFC 가 없다: 이 프로젝트는 IFC 를 가져온 것이 아니다", hint="ifc.import 로 외래 IFC 를 가져온 프로젝트에서 쓴다")
     info = ctx.eng.ifc.georef_info()
     mc = info["map_conversion"]
-    if mc is None:
-        raise DobimError("NOT_FOUND", "가져온 파일에 IfcMapConversion 이 없어 채택할 값이 없다",
+    if mc is None and info["adopt"] is None:   # IfcMapConversion 이 없고 위경도(IfcSite 의 올바른 한 쌍)도 채택할 수 없다
+        raise DobimError("NOT_FOUND", "가져온 파일에 IfcMapConversion 이 없고 채택할 IfcSite 위경도도 없어 채택할 값이 없다",
                          hint="문맥 TrueNorth 만 있으면 coords.georef 의 true_north.north_angle 값을 coords.set 의 north_angle 로 직접 준다")
-    if mc["owner"] == "dobim":
+    if mc is not None and mc["owner"] == "dobim":
         raise DobimError("CONSTRAINT", "DoBIM 이 쓴 IfcMapConversion 이라 채택할 필요가 없다(공유 좌표 행이 정본이다)", hint="coords.get 으로 본다")
     if not info["adoptable"]:
         why = "; ".join(i["message"] for i in info["issues"] if i["level"] == "error")

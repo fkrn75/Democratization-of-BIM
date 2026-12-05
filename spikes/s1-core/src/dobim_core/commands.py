@@ -6340,11 +6340,32 @@ class IfcImport(A):
     source: str = Field(max_length=260, description="작업 폴더 안의 IFC4·IFC2x3 파일(.ifc). 읽기만 한다. IFC2x3 은 IFC4 로 올려서 가져온다")
     path: str = Field(max_length=260, description="새로 만들 프로젝트(.dobim) 경로. 이미 있으면 FILE_EXISTS")
     guid: str | None = Field(None, max_length=36, description="프로젝트 UUID. 생략하면 무작위")
+    adopt_georef: bool = Field(False, description="참이면 가져온 뒤 외래 IfcMapConversion·IfcSite 위경도를 coords.adopt 와 같은 규칙으로 공유 좌표·프로젝트 위치로 채택한다"
+                                                  "(유효 배율이 1 이 아니거나 단위를 모르면 채택하지 않고 경고만 낸다: 가져오기는 그대로 끝난다). 기본 false")
 
 
-@command("ifc.import", kind="session", risk="write", group="io", summary="외래 IFC4 를 새 프로젝트로 가져온다: 요소를 authored·foreign·detached 로 분류하고 원본을 외래 기반으로 보존",
+def _adopt_georef_on_import(eng) -> tuple[dict, list]:
+    """가져온 프로젝트에 coords.adopt 를 한 번의 트랜잭션으로 실행한다(W2 쉰 번째 PR). 채택하지 못하면(지리 참조 없음·배율≠1·단위 모름 등)
+    프로젝트는 가져온 그대로 두고 사유를 경고로 돌려준다: 파일을 읽는 일(가져오기)은 끝났고 채택은 coords.adopt 로 다시 할 수 있다.
+    반환 = (응답의 georef 항목, 경고 목록)."""
+    from dobim_core import dispatch
+    cmd = dispatch.get_command("coords.adopt")
+    try:
+        r = eng.mutate([(cmd, dispatch.parse_args(cmd, {}))])
+    except DobimError as ex:
+        return {"adopted": False, "code": ex.code, "reason": ex.message[:240]}, [f"지리 참조를 채택하지 않았다({ex.code}): {ex.message[:200]}"]
+    except Exception as ex:   # 트랜잭션은 되돌려졌다: 가져온 상태 그대로
+        return {"adopted": False, "code": "INTERNAL", "reason": type(ex).__name__}, [f"지리 참조를 채택하지 못했다({type(ex).__name__})"]
+    res = r["results"][0]
+    info = {"adopted": True, "east": res["east"], "north": res["north"], "elevation": res["elevation"], "north_angle": res["north_angle"],
+            "crs": res["crs"], "latitude": res["latitude"], "longitude": res["longitude"]}
+    return info, [w[:240] for w in r["warnings"]]
+
+
+@command("ifc.import", kind="session", risk="write", group="io", summary="외래 IFC4 를 새 프로젝트로 가져온다: 요소를 authored·foreign·detached 로 분류하고 원본을 외래 기반으로 보존. adopt_georef 로 외래 지리 참조(IfcMapConversion·IfcSite 위경도)를 공유 좌표로 채택",
          args=IfcImport, needs_project=False,
-         examples=[{"source": "import-example.ifc", "path": "imported-example.dobim", "guid": "5d0b1a50-0000-4a00-8000-0d0b1a5000f3"}])
+         examples=[{"source": "import-example.ifc", "path": "imported-example.dobim", "guid": "5d0b1a50-0000-4a00-8000-0d0b1a5000f3"},
+                   {"source": "import-example.ifc", "path": "imported-georef-example.dobim", "guid": "5d0b1a50-0000-4a00-8000-0d0b1a5000f4", "adopt_georef": True}])
 def ifc_import(env, a: IfcImport):
     """새 프로젝트를 만든다(project.new 와 같다: 기존 프로젝트에 합치지 않는다). DoBIM_Intent 가 있고 투영이 들어온 형상과 같은 요소는
     authored, 의도가 있지만 형상이 다르면 detached(동결, 경고), 의도가 없거나 해석할 수 없으면 foreign. 원본 바이트는 SQLite 에 보존한다."""
@@ -6379,11 +6400,16 @@ def ifc_import(env, a: IfcImport):
         plan.warnings[:0] = ["IFC2x3 파일을 IFC4 로 올려 가져왔다(외래 기반은 올린 IFC4)"] + converted
     eng = Engine.create_imported(dst, data, plan, env.actor, guid=a.guid)
     try:
+        georef, gwarn = _adopt_georef_on_import(eng) if a.adopt_georef else (None, [])   # 옵션을 켰을 때만(끄면 응답·프로젝트가 이전과 같다)
         counts = plan.counts()
         shown = [{"id": d["id"], "reasons": d["reasons"][:4]} for d in plan.detached[:20]]
-        return {"path": dst.name, "rev": eng.rev, "project_uuid": eng.project_guid_uuid, "schema": "IFC2X3" if converted is not None else plan.schema, "bytes": n_bytes,
-                "elements": counts, "skeleton": plan.skeleton, "detached": shown, "detached_total": len(plan.detached),
-                "warnings": [w[:240] for w in plan.warnings[:20]], "warnings_total": len(plan.warnings)}
+        warns = [*plan.warnings, *gwarn]
+        out = {"path": dst.name, "rev": eng.rev, "project_uuid": eng.project_guid_uuid, "schema": "IFC2X3" if converted is not None else plan.schema, "bytes": n_bytes,
+               "elements": counts, "skeleton": plan.skeleton, "detached": shown, "detached_total": len(plan.detached),
+               "warnings": [w[:240] for w in warns[:20]], "warnings_total": len(warns)}
+        if georef is not None:
+            out["georef"] = georef
+        return out
     finally:
         eng.close()
 
