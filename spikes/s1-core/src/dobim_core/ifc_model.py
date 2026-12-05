@@ -3468,6 +3468,11 @@ class IfcModel:
         from dobim_core import ifc_georef as GEO
         return GEO.foreign(self)
 
+    def georef_info(self) -> dict:
+        """가져온 파일의 지리 참조를 mm·도로 환산해 보고한다(읽기만, ifc_georef.describe)."""
+        from dobim_core import ifc_georef as GEO
+        return GEO.describe(self)
+
     def defs_texts(self) -> dict[str, str]:
         """IFC 에 실려 있는 정의 텍스트(소유한 것만, 일관성 시험용)."""
         ps = self._defs_pset(False)

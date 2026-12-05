@@ -4,6 +4,8 @@
 - coords.get        지금 공유 좌표 설정(내부 원점의 동·북·고도, 진북 각, 좌표계 이름)과 진북 방향·좌표축 방향
 - coords.set        설정을 바꾸거나(reset 이면 기본으로) 되돌린다. 요소의 내부 좌표와 모든 계산은 바뀌지 않는다
 - coords.transform  내부 좌표 <-> 공유 좌표 변환 질의(점 목록)
+- coords.georef     가져온 외래 IFC 의 지리 참조(IfcMapConversion·TrueNorth·IfcSite 위경도)를 mm·도로 환산해 읽는다(W2 마흔여덟 번째 PR, 읽기만)
+- coords.adopt      외래 IfcMapConversion 을 이 프로젝트의 공유 좌표로 채택한다(외래 값은 파일에 그대로 남는다)
 설정은 비 IFC 의도 요소(pcoords, 프로젝트당 하나)로 저장하고 기본(모두 0)이면 행이 없다. IFC4 내보내기는 IfcMapConversion·IfcProjectedCRS·TrueNorth·IfcSite.RefElevation 에도 싣는다.
 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
@@ -107,6 +109,66 @@ def coords_set(ctx, a: CoordsSet):
     else:   # 모두 기본이면 행을 지운다(설정하지 않은 프로젝트와 저장 바이트가 같다)
         ctx.put_el(PC.ID, None)
     return {"changed": True, **_view(new)}
+
+
+# ================================================================ 외래 지리 참조 읽기·채택 (W2 마흔여덟 번째 PR, 104.9 후속, 설계는 baseline.md 107절)
+class CoordsGeoref(A):
+    pass
+
+
+@command("coords.georef", kind="query", risk="read", group="project.coords",
+         summary="가져온 외래 IFC 의 지리 참조를 mm·도로 환산해 보여 준다(읽기만): IfcMapConversion(동·북·고도·X 축 각·Scale·지도 단위)·IfcProjectedCRS·문맥 TrueNorth·IfcSite 위경도(도·분·초 목록과 십진 도)·RefElevation. "
+                 "알 수 없는 단위·유효 배율이 1 이 아님·진북과 X 축 각의 어긋남을 issues 로 알리고, 채택하면 공유 좌표가 되는 값(adopt)을 준다. 프로젝트는 바꾸지 않는다",
+         args=CoordsGeoref, idempotent=True, since="0.48", examples=[{}])
+def coords_georef(ctx, a: CoordsGeoref):
+    if not ctx.eng.has_base:   # 외래 IFC 를 가져온 프로젝트가 아니다: 읽을 외래 값이 없다
+        return {"has_base": False, "present": False, "map_conversion": None, "crs": None, "true_north": None, "site": None,
+                "issues": [], "adoptable": False, "adopt": None, "adopted": False}
+    info = ctx.eng.ifc.georef_info()
+    adopted = info["adopt"] is not None and PC.params_of(info["adopt"]) == _current(ctx)
+    return {"has_base": True, "present": any(info[k] is not None for k in ("map_conversion", "true_north", "site")), **info, "adopted": adopted}
+
+
+class CoordsAdopt(A):
+    overwrite: bool = Field(False, description="참이면 이미 공유 좌표가 있어도 외래 값으로 덮어쓴다(기본은 거절)")
+
+
+@command("coords.adopt", kind="mutation", risk="write", group="project.coords",
+         summary="외래 IFC 의 IfcMapConversion 을 이 프로젝트의 공유 좌표(coords.get)로 채택한다: 동·북·고도(mm 로 환산)·X 축에서 구한 진북 각·좌표계 이름. 한 번의 실행 취소 단위. 이미 설정이 있으면 overwrite 가 필요하다. "
+                 "외래 IfcMapConversion·TrueNorth 는 파일에 그대로 남고(내보내기에서 중복해서 쓰지 않는다) 좌표 변환·좌표 기호·DXF·CAD 링크의 공유 좌표 정렬이 이 값을 따른다. 단위를 알 수 없거나 유효 배율이 1 이 아니면 거절",
+         args=CoordsAdopt, since="0.48", examples=[{}])
+def coords_adopt(ctx, a: CoordsAdopt):
+    if not ctx.eng.has_base:
+        raise DobimError("NOT_FOUND", "채택할 외래 IFC 가 없다: 이 프로젝트는 IFC 를 가져온 것이 아니다", hint="ifc.import 로 외래 IFC 를 가져온 프로젝트에서 쓴다")
+    info = ctx.eng.ifc.georef_info()
+    mc = info["map_conversion"]
+    if mc is None:
+        raise DobimError("NOT_FOUND", "가져온 파일에 IfcMapConversion 이 없어 채택할 값이 없다",
+                         hint="문맥 TrueNorth 만 있으면 coords.georef 의 true_north.north_angle 값을 coords.set 의 north_angle 로 직접 준다")
+    if mc["owner"] == "dobim":
+        raise DobimError("CONSTRAINT", "DoBIM 이 쓴 IfcMapConversion 이라 채택할 필요가 없다(공유 좌표 행이 정본이다)", hint="coords.get 으로 본다")
+    if not info["adoptable"]:
+        why = "; ".join(i["message"] for i in info["issues"] if i["level"] == "error")
+        raise DobimError("CONSTRAINT", f"외래 지리 참조를 채택할 수 없다: {why}", hint="coords.georef 의 issues 를 본다")
+    new, old = PC.params_of(info["adopt"]), _current(ctx)
+    if new == old:   # 이미 같은 값을 채택했다: 아무것도 쓰지 않는다
+        return {"changed": False, "adopted": True, **_view(new)}
+    if old is not None and not a.overwrite:
+        raise DobimError("CONSTRAINT", "이미 공유 좌표가 설정돼 있다: 외래 값으로 덮어쓰려면 overwrite 를 준다", path="/overwrite",
+                         hint="coords.get 으로 지금 값을 보고, coords.set reset 으로 기본으로 돌린 뒤 채택해도 된다")
+    if new is not None:
+        why = PC.params_error(new)
+        if why:
+            raise DobimError("CONSTRAINT", f"외래 값이 공유 좌표 규칙에 맞지 않는다: {why}")
+        if old is None and ctx.external_def(PC.ID):
+            ctx.warn("가져온 파일에 공유 좌표 정의가 되살려지지 않은 채 남아 있다: 채택한 값이 그 속성을 덮어쓴다")
+        ctx.put_el(PC.ID, row("pcoords", "", "project.coords", new))
+    else:   # 외래 값이 모두 기본(0)이다: 행이 없는 상태가 채택한 상태와 같다
+        ctx.put_el(PC.ID, None)
+    for i in info["issues"]:
+        if i["level"] == "warn":
+            ctx.warn(i["message"])
+    return {"changed": True, "adopted": True, **_view(new)}
 
 
 PtIn = Annotated[list[Mm], Field(min_length=2, max_length=3)]

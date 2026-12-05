@@ -4,6 +4,7 @@
 Revit 의 공유 좌표는 모델의 내부 원점이 측량(공유) 좌표계의 어디에 놓이는지를 이동(동·북)·고도·진북 회전각으로 정한다.
 요소의 내부 좌표는 바뀌지 않고, 표고·좌표 표시와 내보내기 좌표계(IFC)가 이 값을 쓴다. 이 모듈은 저장 규약·값 검사·좌표 변환(순수 계산)을 맡는다.
 명령은 commands_coords.py, IFC 에 싣는 일은 ifc_georef.py. ifcopenshell·파일·시각·난수를 쓰지 않는다.
+외래 IFC 의 IfcSite 위경도(도·분·초·백만분초 정수 목록) <-> 십진 도 변환(dms_to_deg·deg_to_dms)도 여기 둔다(W2 마흔여덟 번째 PR).
 
 정의(내부 좌표 (x, y, z) mm -> 공유 좌표 (E, N, H) mm):
     E = east  + x cos(θ) - y sin(θ)
@@ -121,6 +122,34 @@ def survey(params):
     e = effective(params)
     c, s = axes(e["north_angle"])
     return (e["east"], e["north"], c, s)
+
+
+def dms_to_deg(parts, limit: int) -> float:
+    """IfcCompoundPlaneAngleMeasure(도·분·초[·백만분초] 정수 목록) -> 십진 도(소수 12자리). limit = 도의 절댓값 상한(위도 90·경도 180).
+    규칙: 3~4개 정수, |분|·|초| < 60, |백만분초| < 1e6, 모든 성분의 부호가 같다(0 은 어느 쪽이든 된다), 합계가 limit 도 이하. 어기면 ValueError."""
+    p = list(parts)
+    if not 3 <= len(p) <= 4 or any(type(v) is not int for v in p):
+        raise ValueError("도·분·초(·백만분초) 정수 3~4개여야 한다")
+    d, m, s, u = p[0], p[1], p[2], (p[3] if len(p) == 4 else 0)
+    if abs(m) >= 60 or abs(s) >= 60 or abs(u) >= 1_000_000:
+        raise ValueError("분·초는 60 미만, 백만분초는 1,000,000 미만이어야 한다")
+    if any(v > 0 for v in p) and any(v < 0 for v in p):
+        raise ValueError("성분의 부호가 섞여 있다")
+    sign = -1.0 if any(v < 0 for v in p) else 1.0
+    total = abs(d) + abs(m) / 60.0 + abs(s) / 3600.0 + abs(u) / 3_600_000_000.0
+    if total > limit:
+        raise ValueError(f"절댓값이 {limit} 도를 넘는다")
+    return round(sign * total, 12) + 0.0
+
+
+def deg_to_dms(deg: float) -> list[int]:
+    """십진 도 -> [도, 분, 초, 백만분초](IfcCompoundPlaneAngleMeasure). 백만분초 단위로 반올림하고, 0 이 아닌 성분에 같은 부호를 붙인다. dms_to_deg 의 역."""
+    total = round(abs(deg) * 3_600_000_000.0)
+    d, rest = divmod(total, 3_600_000_000)
+    m, rest = divmod(rest, 60_000_000)
+    s, u = divmod(rest, 1_000_000)
+    sign = -1 if deg < 0 else 1
+    return [sign * v if v else 0 for v in (d, m, s, u)]
 
 
 def true_north(angle: float) -> tuple[float, float]:

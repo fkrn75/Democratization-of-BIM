@@ -5069,3 +5069,59 @@ Revit 의 CAD 링크·가져오기는 DWG/DXF 2D 도면을 뷰에 밑그림으�
 - 원본 파일 상태는 프로세스 안에서 링크 행이 바뀔 때만 다시 본다. 실행 중 외부가 파일을 바꾸면 다음 `cad.reload`·새 프로세스까지 이전 결과를 쓴다(`cad.list` 는 늘 현재 상태를 읽는다). 해시는 바이트 해시라 줄 끝(CRLF/LF)만 바뀌어도 `stale` 이다.
 - 링크 정의는 DoBIM_Defs 텍스트 12,000자 안이라 고른 층은 100개까지다(층을 고르지 않으면 제한 없음). 원본은 작업 폴더 안 파일만 된다(IFC 가져오기가 파일을 되살리지 않으므로 링크의 원본이 없으면 `missing` 이다).
 - 다음 PR 제안: 외래 `IfcMapConversion`·`TrueNorth` 읽기(104.9, 단위 환산 포함), `family.catalog.export`, CAD 링크의 중심 맞춤·오프셋과 링크 선 스냅(GUI).
+
+## 107. W2 마흔여덟 번째 PR: 외래 IFC 지리 좌표 읽기·채택 104.9 후속 — 가져온 IfcMapConversion·진북·위경도를 mm·도로 읽어 보고 공유 좌표로 채택 (2026-12-05, 브랜치 phase2/w2-foreign-georef)
+
+Revit 은 IFC 를 열 때 지리 참조(IfcMapConversion 의 Eastings·Northings·OrthogonalHeight·XAxisAbscissa/Ordinate·Scale, IfcProjectedCRS 의 Name·MapUnit, 문맥 TrueNorth, IfcSite 위경도)를 읽어 측량점·진북에 반영한다. 먼저 확인한 내용: 104.9 는 "외래 `IfcMapConversion`·`TrueNorth` 를 읽어 채우는 가져오기와 `MapUnit`·`Scale` 환산 읽기는 하지 않았다"고 남겼고, 레지스트리·코드(`commands_coords.py` 의 `coords.get` `external` 불리언, `coords.set` 거절, `ifc_georef.foreign`)에 외래 값을 읽어 보여 주거나 채택하는 기능은 없었다. 그래서 105.8(카탈로그 내보내기)·106.8(CAD 링크 중심 맞춤)로 넘어가지 않고 이 주제로 한다. 시험은 `tests/test_w2_foreign_georef.py`(합성 데이터: 시험 안에서 만든 IFC4, 저장소에 `.ifc` 를 두지 않는다). 이번 PR 은 외래 지리 참조 조회(기능 1), 채택(기능 2), 위경도 도·분·초 <-> 십진 도 변환을 조회에 싣는 것(기능 3 중 하나)을 한다. 가져오기 옵션으로 자동 채택은 하지 않았다(107.8).
+
+### 107.1 기존 규약 조사 (코드 확인)
+- 104절: 공유 좌표 = 비 IFC 요소 `pcoords`(고정 id, 기본이면 행 없음). 외래 `IfcMapConversion`(표식 없음)은 `read_base` 가 `foreign` 으로 알아보고 `sync` 가 건드리지 않으며 `coords.set` 은 거절, `coords.get` 의 `external` 만 참이다. 외래 `TrueNorth` 는 설정하면 덮어쓰고 되돌리면 원래 값(`base_dir`)으로 돌아온다.
+- 단위: 모델 내부는 mm, 가져오기 경로의 길이 단위 환산은 `uunit.calculate_unit_scale`(foreign_geom). 외래 파일은 IFC4 만 가져온다(`UNSUPPORTED_SCHEMA`: IFC2X3·IFC4X3 은 가져오기 범위 밖).
+- 공유 좌표를 쓰는 곳(채택 뒤 같이 따라가야 하는 곳): `coords.transform`, 좌표 기호(`drafting.site_survey` -> `coords.survey`), DXF `view.export coords=shared`, CAD 링크 `align=shared`(106절, `coords.to_internal`). 모두 `pcoords` 행 하나만 읽는다(그래프 입력 `coords.of`).
+
+### 107.2 스키마 근거 (`schema-check.txt`, ifcopenshell 0.9.0.post1 선언 파일)
+- **IFC4**: `IfcMapConversion`(SourceCRS·TargetCRS·Eastings·Northings·OrthogonalHeight 필수 `IfcLengthMeasure`, XAxisAbscissa·XAxisOrdinate·Scale 선택 `IfcReal`), `IfcProjectedCRS`(Name 필수, Description·GeodeticDatum·VerticalDatum·MapProjection·MapZone·`MapUnit`(`IfcNamedUnit`) 선택), `IfcGeometricRepresentationContext.TrueNorth`(선택 `IfcDirection`), `IfcSite.RefLatitude`·`RefLongitude`(선택 `IfcCompoundPlaneAngleMeasure` = 정수 목록 3~4개: 도·분·초[·백만분초])·`RefElevation`(`IfcLengthMeasure`).
+- **IFC2X3**: 이름에 mapconversion·projectedcrs·coordinatereference·coordinateoperation 이 든 선언이 없다. `TrueNorth`·`RefLatitude`·`RefLongitude`·`RefElevation` 은 두 스키마에 같다. 그러나 가져오기는 IFC4 만 받으므로 IFC2X3 외래 파일은 `coords.georef` 로 읽지 못한다(`describe` 함수는 스키마와 무관하게 파일을 읽으며 시험이 IFC4X3 도 그 함수로 확인한다).
+- **IFC4.3**(서면 언급 + 선언으로 확인): `IfcMapConversionScaled`(상위 `IfcMapConversion`, FactorX·FactorY·FactorZ 필수)가 있고 `IfcProjectedCRS.Name` 이 선택이 된다. 축별 배율은 채택하지 않는다(오류 항목 `scaled`). 가져오기가 받지 않는 스키마라 명령으로는 닿지 않고 순수 함수 시험(`IFC4X3_ADD2` 파일)만 한다.
+
+### 107.3 명령 (레지스트리 2개, 그룹 `project.coords`, CLI·MCP 같음, `tools/parity.py` 예시 실행 대상에 포함)
+- **`coords.georef`**(질의, 읽기만): 가져온 외래 IFC 의 지리 참조를 mm·도로 환산해 보고한다. `map_conversion`(`owner` external|dobim, `raw` 원래 값, `east`·`north`·`elevation` mm, `north_angle`(X 축에서 구한 진북 각, 대지 `north_angle` 과 같은 규약: 104.2), `map_unit`·`map_unit_mm`, `effective_scale`)·`crs`(Name·Description·GeodeticDatum·VerticalDatum·MapProjection·MapZone)·`true_north`(문맥 방향 [x, y]·각)·`site`(`latitude`·`longitude` = `raw` 목록 + `deg` 십진 도, `ref_elevation` mm)·`length_unit_mm`·`issues`(`level` note|warn|error, `code`, `message`)·`adoptable`·`adopt`(채택하면 공유 좌표가 되는 값)·`adopted`(지금 공유 좌표가 그 값과 같은가). 외래 파일을 가져온 프로젝트가 아니면 `has_base: false` 와 빈 값. 프로젝트(행·해시·리비전·IFC)는 바뀌지 않는다(시험).
+- **`coords.adopt`**(변경): 외래 `IfcMapConversion` 을 이 프로젝트의 공유 좌표로 채택한다(`overwrite` 선택). 한 번의 실행 취소 단위, `dry_run`·병합·되돌리기·다시 하기는 기존 경로. 이미 같은 값이면 `changed: false`(아무것도 쓰지 않음). 이미 다른 설정이 있으면 `overwrite` 없이는 거절(`path: /overwrite`). 경고(진북 어긋남 등)는 응답 `warnings` 로도 알린다. 거절 사유: 외래 파일이 아님·`IfcMapConversion` 없음(`NOT_FOUND`, TrueNorth 만 있으면 `coords.set north_angle` 안내), DoBIM 이 쓴 `IfcMapConversion`, 채택할 수 없는 값(`CONSTRAINT`, 사유는 `coords.georef` 의 `issues`).
+- GUI: 동작 표 항목 `project.coords` 에 두 명령을 더했다(`actions.json`).
+
+### 107.4 읽기 규칙 (`ifc_georef.describe`, 순수 읽기)
+| 항목 | 규칙 |
+|---|---|
+| 단위 | `unit_mm`: 길이 `IfcSIUnit`(METRE, SI 접두어 포함)·`IfcConversionBasedUnit`(INCH·FOOT 등 환산 계수 체인)만 안다. 다른 단위(`IfcContextDependentUnit` 등)·길이가 아닌 단위는 모르는 단위다. 프로젝트 길이 단위는 `IfcUnitAssignment` 의 LENGTHUNIT |
+| 지도 단위 | `IfcProjectedCRS.MapUnit` 이 있으면 그 단위, 없으면 프로젝트 길이 단위(알림 `map_unit_missing`). 모르는 단위는 오류 `map_unit` |
+| 값 환산 | `east` = Eastings x 지도 단위(mm), `north`·`elevation`(OrthogonalHeight)도 같다. 각 = `atan2(XAxisOrdinate, XAxisAbscissa)`(없으면 (1, 0) = 0도, 영벡터는 오류 `axis_zero`) |
+| Scale | 지도 값 = Eastings + Scale x (모델 좌표, 프로젝트 단위)이므로 **유효 배율** = Scale x 지도 단위(mm) / 프로젝트 단위(mm). Scale≠1 이면 알림 `scale`(환산한 유효 배율을 함께 적는다. 예: 모델 mm·지도 m·Scale 0.001 -> 유효 배율 1). 유효 배율이 1 이 아니면 오류 `scale_effective`(DoBIM 공유 좌표는 이동·회전만 다룬다) |
+| 진북 | 외래 문맥 `TrueNorth` 만 보고한다(DoBIM 이 쓴 값은 아님: 표식·정의가 있는 파일이면 보고하지 않고, DoBIM 이 덮어썼어도 처음 외래 값을 `base_dir` 로 보고). 각 = `atan2(x, y)`(내부 +y 에서 시계방향). `IfcMapConversion` 의 X 축 각과 0.01도 넘게 다르면 경고 `true_north_mismatch`(격자 북과 진북의 차이일 수 있음. 채택을 막지 않고 채택하는 각은 X 축 각이다) |
+| 위경도 | `dms_to_deg`: 정수 3~4개, 분·초 < 60, 백만분초 < 1e6, 부호 일치, 위도 ±90·경도 ±180 이하. 어기면 그 쪽만 오류(`reflatitude`·`reflongitude`)이고 나머지는 그대로 보인다. `deg_to_dms` 가 역(백만분초 단위 반올림, 목록 -> 도 -> 목록 왕복 시험) |
+| 기타 | `IfcMapConversion` 이 여럿이면 번호가 가장 작은 것만 읽고 경고, `IfcMapConversionScaled` 는 오류 `scaled`, 환산한 값이 ±1e12 mm 를 넘으면 오류 `range`, 좌표계 이름이 규칙(`crs_ok`)에 안 맞으면 이름만 채택에서 빼고 경고 `crs_name` |
+
+### 107.5 채택·소유 규칙·IFC 매핑
+- 채택 = 공유 좌표 행 `pcoords` 만 만든다: `east`·`north`·`elevation`(mm), `north_angle`(X 축 각, 소수 12자리), `crs`(좌표계 이름). 기본 값(0)은 저장하지 않는 정규형 그대로(104.2). 그래서 채택 뒤 `coords.transform`·좌표 기호·DXF `coords=shared`·CAD 링크 `align=shared` 가 코드 변경 없이 외래 값대로 나온다(시험이 외래 원본 값으로 직접 계산한 기대값과 비교). 채택 전 공유 좌표 정렬 CAD 링크는 뷰 좌표 상한을 넘어 거절되므로 채택 뒤에 링크한다(이미 링크했다면 채택을 되돌릴 때 상한 밖 항목은 그리지 않는다).
+- **소유 규칙(중복 방지)**: 외래 `IfcMapConversion` 이 있는 동안 `ifc_georef.sync` 는 `IfcMapConversion`·`IfcProjectedCRS`·`TrueNorth`·`RefElevation` 을 쓰지 않는다(104.4 그대로). 채택한 행은 IFC 에 `DoBIM_Defs` 정의로만 실리고 외래 엔티티는 값·번호까지 그대로 남아 **내보낸 IFC4 에 `IfcMapConversion` 은 계속 하나**다(표식 없음). 결과가 (기준 파일, 행)의 함수라서 채택을 `coords.set reset` 으로 풀면(외래 값은 건드리지 않는다) 처음 IFC 바이트로 돌아간다. 외래 값 위의 다른 `coords.set` 은 이전처럼 거절한다(채택한 뒤에도).
+- 왕복: 채택한 프로젝트의 IFC4 를 다시 가져오면 정의로 공유 좌표가 되살고(`external` 참, 외래 `IfcMapConversion` 은 그대로, `adopted` 참), 다시 내보낸 바이트와 모델 해시 3종이 같다. IFC2X3 로 내보내면 `IfcMapConversion` 을 손실로 알리고(104.4) 외래 `TrueNorth` 는 그대로 남고 정의로 채택이 왕복한다(검증 오류 0).
+- IFC 출력 변화: 채택하면 `DoBIM_Defs` 정의 하나가 더해진다(의도한 변화). 채택하지 않았거나 채택했다 풀면 IFC4·IFC2X3 가 같다(시험·`cmp-georef.py`).
+
+### 107.6 하위호환·기준 변화
+- 저장 형식·요소 종류·IFC 매핑은 새로 없다(기존 `pcoords`). 새 커맨드 2개(레지스트리 410개), 동작 표 항목에 명령 2개. 가져오기·도면·일람표·IFC 내보내기 코드(`foreign.py`·`drafting.py`·`dxf_export.py`·`kinds.py`·`ifc_georef.sync`/`read_base`)는 바꾸지 않았다. 채택하지 않은 프로젝트의 저장·도면·IFC·일람표는 그대로다: 기준 도면 `run_baseline.py --sheets` 183 파일이 main 5768a8d 와 바이트 같고(아래 107.7), 채택하지 않은 외래 파일(진북·위경도 포함)·기본 프로젝트의 모델 해시·SVG·DXF·IFC4·IFC2X3(GlobalId·시각 가림 정렬 해시)·일람표·좌표 질의가 main 과 브랜치에서 같다(`cmp-georef.sh`, 같은 트리 두 번 돌린 결과도 같음을 확인).
+- 코드 변경 범위: `coords.py`(`dms_to_deg`·`deg_to_dms`)·`ifc_georef.py`(`unit_mm`·`project_unit_mm`·`describe`)·`ifc_model.py`(`georef_info`)·`commands_coords.py`(명령 2개)·`s12-gui/gui/actions.json`.
+- **고친 기존 시험 1건**: `tests/test_w2_shared_coordinates.py::test_8_명령_스키마와_예시` 가 동작 표 `project.coords` 의 명령 목록 전체가 정확히 `[get, set, transform]` 인지 비교했는데, 같은 항목에 명령 2개를 더하는 것이 이번 변경의 의도라 앞 3개가 같음(`[:3]`)으로 바꿨다(새 목록 전체는 새 시험이 검사). C-4 코퍼스·골든·스키마 기준값은 바꾸지 않았다.
+
+### 107.7 검증
+- 새 시험 `tests/test_w2_foreign_georef.py`: 재현(채택 전에는 외래 값을 읽지 않고 공유 좌표가 기본·`coords.set` 거절, 읽기 명령 전후 해시·리비전·IFC 바이트 불변)·도분초 <-> 십진 도(알려진 값·거절 13건·왕복)·길이 단위 환산(m·cm·mm·ft·in, 모르는 단위·길이가 아닌 단위, 프로젝트 단위)·`describe`(미터 지도 + 밀리미터 모델 + Scale 0.001, MapUnit 없음, 프로젝트 m, 지도 피트, 유효 배율 1 아님, 모르는 지도 단위, 프로젝트 단위 없음, 진북 어긋남 경계(0.01도·-180~180 접기·영벡터), X 축 영벡터·없음, 위경도·RefElevation(음수·틀린 값), 지리 참조 없음, `IfcMapConversion` 여럿, DoBIM 이 쓴 것, IFC4X3 `IfcMapConversionScaled`, 긴 좌표계 이름)·가져온 프로젝트의 `coords.georef`(응답 3KB 미만)·TrueNorth 만 있는 파일·외래 파일이 아닌 프로젝트·채택(값·한 번의 실행 취소·다시 하기·`dry_run`·같은 값·`overwrite`·거절 5종·DoBIM 표식·경고·모두 기본 값)·채택 뒤 변환·좌표 기호(증분 == 전체)·DXF·CAD 링크 정렬이 외래 원본 값으로 직접 계산한 기대값과 같음·소유 규칙(IFC4 `IfcMapConversion` 하나·값 그대로·표식 없음·정의만 추가·검증 오류 0·IFC2X3 검증 오류 0·왕복 바이트 같음·채택 풀면 처음 바이트·채택 뒤 `coords.set` 거절·읽기 전후 출력 불변)·명령 스키마·예시·동작 표·저장 재열기.
+- 마지막 코드 커밋 c869c53(origin/main 5768a8d 기준)에서 run-all 한 번(2026-12-05 05:58 시작, 09:25 종료 시작, 병행 실행 없음): s1-core 전체(test_slow 제외) 통과(tests exit 0), test_slow 통과(C-4 회귀 코퍼스 기준값 그대로), parity 불일치 0·통과(커맨드 410개 전부 예시 실행: 새 명령 2개 포함), parity_g 통과, 로컬 외래 표본(test_foreign_drawings·test_foreign_occlusion) 저장소 밖 기준선과 같음, s10-headless 통과, 기준 도면 `run_baseline.py --sheets` 183 파일이 main 5768a8d 와 바이트 같음(`diff exit 0`). 실패·재시작 없이 한 번에 통과했다.
+- 탐색용(합격 기록 아님): 외래 혼합 모델(`mixed-w1x10.dobim`, 저장소 밖 로컬 캐시)을 복사해 `coords.georef` 를 불러 보니 지리 참조가 없어 `present: false`(`coords.adopt` 는 `NOT_FOUND`), 프로젝트 열기가 대부분이다.
+
+### 107.8 bench
+도면 경로 파일(`drafting.py`·`annot.py`·`scene.py`·`queries.py`·`kinds.py`·`sheet.py`·`drawing_export.py`·`dxf_export.py`)과 가져오기 경로 파일(`foreign.py`·`foreign_geom.py`)·IFC 투영(`ifc_georef.sync`·`read_base`)을 바꾸지 않아 bench 를 생략한다(`bench-skip-names.txt`). 바꾼 파일은 순수 변환 함수 추가(`coords.py`)·읽기 함수 추가(`ifc_georef.describe`)·메서드 하나(`ifc_model.georef_info`)·명령 2개(`commands_coords.py`)뿐이고 새 코드는 `coords.georef`·`coords.adopt` 를 부를 때만 실행된다(도면·가져오기·내보내기 경로에서 호출하지 않는다). 출력 불변은 기준 도면 183 파일 바이트 비교와 `cmp-georef.sh`(채택하지 않은 외래 파일·기본 프로젝트의 모델 해시·SVG·DXF·IFC·일람표가 main 과 같음)로 확인했다.
+
+### 107.9 한계(다음 PR)
+- 가져오기 옵션으로 **자동 채택**(기본 꺼짐)은 하지 않았다: 채택은 명시 명령이다. 유효 배율이 1 이 아닌 외래 값(예: 미터 지도 값에 Scale 1 로 쓴 파일)은 모호해서 거절하고 `ignore_scale` 같은 덮어쓰기도 두지 않았다. `IfcMapConversionScaled`·비균등 배율·투영 변환(EPSG 검증, `GeodeticDatum`·`MapProjection`·`MapZone`)은 읽어 보여 줄 뿐 쓰지 않는다. 위경도는 보고만 하고 DoBIM 이 쓰지 않는다(`IfcSite.RefLatitude`·`RefLongitude` 를 내보내지 않음).
+- 채택 값을 외래 `IfcMapConversion` 에 되써 넣거나 채택 뒤 값을 고치는 일은 없다(외래 값이 정본이고 고치려면 채택을 풀어 DoBIM 값으로 새로 정한다: 풀면 외래 엔티티가 그대로 남아 `coords.set` 은 계속 거절되므로, 값을 바꾸려면 외래 파일을 만든 도구에서 고쳐야 한다).
+- `IfcMapConversion` 이 여럿(문맥별)인 파일은 번호가 가장 작은 하나만 읽는다. 하위 문맥·`IfcCoordinateOperation` 의 다른 종류는 읽지 않는다. 가져오기는 IFC4 만 받아 IFC2X3·IFC4X3 외래 파일은 이 명령으로 못 읽는다.
+- 프로젝트 기준점·측량점 구분·여러 위치(Revit 의 "위치")·링크 모델 좌표 정렬(COL-05)은 여전히 없다(104.9). CAD 링크 중심 맞춤·오프셋(106.8)과 `family.catalog.export`(105.8)도 남아 있다.
+- 다음 PR 제안: `family.catalog.export`(105.8), CAD 링크 중심 맞춤·오프셋(106.8), 가져오기 옵션 자동 채택·`IfcSite` 위경도 내보내기.
