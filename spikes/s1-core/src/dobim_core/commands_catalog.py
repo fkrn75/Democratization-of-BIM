@@ -410,7 +410,9 @@ def family_catalog_load(ctx, a: FamilyCatalogLoad):
     - 카탈로그를 family.catalog.list 와 같은 규칙으로 읽는다. 열 수준 오류(없는 매개변수·인스턴스 매개변수·종류 불일치·머리글)가 있으면
       아무것도 만들지 않고 FAMILY_INVALID 로 거절한다(unknown=ignore 면 레시피에 없는 열만 무시). 행 수준 오류는 그 행만 rejected 에 넣고 나머지는 계속한다
     - 고른 이름이 카탈로그에 없으면 rejected(not_found). 값은 레시피의 범위·제약·형상을 모두 통과해야 한다(invalid)
-    - 이름이 같은 유형이 없으면 만든다(created). 값이 같은 유형이 다른 이름으로 이미 있으면 새로 만들지 않는다(reused: 유형은 내용으로 id 가 정해진다)
+    - 이름이 같은 유형이 없으면 만든다(created). 값이 같은 유형이 다른 이름으로 이미 있으면 새로 만들지 않는다(reused: 유형은 내용으로 id 가 정해진다).
+      같은 값인지는 유형에 지금 저장된 값으로 본다: 값을 편집해 id 와 값이 어긋난 유형도 찾고(W2 쉰두 번째 PR), 같은 값의 유형이 여럿이면 CF._content_tid 의 규칙으로 고른다
+    - overwrite 가 새 값과 지금 값이 같은 다른 유형을 만들면 duplicate_values 로 거절한다(같은 기준)
     - 이름이 같은 유형이 있고 값도 같으면 unchanged. 값이 다르면 skip 은 건너뛰고(skipped) overwrite 는 값을 바꾼다(overwritten). 덮어쓰는 유형을 쓰는 인스턴스는
       새 값으로 다시 평가하고 호스트에 맞지 않으면 그 유형만 거절한다(instances_invalid). 다른 레시피(내용·version)로 올라온 유형·가져온(외래) 유형은 덮어쓰지 않는다"""
     data, r, plan = _recipe(ctx.eng.workspace, a)
@@ -483,9 +485,9 @@ def family_catalog_load(ctx, a: FamilyCatalogLoad):
                     warned = True
                 CF._make_type(ctx, tid, data, r, plan, tv, name)
         elif status == "overwritten":
-            twin = CF._content_tid(ctx, rhash, tv)   # 새 값과 같은 내용의 다른 유형이 있으면 같은 유형이 둘이 된다
-            if twin != tid and twin in ctx.st.el:
-                _reject(rejected, name, "duplicate_values", f"같은 값의 유형({ctx.st.el[twin]['params']['name']})이 이미 있다")
+            twins = [t for t in ctx.st.ftypes_by_value(rhash, key) if t != tid]   # 새 값과 같은 지금 값의 다른 유형이 있으면 같은 유형이 둘이 된다(값 편집으로 id 가 어긋난 유형도 본다: W2 쉰두 번째 PR)
+            if twins:
+                _reject(rejected, name, "duplicate_values", f"같은 값의 유형({ctx.st.el[twins[0]]['params']['name']})이 이미 있다")
                 continue
             new_tp = dict(ctx.st.el[tid]["params"], name=name, type_values=tv)
             try:

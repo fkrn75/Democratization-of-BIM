@@ -120,9 +120,44 @@ class State:
         self.cons: set[str] = set()         # 잠금(params.lock)·균등(params.eq) 구속이 있는 치수 id(W2 서른일곱 번째 PR). 비어 있으면 구속 해석을 건너뛴다
         self.gb: set[str] = set()           # 요소 매개변수가 연결된(params.binds) 글로벌 매개변수 id(W2 서른여덟 번째 PR). 비어 있으면 연결 점검을 건너뛴다
         self.ks: set[str] = set()           # 키를 지정한 요소가 있는(params.assign) 키 일람표 id(W2 서른아홉 번째 PR). 비어 있으면 키 점검을 건너뛴다
+        self._ftv: dict[tuple, set] | None = None   # 값으로 유형 찾기 색인(W2 쉰두 번째 PR): (레시피 해시, 유형 값 표준형) -> 저작 유형 id 집합. 처음 찾을 때 만들고 그 뒤로는 apply_el 이 따라간다
+
+    # ---- 값으로 유형 찾기(W2 쉰두 번째 PR): 유형 id 는 만든 때의 내용 주소라 값을 편집하면 id 와 값이 어긋난다. 색인은 저장된 지금 값을 본다
+    @staticmethod
+    def _ftv_key(row: dict | None):
+        if row is None or row["kind"] != "ftype" or row.get("origin") != "authored":
+            return None
+        p = row["params"]
+        rh = p.get("recipe_hash")
+        if rh is None:
+            return None
+        from dobim_core.family.evaluate import canon as fam_canon   # 지연 import: 이 색인을 쓰기 전에는 family 패키지를 읽지 않는다
+        return (rh, fam_canon(p["type_values"]))
+
+    def ftypes_by_value(self, rhash: str, key: str) -> list[str]:
+        """같은 레시피(해시)·같은 유형 값(표준형 key)을 지금 가진 저작 유형 id(id 순). 가져온(외래·분리) 유형은 뺀다."""
+        if self._ftv is None:
+            idx: dict[tuple, set] = {}
+            for t in self.by_kind.get("ftype", ()):
+                k = self._ftv_key(self.el[t])
+                if k is not None:
+                    idx.setdefault(k, set()).add(t)
+            self._ftv = idx
+        return sorted(self._ftv.get((rhash, key), ()))
 
     def apply_el(self, eid, old, new):
         kind0 = (new if new is not None else old)["kind"]
+        if kind0 == "ftype" and self._ftv is not None:   # 색인을 이미 만들었으면 행이 바뀔 때마다(되돌리기·다시 열기·병합 경로도 여기를 지난다) 따라간다
+            ko, kn = self._ftv_key(old), self._ftv_key(new)
+            if ko != kn:   # 값·레시피·저작 여부가 그대로면 색인은 그대로다(이름만 바꾸는 편집은 비용 없음)
+                if ko is not None:
+                    s = self._ftv.get(ko)
+                    if s is not None:
+                        s.discard(eid)
+                        if not s:
+                            del self._ftv[ko]
+                if kn is not None:
+                    self._ftv.setdefault(kn, set()).add(eid)
         if kind0 == "dim":   # 치수 구속 색인(효과를 되돌리는 경로도 모두 여기를 지난다)
             if new is not None and ("lock" in new["params"] or "eq" in new["params"]):
                 self.cons.add(eid)
