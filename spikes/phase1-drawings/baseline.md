@@ -5199,3 +5199,83 @@ Revit 은 IFC 를 열 때 지리 참조(IfcMapConversion 의 Eastings·Northings
 - 이름 바꾸기는 패밀리 유형(`ftype`)만 한다. 벽·지붕·난간·보 유형 등 다른 유형 종류는 각자의 `.set`·`.delete` 가 그대로다. 이전에 같은 이름으로 만들어 둔 유형은 남아 있고 내보내기·불러오기가 이름 문제로 알린다. 태그에는 패밀리 인스턴스의 유형 이름 필드가 없어 이름 바꾸기가 태그 문자에 영향을 주지 않는다.
 - 폴더 단위 카탈로그 읽기·GUI 유형 고르기 목록·파일 대화상자는 여전히 없다(105.8).
 - 다음 PR 제안: `family.type.duplicate`, CAD 링크 중심 맞춤·오프셋(106.8), 가져오기 옵션 자동 채택·`IfcSite` 위경도 내보내기(107.9).
+
+
+## 109. W2 쉰 번째 PR: IfcSite 위경도 내보내기·가져오기 자동 채택 107.9 후속 — 프로젝트 위치(위도·경도)를 IFC 대지에 싣고, 외래 지리 참조를 가져오면서 채택한다 (2026-12-05, 브랜치 phase2/w2-site-latlong)
+
+한국 납품 규칙 KR-IDS-11("대지(IfcSite)에 위도·경도가 있어야 함")은 `IfcSite.RefLatitude`·`RefLongitude` 를 요구하는데, 107.9 까지 DoBIM 이 내보낸 IFC 의 대지에는 위경도가 없었다(외래 값은 읽어 보여 줄 뿐 쓰지 않았다). 또 외래 IFC 를 가져온 뒤 지리 참조를 채택하려면 `coords.adopt` 를 따로 불러야 했다. 먼저 확인한 내용: 코드에 `RefLatitude`·`RefLongitude` 를 쓰는 곳이 없고(`ifc_georef.py` 는 읽기만), `ifc.import` 에 채택 인자가 없었다. 그래서 `family.type.duplicate`(108.8) 등으로 넘어가지 않고 이 주제로 한다. 시험은 `tests/test_w2_site_latlong.py`(합성 데이터: 외래 IFC 는 시험 안에서 만든다, 저장소에 `.ifc` 를 두지 않는다). 이번 PR 은 위경도 설정·내보내기(기능 1)와 가져오기 자동 채택(기능 2)을 한다. `IfcMapConversion` 여러 개 보기·`IfcMapConversionScaled` 읽기(기능 3)는 하지 않고 109.9 에 남겼다.
+
+### 109.1 기존 규약 조사 (코드 확인)
+- 공유 좌표(104절) = 비 IFC 요소 `pcoords` 한 행(키: east·north·elevation·north_angle·crs, 기본 값이면 키가 없고 모두 기본이면 행이 없다). 내보내기는 `ifc_georef.sync(model, want)` 가 `IfcMapConversion`·`IfcProjectedCRS`·`TrueNorth`·`RefElevation` 을 행의 함수로 맞춘다. 행이 없으면 처음 읽은 파일 상태(기준)로 되돌린다.
+- 외래 `IfcMapConversion`(표식 없음)이 있는 동안 `sync` 는 그 값들을 쓰지 않는다(107.5 소유 규칙). 채택한 값은 `DoBIM_Defs` 정의로만 실린다.
+- `coords.georef`/`describe`(107.4)는 `IfcSite` 위경도를 `dms_to_deg` 로 읽어 보고하고, 도·분·초 목록 <-> 십진 도 변환 쌍(`dms_to_deg`·`deg_to_dms`)이 이미 있다. `ifc.import`(외래 가져오기)는 `Engine.create_imported` 로 새 프로젝트를 만든다.
+- IFC 스키마(107.2): `IfcSite.RefLatitude`·`RefLongitude` 는 IFC4·IFC2X3 모두 `IfcCompoundPlaneAngleMeasure`(정수 목록 3~4개: 도·분·초[·백만분초])다.
+- 재현(시험 `test_1_*`): 위치를 정하지 않은 프로젝트의 IFC 대지에는 위경도가 없고 KR-IDS-11 은 실패한다. 이 PR 은 위치를 정할 길과 실을 길을 더한다.
+
+### 109.2 위경도 저장·변환 규칙 (`coords.py`, 순수 모듈)
+| 항목 | 규칙 |
+|---|---|
+| 저장 | 같은 `pcoords` 행에 선택 키 `latitude`·`longitude`(십진 도, float)를 더한다. **둘이 함께 있거나 함께 없다**(`params_error` 가 거절). 0 도(적도·본초 자오선)도 올바른 위치라 다른 숫자 필드와 달리 `0.0` 을 저장한다(없음 = 키 없음). `-0.0` 은 `0.0` 으로 저장 |
+| 범위 | 위도 ±90·경도 ±180 도(경계 포함), 유한수. 밖이면 스키마 오류(`coords.set` 입력 검증) |
+| 십진 도 -> 목록 | `deg_to_dms`: `[도, 분, 초, 백만분초]` 정수 4개, 백만분초 단위로 **반올림**(올림 자리 올림 처리: 59분 59.9999995초는 다음 도), **0 이 아닌 성분은 모두 같은 부호**(남위·서경은 음수 성분). IFC4·IFC2X3 같음 |
+| 왕복 허용 오차 | `LATLON_TOL` = 1.5e-10 도(백만분초 한 칸 2.78e-10 도의 반올림 상한 1.39e-10 + 12자리 반올림 여유). 목록 -> 도 -> 목록은 그대로(시험) |
+| 같은 각 비교 | `dms_matches`: 3개 목록(도·분·초)과 4개 목록(백만분초 0)을 같은 각으로 본다. 파일이 이미 같은 위치를 담고 있으면 다시 쓰지 않는다 |
+
+### 109.3 명령 (새 명령 없이 기존 명령을 넓힌다: 레지스트리 수 그대로, CLI·MCP 같음, `tools/parity.py` 예시 실행 대상에 포함)
+- **`coords.set`**: `latitude`·`longitude`(십진 도)·`clear_location`(위치만 지움) 인자를 더했다. 위도와 경도는 함께 정한다(하나만 주면 이미 위치가 있을 때만 받고 아니면 `CONSTRAINT`), `clear_location` 은 위도·경도와 함께 줄 수 없고 `reset` 은 위치도 지운다. 같은 값이면 바뀐 것이 없다(`changed: false`), `dry_run` 은 쓰지 않는다, 한 번의 실행 취소 단위. 가져온 파일에 뼈대 대지(`IfcSite`)가 없으면 위치를 실을 곳이 없어 `CONSTRAINT`. 외래 `IfcMapConversion` 이 있는 프로젝트에서는 이전처럼 무엇을 바꾸든 `CONSTRAINT`(위치만 바꾸는 것도 같다: 그 동안 대지도 건드리지 않는 107.5 소유 규칙, 109.5).
+- **`coords.get`**: 응답에 위치(`latitude`·`longitude`)를 싣는다(있을 때만).
+- **`coords.adopt`**: 외래 `IfcSite` 의 올바른 위경도 한 쌍도 위치로 채택한다. `IfcMapConversion` 이 없는 파일(IFC2x3 등)은 위경도만 채택한다(채택할 것이 아무것도 없으면 `NOT_FOUND`). 위도·경도 중 한쪽만 있거나 틀리면(범위 밖·분 60 이상·부호 불일치) 위치로 채택하지 않고 경고(`latlong_incomplete` 등)·오류 항목으로 알린다.
+- **`coords.georef`**: `adopt` 항목에 위경도를 더해 보여 준다. DoBIM 이 쓴 파일(표식·정의가 있는 파일)의 위경도는 DoBIM 이 쓴 것이라 위경도만 있는 경우는 채택 대상이 아니다.
+- **`ifc.import`** `adopt_georef`(기본 false): 109.4.
+- GUI: 동작 표 항목 `project.coords` 라벨에 위치를 더했다(`actions.json`, 항목 수 그대로).
+
+### 109.4 가져오기 자동 채택 (`ifc.import adopt_georef`)
+- 참이면 가져온 직후 `coords.adopt` 를 **같은 엔진 트랜잭션(`eng.mutate`) 한 번**으로 실행한다. 값·거절 규칙은 `coords.adopt` 와 같은 코드다(배율≠1·단위 모름·`IfcMapConversion` 없음·DoBIM 이 쓴 `IfcMapConversion` 등). 새 프로젝트의 첫 변경이라 리비전은 1 이 되고, 실행 취소하면 채택만 되돌려져 기본 가져오기와 모델 해시가 같다(가져오기 자체는 되돌리기 대상이 아니다). 채택한 프로젝트의 모델 해시 3종·내보낸 IFC 바이트는 가져온 뒤 `coords.adopt` 를 따로 부른 것과 같다(시험).
+- **거절되면 가져오기는 그대로 끝내고 경고로 알린다**(응답 `georef: {adopted: false, code, reason}` + `warnings`). 근거: 가져오기는 파일을 읽어 새 프로젝트를 만드는 일이고 채택은 그 위에 얹는 선택 설정이다. 채택 때문에 전체를 거절하면 모호한 배율 값 하나로 모델 전체를 못 열게 되고, 사용자는 채택만 `coords.georef` 로 사유를 보고 다시 판단할 수 있다(`coords.adopt` 로 다시 시도할 수 있다). 전체 거절은 두지 않았다.
+- 채택에 성공하면 응답에 `georef: {adopted: true, east, north, elevation, north_angle, crs, latitude, longitude}` 가 더해진다. **`adopt_georef` 를 주지 않거나 false 면 응답 키·프로젝트 바이트·IFC 가 이전과 같다**(시험).
+- DoBIM 이 위치를 싣고 내보낸 파일을 다시 가져오면 위치는 `DoBIM_Defs` 정의로 이미 되살아나 있어 채택은 하지 않고(`georef.adopted: false`) 행은 그대로다(시험). 뼈대 대지가 없는 파일에는 위치를 정할 수 없다(`coords.set` 이 `CONSTRAINT`, 위치가 아닌 공유 좌표는 이전처럼 된다: 시험).
+
+### 109.5 IFC 매핑·소유 규칙
+- 내보내기: `sync` 가 행의 위치를 뼈대 `IfcSite.RefLatitude`·`RefLongitude` 에 `deg_to_dms` 정수 4개로 쓴다(IFC4·IFC2X3, 검증 오류 0). `RefElevation` 은 기존 `elevation`(mm)이 그대로 쓴다(해발 mm 규칙은 104절 그대로이고 새 필드를 두지 않았다).
+- **위치만 있는 행(동·북·고도·각·좌표계 이름이 모두 기본)은 `IfcMapConversion`·`IfcProjectedCRS` 를 만들지 않는다**(항등 변환에 UNSPECIFIED 좌표계를 싣는 것은 잡음이다). 공유 좌표 쪽은 행이 없는 것과 같다.
+- **값이 없는 프로젝트의 IFC 는 바이트 그대로다.** 위치를 쓴 뒤 `clear_location`·`reset` 하면 처음 파일의 위경도(기준)로 돌아온다. 기준은 `ifc_model._open_base` 가 파일을 연 직후(투영·정의 동기화 전)에 한 번 재서(`ifc_georef.snapshot_latlong`) 세션 순서와 무관하다.
+- **외래 위경도 보존**: 채택한 외래 위경도는 행에 십진 도로 들어가지만, 파일의 값과 같은 각(`dms_matches`: 도·분·초 3개든 백만분초까지 4개든)이면 다시 쓰지 않아 다시 내보내도 외래 값 그대로다(시험: 내보낸 바이트가 채택 전과 같음). 다른 값으로 덮어쓰면 쓰고, 풀면 처음 값으로 돌아온다.
+- **107.5 소유 규칙과의 관계**: 외래 `IfcMapConversion` 이 있는 동안 `sync` 는 대지의 `RefElevation`·진북·`IfcMapConversion` 을 쓰지 않는다(그대로). 위경도는 채택한 외래 값이면 건드리지 않는다(같은 각이라 다시 쓰지 않음). 외래 `IfcMapConversion` 이 있는 프로젝트에서 위치를 새로 정하는 것(`coords.set`)은 이전 규칙대로 거절하므로 외래 대지가 의도치 않게 덮이지 않고, 채택한 뒤 내보낸 IFC4 의 `IfcMapConversion` 은 계속 하나다(시험).
+- 왕복: 내보낸 IFC 를 다시 가져오거나 `coords.georef` 로 읽으면 같은 값(허용 오차 `LATLON_TOL`)이고 다시 내보낸 바이트가 같다(IFC4·IFC2X3, 시험). KR-IDS-11 은 위치가 있으면 통과, 없으면 이전처럼 실패(시험).
+
+### 109.6 하위호환·기준 변화
+- 저장 형식: `pcoords` 행에 선택 키 2개(없으면 이전과 같음). 새 요소 종류·새 명령 없음(레지스트리 413개 그대로). 위치를 쓰지 않은 프로젝트의 저장·도면·IFC4·IFC2X3·일람표는 그대로다: 기준 도면 `run_baseline.py --sheets` 183 파일이 main b91d2dc 와 바이트 같고(109.7), 위치가 없는 기본·공유 좌표만 쓴 프로젝트·채택하지 않은 외래 파일의 모델 해시·SVG·IFC4·IFC2X3 가 main 과 브랜치에서 같다(`cmp-latlong.py`: 시나리오 A~F 같음, 의도한 차이는 위경도를 채택한 시나리오 CA 의 IFC·해시뿐).
+- 코드 변경 범위: `coords.py`(저장 규칙·`dms_matches`)·`ifc_georef.py`(`sync` 위경도·`snapshot_latlong`·`describe` 채택 확장)·`ifc_model.py`(`_open_base` 에서 기준 한 번 재기)·`engine.py`(`georef_want` 값 7개)·`commands_coords.py`(`coords.set`·`coords.adopt`)·`commands.py`(`ifc.import adopt_georef`)·`tools/parity.py`(준비 `_LL1`)·`s12-gui/gui/actions.json`(라벨).
+- **고친 기존 시험 1건**: `tests/test_w2_foreign_georef.py::test_3_IfcSite_위경도와_RefElevation_을_십진_도와_mm_로_보인다` 가 `IfcMapConversion` 없이 위경도만 있는 파일에서 `adoptable is False` 라고 단언했는데, 이제 올바른 위경도 한 쌍이면 위경도만 채택할 수 있어(이번 변경의 의도: 기능 1·2 가 `IfcMapConversion` 이 없는 IFC2x3 위경도를 채택한다) `adoptable True` 와 `adopt == {latitude, longitude}` 로 바꿨다. 나머지 단언(`map_conversion`·`true_north` 없음, 위경도 오류 처리)은 그대로다. C-4 코퍼스·골든·스키마 기준값은 바꾸지 않았다.
+
+### 109.7 검증
+- 새 시험 `tests/test_w2_site_latlong.py`(함수 41개, 매개변수 포함 68건, 합성 데이터): 재현(위치가 없으면 대지에 위경도가 없고 KR-IDS-11 실패·위치를 쓰지 않은 프로젝트의 IFC 바이트가 위치를 썼다 지워도 그대로·공유 좌표만 쓴 프로젝트는 위치 기능으로 바뀌지 않음)·순수 규칙(도·분·초·백만분초 반올림과 부호 알려진 값·무작위 왕복 허용 오차·3개/4개 목록 비교·저장 규칙과 0 도)·`coords.set`(`coords.get` 에 보임·한 번의 실행 취소·같은 값·`dry_run`·적도와 본초 자오선·하나만 바꾸기·범위 밖과 잘못된 조합·경계값 90/180·`reset`·저장하고 다시 열기)·IFC 매핑(IFC4 정수 4개·음수 성분 부호·IFC2X3 검증 오류 0·공유 좌표와 함께 쓰면 `IfcMapConversion`·`RefElevation` 도·위치만 있는 행은 `IfcMapConversion` 을 만들지 않음·바꾸면 따라감(다른 세션도)·이전 모양 5개 값 설정)·왕복(내보낸 IFC 를 가져오면 같은 위치·다시 내보낸 바이트 같음·IFC2X3 왕복·KR-IDS-11 통과/실패·`describe` 허용 오차)·외래 위경도 채택(`IfcMapConversion` 없이 위경도만·채택한 값은 다시 내보내도 파일 그대로·덮어쓰고 풀면 처음 값·`IfcMapConversion` 과 함께 채택하고 내보낼 때 건드리지 않음·한쪽만 있거나 틀리면 채택 안 함·`overwrite`·위치를 정하지 않으면 외래 값 그대로)·`ifc.import adopt_georef`(기본값은 응답 키·프로젝트·IFC 가 이전과 같음·참이면 `coords.adopt` 와 같은 결과이고 한 번에 되돌려짐·채택하지 못해도 가져오기는 끝나고 경고·지리 참조 없는 파일·IFC2X3 위경도만·DoBIM 이 쓴 파일·뼈대 대지 없는 파일)·명령 스키마·예시·동작 표.
+- 고친 기존 시험 1건(위 109.6): `test_w2_foreign_georef.py` 의 위경도 읽기 시험의 `adoptable` 단언. C-4 코퍼스·골든·스키마 기준값은 바꾸지 않았다.
+- run-all 은 마지막 코드 커밋 b410300(origin/main b91d2dc 기준)에서 한 번(2026-12-05 16:05 시작, 19:44 종료, 병행 실행 없음): s1-core 전체(test_slow 제외) 통과(tests exit 0), test_slow 통과(C-4 회귀 코퍼스 기준값 그대로), parity 불일치 0·통과(커맨드 413개 전부 예시 실행), parity_g 통과, 로컬 외래 표본(test_foreign_drawings·test_foreign_occlusion) 저장소 밖 기준선과 같음, s10-headless 통과, 기준 도면 `run_baseline.py --sheets` 183 파일이 main b91d2dc 와 바이트 같음(`diff exit 0`). 실패 없이 한 번에 통과했다. 이 실행은 컴퓨터 재부팅 뒤 이어받은 담당이 코드 커밋을 다시 확인하고 처음부터 돌린 것이다(재부팅 전에 시작한 탐색용 parity 는 기록하지 않았다).
+- 탐색용(합격 기록 아님): 코드 커밋 전에 영향 시험 묶음(새 시험 68건 포함)을 부분 실행해 통과를 확인했고, `cmp-latlong.py` 로 main 과 브랜치의 출력을 비교했다(시나리오 A 기본·B 공유 좌표만·C 외래 파일(`IfcMapConversion`·진북·위경도)·D 외래 위경도만·E 외래 `IfcMapConversion` 만·F 외래 파일에 `coords.set`(위치 아님)을 가져온 그대로: 모델 해시·IFC4·IFC2X3·SVG 가 main 과 같음. 위경도를 채택한 CA 만 해시·IFC 가 달라지고 SVG 는 같음 = 의도한 변화).
+
+### 109.8 bench
+IFC 투영 경로(`ifc_georef.sync`·`read_base`·`ifc_model._open_base`)를 바꿨으므로 bench 를 했다. 도면 경로 파일(`drawing.py`·`annot.py`·`scene.py`·`queries.py`·`kinds.py`·`drafting.py` 등)은 바꾸지 않았다. 5만 요소 합성 모델 6종(main b91d2dc 와 브랜치를 번갈아 3회 중앙값, 같은 노트북), 외래 혼합 모델(프로젝트 열기와 차가운 첫 뷰 3종, 새 프로세스 번갈아 3회):
+
+| 모델·뷰 | main 중앙값 | 브랜치 중앙값 | 차이 | 선분 수·SVG 바이트 |
+|---|---|---|---|---|
+| 5만 평면 | 12.20s | 11.27s | -7.6% | 같음(31944·2460681) |
+| 5만 단면 | 23.40s | 22.69s | -3.0% | 같음(3342·251410) |
+| 5만 입면 | 33.15s | 32.03s | -3.4% | 같음(1583·97333) |
+| 5만 반사 천장 평면 | 11.23s | 10.76s | -4.2% | 같음(4492·522304) |
+| 5만 면적 평면 gross | 13.24s | 12.60s | -4.9% | 같음(32699·2381199) |
+| 5만 면적 평면 legal | 15.01s | 14.06s | -6.3% | 같음(32132·2349937) |
+| 혼합 평면 | 17.87s | 17.34s | -3.0% | 같음(32651·2714711), SVG 바이트 같음 |
+| 혼합 단면 | 26.61s | 25.72s | -3.4% | 같음(2304·198267), SVG 바이트 같음 |
+| 혼합 입면 | 30.07s | 30.11s | +0.1% | 같음(1454·89551), SVG 바이트 같음 |
+| 혼합 열기(평면·단면·입면 측정의 open) | 9.11·9.12·9.13s | 8.98·9.01·9.02s | -1.3·-1.3·-1.2% | - |
+
+모두 +10% 이내이고 선분 수·SVG 바이트가 같다. 5만 요소 입면은 main 도 33s 로 30초 기준을 넘는 기존 상태이고 브랜치와 상대 차이는 -3.4% 다(`results.txt`·`results-mixed.txt` 끝 DONE). 새 코드는 투영 때 위경도 두 개를 비교하는 일(`_site_angle`)과 파일을 연 직후 대지 위경도를 한 번 읽는 일(`snapshot_latlong`)뿐이라 뷰·열기 경로의 일은 늘지 않는다(혼합 열기 -1.2~-1.3%). 브랜치가 일관되게 조금 빠르게 나오는 것은 108.7 도 같은 모양이라 측정 순서·열 때의 캐시 차이로 보고 개선으로 주장하지 않는다.
+
+### 109.9 한계(다음 PR)
+- **기능 3(`IfcMapConversion` 여러 개 보기·`IfcMapConversionScaled` 읽기)은 하지 않았다**: `coords.georef` 는 여전히 번호가 가장 작은 `IfcMapConversion` 하나만 읽는다(107.9). 이번 PR 의 핵심(위경도 내보내기·자동 채택)과 독립이라 다음 PR 로 넘긴다.
+- **위치는 위도·경도 십진 도 한 쌍뿐**이다: 해발은 기존 `elevation`(공유 고도, mm)이 `RefElevation` 이 되어 위치만 있는 행은 `RefElevation` 을 쓰지 않는다(위치만 정하고 해발을 따로 싣는 입력 없음: `coords.set elevation` 을 같이 정하면 `IfcMapConversion` 도 만들어진다). 도·분·초 입력 형식·투영 좌표(EPSG)에서 위경도를 계산하는 변환(측량 좌표 -> 위경도)은 없다(외부 투영 라이브러리를 쓰지 않는다). 위경도와 공유 좌표가 서로 맞는지(동·북이 그 위경도 근처인지) 검사하지 않는다.
+- 한 프로젝트에 위치는 하나다(Revit 의 여러 "위치" 없음, 104.9). 링크 모델 좌표 정렬(COL-05)·프로젝트 기준점·측량점 구분도 그대로 남아 있다.
+- 외래 `IfcMapConversion` 이 있는 프로젝트에서는 `coords.set` 이 위치도 거절한다(외래 값이 정본, 107.5): 위치를 다시 정하려면 외래 파일을 만든 도구에서 고쳐야 한다. `ifc.import adopt_georef` 가 채택하지 못한 파일(예: 유효 배율≠1)은 위경도도 함께 채택되지 않는다(`coords.adopt` 와 같은 규칙: 모호한 배율의 `IfcMapConversion` 때문에 위경도만 채택하지도 않는다. 위경도만 채택하는 부분 채택 옵션은 없다).
+- 가져오기는 여전히 IFC4(와 IFC2X3 를 올려서)만 받는다(IFC4X3 외래 파일 가져오기 없음).
+- 다음 PR 제안: `family.type.duplicate`(108.8), CAD 링크 중심 맞춤·오프셋(106.8), `IfcMapConversion` 여러 개 보기·`IfcMapConversionScaled` 읽기(107.9).
