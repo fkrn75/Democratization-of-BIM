@@ -25,6 +25,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
+from fractions import Fraction
 
 from dobim_core import limits
 from dobim_core import punits as PU
@@ -229,9 +230,63 @@ def scale_dim(factor: float, s: str) -> float:
     return round(float(_number(s) * Decimal(repr(factor))), 9)
 
 
+# ---- 피트·인치 표기 읽기 (W2 쉰다섯 번째 PR): `3'-0 1/2"`·`2' 6"`·`36 1/2"`·`1/2"`·`-3'-6"`
+# 길이(LENGTH) 칸에 작은따옴표(')나 큰따옴표(")가 있으면 머리글 단위와 무관하게 이 표기로 읽는다(표기가 단위를 스스로 정한다).
+# 기호가 없는 칸은 지금까지처럼 머리글 단위의 십진수다(`1/2` 처럼 기호 없는 분수는 단위가 모호해 오류 그대로).
+# 형식: [부호] [피트 `'`] [`-`] [인치 `"`]   인치 = 정수·소수 [분수] | 분수   분수 = 분자/분모(공백 허용), 부호는 값 전체에 걸린다.
+# 환산은 유리수로 정확히 한다(1 in = 25.4 mm = 127/5 mm, 1 ft = 12 in): mm = (피트*12 + 인치) * 127/5, 그다음 십진 칸과 같은 규칙으로 소수 9자리까지 반올림한다.
+# 그래서 같은 길이는 표기와 무관하게 같은 mm 값이다(`36"`·`3'-0"`·`3'`(FEET 칸)·`36`(INCHES 칸) 모두 914.4 -> 같은 유형, 값 색인과 같은 값).
+_FT_NUM = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_FTIN = re.compile(
+    r"^\s*(?P<sign>[+-])?\s*"
+    r"(?:(?P<ft>" + _FT_NUM + r")\s*')?"
+    r"\s*(?P<hy>-\s*)?"
+    r"(?:(?:(?P<w>" + _FT_NUM + r")(?:\s+(?P<n>\d+)\s*/\s*(?P<d>\d+))?|(?P<n2>\d+)\s*/\s*(?P<d2>\d+))\s*\")?"
+    r"\s*$")
+_FTIN_EXAMPLE = "예: 3'-0 1/2\", 2' 6\", 36 1/2\", 1/2\""
+
+
+def is_ftin(s: str) -> bool:
+    """칸이 피트·인치 표기(기호 `'` 또는 `\"` 포함)로 읽히는 글자인가."""
+    return "'" in s or '"' in s
+
+
+def ftin_mm(s: str) -> float:
+    """피트·인치 표기 -> mm(유리수로 정확히 환산한 뒤 소수 9자리 반올림). 읽을 수 없으면 ValueError(사용자에게 보일 이유)."""
+    if len(s) > NUM_CHARS_MAX:
+        raise ValueError(f"피트·인치 표기가 {NUM_CHARS_MAX}자를 넘는다: {_clip(s, 30)!r}")
+    m = _FTIN.match(s)
+    if m is None:
+        why = "분모가 0 이다" if re.search(r"/\s*0+(?![\d.])", s) else "형식이 맞지 않는다"
+        raise ValueError(f"피트·인치 표기를 읽을 수 없다({why}): {_clip(s, 30)!r}({_FTIN_EXAMPLE})")
+    ft, w, n, d, n2, d2, hy = (m.group(k) for k in ("ft", "w", "n", "d", "n2", "d2", "hy"))
+    has_in = w is not None or n2 is not None
+    if ft is None and not has_in:
+        raise ValueError(f"피트·인치 표기에 값이 없다: {_clip(s, 30)!r}({_FTIN_EXAMPLE})")
+    if hy and not (ft is not None and has_in):
+        raise ValueError(f"`-` 는 피트와 인치 사이에만 쓴다(음수는 맨 앞에): {_clip(s, 30)!r}({_FTIN_EXAMPLE})")
+    inches = Fraction(0)
+    if ft is not None:
+        inches += Fraction(ft) * 12
+    if w is not None:
+        if n is not None and "." in w:
+            raise ValueError(f"소수와 분수를 함께 쓸 수 없다: {_clip(s, 30)!r}({_FTIN_EXAMPLE})")
+        inches += Fraction(w)
+    num, den = (n, d) if n is not None else (n2, d2)
+    if num is not None:
+        if int(den) == 0:
+            raise ValueError(f"피트·인치 표기를 읽을 수 없다(분모가 0 이다): {_clip(s, 30)!r}({_FTIN_EXAMPLE})")
+        inches += Fraction(int(num), int(den))
+    mm = inches * Fraction(127, 5)
+    return round(float(-mm if m.group("sign") == "-" else mm), 9)
+
+
 def dim_value(col: Column, s: str) -> float:
-    """차원 칸 -> 내부 단위 값. 십진 계산으로 환산해 부동소수 잡음(1.1 m -> 1100.0000000000002)을 없앤다(소수 9자리까지)."""
+    """차원 칸 -> 내부 단위 값. 십진 계산으로 환산해 부동소수 잡음(1.1 m -> 1100.0000000000002)을 없앤다(소수 9자리까지).
+    길이 칸에 `'`·`"` 가 있으면 피트·인치 표기로 읽는다(ftin_mm: 머리글 단위와 무관)."""
     assert col.factor is not None
+    if col.kind == "LENGTH" and is_ftin(s):
+        return _finite(ftin_mm(s), s)
     return _finite(scale_dim(col.factor, s), s)
 
 
@@ -393,8 +448,25 @@ def dim_text(v: float, factor: float) -> str | None:
     return None
 
 
-def value_text(col_kind: str, factor: float | None, v) -> str | None:
-    """한 칸의 글자(csv 따옴표 전). 쓸 수 없으면 None."""
+FTIN_DENOMS = PU.DENOMS                 # 피트·인치 내보내기 분모(1~256, 2의 거듭제곱: 인치 눈금)
+FTIN_DENOM_DEFAULT = 64                 # 내보내기 기본 분모(1/64 인치 = 0.397 mm)
+FTIN_TOL_MM = 1e-9                      # 분수 반올림 오차가 이 값 이하면 정확하다고 본다(읽기의 소수 9자리 반올림과 같은 자리)
+LENGTH_FORMATS = ("decimal", "feet_inches")
+
+
+def ftin_text(v_mm: float, denom: int) -> str | None:
+    """mm 값을 피트·인치 분수 표기(`3' - 0 1/2"`)로: 값을 1/denom 인치의 가까운 정수배로 반올림한다(절반은 크기가 커지는 쪽, punits.fraction_text 와 같은 규칙).
+    분수는 약분하고 0 피트도 `0'` 로 쓴다. 칸(40자)에 안 들어가거나 범위(±1e15 mm)를 넘으면 None."""
+    if not math.isfinite(v_mm) or abs(v_mm) > 1e15:
+        return None
+    s = PU.fraction_text(v_mm / 25.4, "ft-in", denom, True)
+    return s if len(s) <= NUM_CHARS_MAX else None
+
+
+def value_text(col_kind: str, factor: float | None, v, ftin: int | None = None) -> str | None:
+    """한 칸의 글자(csv 따옴표 전). 쓸 수 없으면 None. ftin(분모)을 주면 길이 칸을 피트·인치 분수 표기로 쓴다(그 밖의 종류는 그대로)."""
+    if col_kind == "LENGTH" and ftin is not None:
+        return ftin_text(float(v), ftin)
     if col_kind in DIM_KINDS:
         return dim_text(float(v), factor)
     if col_kind == "NUMBER":
@@ -435,38 +507,61 @@ def name_problem(name: str) -> str | None:
     return None
 
 
-def export_text(r: Recipe, rows: list[tuple[str, dict]], *, length_unit: str = "MILLIMETERS", angle_unit: str = "DEGREES",
-                newline: str = "crlf") -> tuple[str, list[dict], list[dict], list[str]]:
+def export_text(r: Recipe, rows: list[tuple], *, length_unit: str = "MILLIMETERS", angle_unit: str = "DEGREES",
+                newline: str = "crlf", length_format: str = "decimal", denominator: int = FTIN_DENOM_DEFAULT,
+                params: dict[str, Param] | None = None, stats: dict | None = None) -> tuple[str, list[dict], list[dict], list[str]]:
     """유형 (이름, 타입 값) 목록 -> (카탈로그 텍스트, 열 요약, 쓰지 못한 유형, 왕복에서 값이 달라지는 유형 이름).
     타입 값은 레시피로 완전하게 채워(resolve_values) 쓴다. 이름이 쓸 수 없거나 칸을 쓸 수 없는 유형은 건너뛰고 이유를 알린다.
-    마지막에 만든 텍스트를 위 읽기 규칙으로 실제로 다시 읽어 값이 같은지 본다(문자의 앞뒤 공백·빈 문자·9자리 넘는 소수 등)."""
+    마지막에 만든 텍스트를 위 읽기 규칙으로 실제로 다시 읽어 값이 같은지 본다(문자의 앞뒤 공백·빈 문자·9자리 넘는 소수 등).
+
+    length_format=feet_inches 면 길이 칸을 피트·인치 분수 표기(분모 상한 denominator)로 쓴다(W2 쉰다섯 번째 PR, 근사는 ftin_text). 이때 `stats` 사전에
+    `inexact`(분수로 반올림되어 값이 달라진 길이 칸 수)·`max_error_mm`(그 최대 차이)를 채운다. 기본(decimal)의 바이트는 이전과 같다.
+    여러 version(W2 쉰다섯 번째 PR): 행이 (이름, 타입 값, 그 유형의 레시피) 셋이면 그 레시피로 값을 풀고, params(열 정의 합집합)에 없는 매개변수의 칸은 비운다
+    (읽으면 레시피 기본값). 왕복 확인은 r(가장 높은 version)로 읽어 비교한다. 행이 둘뿐이고 params 가 없으면 이전과 같다."""
     eol = EOLS[newline]
-    names = sorted(k for k, p in r.params.items() if p.kind == "type")
-    heads = [header_of(k, r.params[k], length_unit, angle_unit) for k in names]
+    pm = r.params if params is None else params
+    ftin = denominator if length_format == "feet_inches" else None
+    names = sorted(k for k, p in pm.items() if p.kind == "type")
+    heads = [header_of(k, pm[k], length_unit, angle_unit) for k in names]
     factors = [PU.UNITS[DIM_KINDS[h[1]][0]][DIM_KINDS[h[1]][1][h[2]]] if h[1] in DIM_KINDS else None for h in heads]
     skipped: list[dict] = []
-    out_rows: list[tuple[str, list[str], dict]] = []
-    for name, tv in sorted(rows, key=lambda x: nat_key(x[0])):
+    out_rows: list[tuple[str, list[str], dict | None]] = []
+    inexact, max_err = 0, 0.0
+    for item in sorted(rows, key=lambda x: nat_key(x[0])):
+        name, tv = item[0], item[1]
+        src = item[2] if len(item) > 2 else r
         why = name_problem(name)
         if why:
             skipped.append({"name": limits.clip_chars(name, 40), "code": "name_unwritable", "reason": why})
             continue
         try:
-            full, _ = FE.resolve_values(r, tv, None)
+            full, _ = FE.resolve_values(src, tv, None)
         except FamilyError as ex:
             skipped.append({"name": limits.clip_chars(name, 40), "code": "invalid_values", "reason": limits.clip_chars(ex.issues[0].message, 140)})
             continue
-        cells, bad = [], None
+        cells, bad, row_inexact, row_err = [], None, 0, 0.0
         for k, h, f in zip(names, heads, factors):
-            s = value_text(h[1], f, full[k])
+            if k not in full:   # 이 유형의 레시피에 없는 유형 매개변수(다른 version): 빈 칸 = 읽을 때 기본값
+                cells.append("")
+                continue
+            s = value_text(h[1], f, full[k], ftin)
             if s is None:
                 bad = k
                 break
+            if ftin is not None and h[1] == "LENGTH":   # 분수로 반올림된 만큼의 차이(읽기가 돌려줄 값과 처음 값의 차이)
+                e = abs(ftin_mm(s) - float(full[k]))
+                if e > FTIN_TOL_MM:
+                    row_inexact += 1
+                    row_err = max(row_err, e)
             cells.append(s)
         if bad is not None:
             skipped.append({"name": limits.clip_chars(name, 40), "code": "value_unwritable", "reason": f"{bad} 의 값을 칸에 쓸 수 없다({NUM_CHARS_MAX}자 넘음·범위 밖)"})
             continue
-        out_rows.append((name, cells, full))
+        inexact += row_inexact
+        max_err = max(max_err, row_err)
+        out_rows.append((name, cells, _expected(r, full) if params is not None else full))
+    if stats is not None:
+        stats.update(inexact=inexact, max_error_mm=max_err)
     buf = io.StringIO(newline="")
     w = csv.writer(buf, lineterminator=eol)
     w.writerow([""] + [h[0] for h in heads])
@@ -477,7 +572,17 @@ def export_text(r: Recipe, rows: list[tuple[str, dict]], *, length_unit: str = "
     return text, columns, skipped, roundtrip_diff(text, r, out_rows)
 
 
-def roundtrip_diff(text: str, r: Recipe, rows: list[tuple[str, list[str], dict]]) -> list[str]:
+def _expected(r: Recipe, full: dict) -> dict | None:
+    """여러 version 내보내기에서 다시 읽었을 때 기대하는 값: 그 유형의 값 중 r(가장 높은 version)에도 있는 유형 매개변수만 r 로 풀어 채운 값.
+    r 의 범위·열거를 통과하지 못하면 None(읽으면 받아들여지지 않는다: 왕복에서 달라지는 유형으로 알린다)."""
+    keep = {k: v for k, v in full.items() if k in r.params and r.params[k].kind == "type"}
+    try:
+        return FE.resolve_values(r, keep, None)[0]
+    except FamilyError:
+        return None
+
+
+def roundtrip_diff(text: str, r: Recipe, rows: list[tuple[str, list[str], dict | None]]) -> list[str]:
     """만든 텍스트를 읽기 규칙(parse·bind·row_values)으로 다시 읽어, 값이 처음과 다른 유형의 이름을 돌려준다."""
     cat = parse(text)
     bound, _, _ = bind(cat, r)
@@ -485,7 +590,7 @@ def roundtrip_diff(text: str, r: Recipe, rows: list[tuple[str, list[str], dict]]
     bad: list[str] = []
     for name, _, full in rows:
         row = by.get(name)
-        if row is None:
+        if row is None or full is None:
             bad.append(name)
             continue
         vals, err = row_values(row, bound)
