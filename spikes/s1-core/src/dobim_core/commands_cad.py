@@ -6,11 +6,13 @@
 - cad.reload   원본을 다시 읽어 해시를 갱신한다(경로를 옮겼으면 새 경로로). cad.set 은 단위·정렬·보일 층·이름을, cad.unlink 는 링크를 지운다(element.delete 도 된다).
 - cad.list     링크 목록과 원본 상태(ok·missing·stale·error·denied).
 - cad.explode  링크를 2D 작도 요소(선·폴리선·원·문자)로 풀어 뷰 안에서 고칠 수 있게 한다(한 번의 실행 취소 단위).
+- cad.copy_to_view  링크를 다른 뷰로 복사한다(W2 쉰세 번째 PR). 배치(중심 맞춤·오프셋·회전)는 link·set 이 정하고 view.duplicate 의 with_links 가 상세 복제에서 링크를 복사한다(baseline.md 112절).
 모든 변경은 커맨드 로그에 남아 되돌리기·다시하기·병합·IFC 왕복(DoBIM_Defs)을 그대로 탄다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
@@ -21,7 +23,7 @@ from dobim_core import coords as PC
 from dobim_core import fixture as F
 from dobim_core import kinds as K
 from dobim_core import limits
-from dobim_core.commands import A, Id, Name, _delete_one, _dec_cursor, _enc_cursor, _fit, _fresh_id, _page, command, row
+from dobim_core.commands import A, Id, Name, Point2, _delete_one, _dec_cursor, _enc_cursor, _fit, _fresh_id, _page, command, row
 from dobim_core.errors import DobimError
 from dobim_core.paths import resolve_in_workspace
 
@@ -32,7 +34,8 @@ REASON_MAX = 90           # 이유 문장 길이 상한(응답 크기)
 TEXT_MAX = 256 * 1024     # cad.inspect 의 text 인자 상한(바이트에 가깝다)
 EXPLODE_MAX = 2000        # 한 번에 푸는 2D 요소 수 상한
 Unit = Literal["mm", "cm", "dm", "m", "km", "in", "ft", "yd"]
-Align = Literal["internal", "shared"]
+Align = Literal["internal", "shared", "center"]
+Rotation = Annotated[float, Field(allow_inf_nan=False, ge=-360, le=360)]
 LayerList = Annotated[list[Annotated[str, Field(min_length=1, max_length=255)]], Field(max_length=CL.LAYERS_MAX)]
 EXAMPLE_DXF = ("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nWALL\n10\n0\n20\n0\n11\n6000\n21\n0\n0\nENDSEC\n0\nEOF\n")   # 예시·시험용 최소 DXF(직접 만든 것: 층 WALL 의 선 하나, 단위 mm)
 
@@ -84,6 +87,21 @@ def _eff(st) -> dict:
 
 def _round(box, nd=3):
     return None if box is None else [round(v, nd) + 0.0 for v in box]
+
+
+def _place(offset, rotation) -> tuple[list | None, float | None]:
+    """배치 인자를 저장 형식으로: offset 은 소수 3자리 mm, rotation 은 [0, 360) 소수 4자리 도. 0(둘 다 0 인 offset·0 도)은 None = 키를 두지 않는다(정규형)."""
+    off = None
+    if offset is not None:
+        off = [round(float(offset[0]), 3) + 0.0, round(float(offset[1]), 3) + 0.0]
+        if not any(off):
+            off = None
+    rot = None
+    if rotation is not None:
+        rot = round(float(rotation) % 360.0, 4) + 0.0
+        if not 0 < rot < 360:
+            rot = None
+    return off, rot
 
 
 def _unit_for(cad: cadio.Cad, unit: str | None) -> tuple[str, str]:
@@ -171,9 +189,11 @@ class CadLink(A):
     view: Id = Field(description="링크를 둘 뷰(평면·단면·입면·배치도·제도·범례 뷰). align=shared 는 평면·배치도만")
     path: str = Field(min_length=1, max_length=260, description="작업 폴더 안의 DXF(ASCII) 파일. 링크는 이 파일을 참조한다(파일을 프로젝트에 넣지 않는다)")
     unit: Unit | None = Field(None, description="도면 단위. 생략하면 머리의 $INSUNITS(1 in·2 ft·4 mm·5 cm·6 m 등). 머리에 단위가 없으면(0·없음) 반드시 준다. 주면 머리보다 우선한다")
-    align: Align = Field("internal", description="원점 맞춤: internal = 도면 원점을 프로젝트 내부 원점에 놓는다. shared = 도면 좌표를 공유 좌표(동·북)로 보고 내부 좌표로 바꿔 놓는다(coords.set)")
+    align: Align = Field("internal", description="맞춤: internal = 도면 원점을 프로젝트 내부 원점에 놓는다. shared = 도면 좌표를 공유 좌표(동·북)로 보고 내부 좌표로 바꿔 놓는다(coords.set). center = 원본 전체 범위의 중심을 뷰 원점에 놓는다(보일 층과 무관)")
     layers: LayerList | None = Field(None, description="보일 층 이름 목록(파일의 층 이름 그대로). 생략하면 파일에서 꺼지거나 동결되지 않은 모든 층")
     name: Name | None = Field(None, description="링크 이름(생략하면 파일 이름). 층 스타일은 이름이 아니라 원본 층 이름으로 정한다(draft.layer.set CAD-<층>)")
+    offset: Point2 | None = Field(None, description="오프셋 [x, y] mm(뷰 좌표). 맞춤·회전 뒤에 더한다. 생략하면 0")
+    rotation: Rotation | None = Field(None, description="회전(도, 반시계). 맞춰진 기준점(internal·shared 는 도면 원점이 놓인 자리, center 는 범위 중심) 둘레로 돌린다. 생략하면 0")
 
 
 def _check_layers(cad: cadio.Cad, layers) -> list:
@@ -194,11 +214,12 @@ def _view_gate(ctx, vid: str, align: str) -> None:
 
 @command("cad.link", kind="mutation", risk="write", group="cad",
          summary="뷰에 DXF(ASCII)를 밑그림으로 링크한다(뷰 전용 비 IFC 요소: 경로·해시·단위·정렬·보일 층). 선 데이터는 저장하지 않고 그릴 때 원본에서 읽는다",
-         args=CadLink, since="0.47", examples=[{"view": F.V1, "path": "cad-example.dxf"}])
+         args=CadLink, since="0.47", examples=[{"view": F.V1, "path": "cad-example.dxf"}, {"view": F.V1, "path": "cad-example.dxf", "align": "center", "offset": [1000, 500], "rotation": 90}])
 def cad_link(ctx, a: CadLink):
     """규칙:
     - 도면 단위는 unit 인자 > 머리 $INSUNITS 순이다. 둘 다 없으면 거절(CONSTRAINT)하고 unit 을 요구한다. 내부 mm 로 환산해 그린다
-    - align=internal 은 도면 원점 = 내부 원점, shared 는 도면 좌표를 공유 좌표(coords.set)로 보고 내부 좌표로 바꾼다(평면·배치도만)
+    - align=internal 은 도면 원점 = 내부 원점, shared 는 도면 좌표를 공유 좌표(coords.set)로 보고 내부 좌표로 바꾼다(평면·배치도만), center 는 원본 전체 범위의 중심을 뷰 원점에 놓는다
+    - 배치 순서는 원본 -> 맞춤 -> 회전(rotation, 맞춰진 기준점 둘레) -> 오프셋(offset, 뷰 좌표 mm)이다. 둘 다 생략한 링크는 이전과 같다(저장 행에 키가 없다)
     - 뷰 좌표가 ±1e7 mm 를 넘는 도면은 거절한다. 읽지 못한 엔티티가 있으면 경고한다(cad.inspect 로 이유 확인)
     - 그릴 때 원본이 없거나(missing)·바뀌었거나(stale: cad.reload 로 맞춘다)·못 읽으면(error) 그 링크를 그리지 않고 도면 내보내기가 경고한다"""
     links = _links(ctx.st)
@@ -216,6 +237,11 @@ def cad_link(ctx, a: CadLink):
     p = {"name": a.name or (Path(rel).stem[:64] or "CAD"), "view": a.view, "path": rel, "sha256": cad.sha256, "bytes": cad.size, "unit": unit, "align": a.align, "rev": 1}
     if layers is not None:
         p["layers"] = layers
+    off, rot = _place(a.offset, a.rotation)
+    if off is not None:
+        p["offset"] = off
+    if rot is not None:
+        p["rotation"] = rot
     _check(p)
     box = _range_check(cad, p, _eff(ctx.st))
     _fresh_id(ctx, a, "cadlink")
@@ -226,7 +252,8 @@ def cad_link(ctx, a: CadLink):
     if not vis:
         ctx.warn("보일 항목이 없다(층이 모두 꺼져 있거나 고른 층에 읽을 수 있는 엔티티가 없다)")
     return {"id": a.id, "name": p["name"], "view": a.view, "path": rel, "unit": unit, "unit_source": src, "align": a.align, "sha256": cad.sha256,
-            "layers": {"visible": len({pr[1] for pr in cad.prims if CL.layer_visible(cad, p, pr[1])}), "total": len(cad.layers)}, "prims": vis, "extents_mm": box}
+            "layers": {"visible": len({pr[1] for pr in cad.prims if CL.layer_visible(cad, p, pr[1])}), "total": len(cad.layers)}, "prims": vis, "extents_mm": box,
+            **({"offset": off} if off is not None else {}), **({"rotation": rot} if rot is not None else {})}
 
 
 # ================================================================ cad.reload
@@ -272,10 +299,12 @@ class CadSet(A):
     forbid_null = True
     id: Id
     unit: Unit | None = Field(None, description="새 도면 단위")
-    align: Align | None = Field(None, description="새 원점 맞춤(shared 는 평면·배치도만)")
+    align: Align | None = Field(None, description="새 맞춤(shared 는 평면·배치도만, center 는 원본 전체 범위의 중심을 뷰 원점에)")
     layers: LayerList | None = Field(None, description="보일 층 이름 목록(파일의 층 이름 그대로, 빈 목록이면 모두 숨김). all_layers 와 함께 줄 수 없다")
     all_layers: bool = Field(False, description="참이면 층 고르기를 풀어 파일에서 켜진 모든 층을 보인다")
     name: Name | None = Field(None, description="새 링크 이름")
+    offset: Point2 | None = Field(None, description="새 오프셋 [x, y] mm(뷰 좌표). [0, 0] 이면 오프셋을 없앤다")
+    rotation: Rotation | None = Field(None, description="새 회전(도, 반시계, 맞춰진 기준점 둘레). 0 이면 회전을 없앤다")
 
     @model_validator(mode="after")
     def _any(self):
@@ -285,8 +314,8 @@ class CadSet(A):
 
 
 @command("cad.set", kind="mutation", risk="write", group="cad",
-         summary="CAD 링크의 도면 단위·원점 맞춤·보일 층(레이어 보이기)·이름을 바꾼다. 층 이름은 원본 파일에 있어야 한다",
-         args=CadSet, since="0.47", examples=[{"id": F.CL1, "layers": ["WALL"]}])
+         summary="CAD 링크의 도면 단위·맞춤(internal·shared·center)·오프셋·회전·보일 층(레이어 보이기)·이름을 바꾼다. 층 이름은 원본 파일에 있어야 한다",
+         args=CadSet, since="0.47", examples=[{"id": F.CL1, "layers": ["WALL"]}, {"id": F.CL1, "align": "center", "offset": [1000, 0], "rotation": 30}])
 def cad_set(ctx, a: CadSet):
     r = _link(ctx, a.id)
     p = dict(r["params"])
@@ -297,8 +326,18 @@ def cad_set(ctx, a: CadSet):
         p["align"] = a.align
     if a.name is not None:
         p["name"] = a.name
+    if a.offset is not None or a.rotation is not None:   # 배치: 주지 않은 쪽은 그대로, 0 을 주면 키를 지운다(정규형)
+        off, rot = _place(a.offset, a.rotation)
+        if a.offset is not None:
+            p.pop("offset", None)
+            if off is not None:
+                p["offset"] = off
+        if a.rotation is not None:
+            p.pop("rotation", None)
+            if rot is not None:
+                p["rotation"] = rot
     cad = None
-    if a.layers is not None or a.align is not None or a.unit is not None:
+    if a.layers is not None or a.align is not None or a.unit is not None or a.offset is not None or a.rotation is not None:
         st, why, cad = CL.file_state(ctx.eng.workspace, p)
         if cad is None and a.layers is not None:
             raise DobimError("CONSTRAINT", f"원본을 읽을 수 없어 층 이름을 확인할 수 없다: {why}", path="/layers", hint="cad.reload 로 원본을 먼저 맞추세요")
@@ -309,7 +348,8 @@ def cad_set(ctx, a: CadSet):
     _check(p)
     box = _range_check(cad, p, _eff(ctx.st)) if cad is not None else None
     ctx.put_el(a.id, dict(r, params=p))
-    return {"id": a.id, "name": p["name"], "unit": p["unit"], "align": p["align"], "layers": p.get("layers"), "extents_mm": box}
+    return {"id": a.id, "name": p["name"], "unit": p["unit"], "align": p["align"], "layers": p.get("layers"), "extents_mm": box,
+            **({"offset": p["offset"]} if "offset" in p else {}), **({"rotation": p["rotation"]} if "rotation" in p else {})}
 
 
 # ================================================================ cad.unlink
@@ -348,8 +388,15 @@ def cad_list(ctx, a: CadList):
                 "layers": p.get("layers", "all") if len(p.get("layers", ())) <= 6 else {"count": len(p["layers"])}, "rev": p["rev"], "status": st}
         if why:
             item["reason"] = limits.clip_chars(why, 100)
+        placed = p["align"] == "center" or "offset" in p or "rotation" in p   # 배치를 바꾼 링크만 배치 값과 변환된 뷰 좌표 범위를 낸다(없으면 응답은 이전과 같다)
+        if "offset" in p:
+            item["offset"] = p["offset"]
+        if "rotation" in p:
+            item["rotation"] = p["rotation"]
         if cad is not None and st == "ok":
             item["prims"] = sum(1 for pr in cad.prims if CL.layer_visible(cad, p, pr[1]))
+            if placed:
+                item["extents_mm"] = _round(CL.extents_view(cad, p, _eff(ctx.st)))
         rows.append(item)
     shown, cut = _fit(rows, base={"total": len(ids)}, cursor_of=lambda k: _enc_cursor(ids[start + k]))
     more = start + len(shown) < len(ids)
@@ -418,3 +465,37 @@ def cad_explode(ctx, a: CadExplode):
         _delete_one(ctx, a.id)
         deleted = [a.id]
     return {"created": len(made), "first": made[:5], "deleted": deleted, "view": p["view"]}
+
+# ================================================================ cad.copy_to_view
+class CadCopyToView(A):
+    id: Id = Field(description="복사할 CAD 링크 id")
+    view: Id = Field(description="링크를 복사해 둘 뷰(다른 뷰). 종속 뷰도 된다(종속 뷰는 부모의 링크를 이어받지 않는다)")
+    new_id: Id | None = Field(None, description="새 링크 id (생략하면 결정적으로 만든다)")
+
+
+@command("cad.copy_to_view", kind="mutation", risk="write", group="cad",
+         summary="CAD 링크를 다른 뷰로 복사한다(경로·해시·단위·맞춤·오프셋·회전·보일 층은 그대로, 새 id). 원본 링크는 그대로 둔다",
+         args=CadCopyToView, since="0.53", examples=[{"id": F.CL1, "view": F.V2}])
+def cad_copy_to_view(ctx, a: CadCopyToView):
+    """규칙:
+    - 같은 뷰로는 복사하지 않는다(같은 파일을 한 뷰에 두 번 놓으려면 cad.link 를 다시 부른다). 복사본은 원본과 따로 고친다
+    - align=shared 링크는 평면·배치도 뷰로만 복사한다. 프로젝트 256개·뷰마다 32개 상한
+    - 원본 파일이 ok 가 아니어도 링크 기록은 복사하고 경고한다(복사본도 그리지 않는다. cad.reload 로 맞춘다)"""
+    r = _link(ctx, a.id)
+    p = r["params"]
+    if a.view == p["view"]:
+        raise DobimError("CONSTRAINT", "원본 링크가 이미 그 뷰에 있다", path="/view", hint="같은 파일을 한 뷰에 또 놓으려면 cad.link 를 다시 부릅니다")
+    _view_gate(ctx, a.view, p["align"])
+    if len(_links(ctx.st)) >= CL.LINKS_MAX or sum(1 for q in _links(ctx.st).values() if q["params"]["view"] == a.view) >= CL.LINKS_PER_VIEW:
+        raise DobimError("CONSTRAINT", f"CAD 링크는 프로젝트 {CL.LINKS_MAX}개·뷰마다 {CL.LINKS_PER_VIEW}개까지다", path="/view")
+    h = SimpleNamespace(id=a.new_id)
+    _fresh_id(ctx, h, "cadlink")
+    a.new_id = h.id   # 로그에 새 id 를 적어 재생이 같은 id 를 만들게 한다
+    q = {**p, "view": a.view}
+    _check(q)
+    ctx.put_el(h.id, dict(r, params=q))
+    ctx.rel("annot_of", h.id, a.view, True)
+    st, why, _cad = CL.file_state(ctx.eng.workspace, p)
+    if st != "ok":
+        ctx.warn(f"원본이 {st} 이라 복사본도 그리지 않는다: {limits.clip_chars(why, 100)}")
+    return {"id": h.id, "source": a.id, "view": a.view, "name": q["name"]}
