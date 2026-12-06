@@ -3,6 +3,7 @@
 
 - coords.get        지금 공유 좌표 설정(내부 원점의 동·북·고도, 진북 각, 좌표계 이름)과 진북 방향·좌표축 방향
 - coords.set        설정을 바꾸거나(reset 이면 기본으로) 되돌린다. 요소의 내부 좌표와 모든 계산은 바뀌지 않는다. 프로젝트 위치(위도·경도, W2 쉰 번째 PR)도 여기서 정한다
+                   (십진 도 숫자 외에 도·분·초 글 `37°33'59.4"N` 도 받는다: W2 쉰일곱 번째 PR, 규칙은 coords.parse_dms)
 - coords.transform  내부 좌표 <-> 공유 좌표 변환 질의(점 목록)
 - coords.georef     가져온 외래 IFC 의 지리 참조(IfcMapConversion·TrueNorth·IfcSite 위경도)를 mm·도로 환산해 읽는다(W2 마흔여덟 번째 PR, 읽기만)
 - coords.adopt      외래 IfcMapConversion·IfcSite 위경도를 이 프로젝트의 공유 좌표·위치로 채택한다(외래 값은 파일에 그대로 남는다)
@@ -14,7 +15,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import BeforeValidator, Field, WithJsonSchema, model_validator
 
 from dobim_core import coords as PC
 from dobim_core.commands import A, command, row
@@ -22,8 +23,16 @@ from dobim_core.errors import DobimError
 
 Mm = Annotated[float, Field(allow_inf_nan=False, ge=-PC.LIMIT["east"], le=PC.LIMIT["east"])]
 Angle = Annotated[float, Field(allow_inf_nan=False, ge=-PC.LIMIT["north_angle"], le=PC.LIMIT["north_angle"])]
-Lat = Annotated[float, Field(allow_inf_nan=False, ge=-PC.LATLON_LIMIT["latitude"], le=PC.LATLON_LIMIT["latitude"])]
-Lon = Annotated[float, Field(allow_inf_nan=False, ge=-PC.LATLON_LIMIT["longitude"], le=PC.LATLON_LIMIT["longitude"])]
+def _angle_type(kind: str):
+    """위·경도 인자 형식: 십진 도 숫자(기존) 또는 도·분·초 글(W2 쉰일곱 번째 PR, 37°33'59.4"N). 글은 BeforeValidator 가 십진 도로 바꾼 뒤 기존 숫자 검증(범위·NaN)을 그대로 받는다."""
+    lim = PC.LATLON_LIMIT[kind]
+    return Annotated[float, Field(allow_inf_nan=False, ge=-lim, le=lim), BeforeValidator(PC.deg_input(kind)),
+                     WithJsonSchema({"anyOf": [{"type": "number", "minimum": -lim, "maximum": lim},
+                                               {"type": "string", "maxLength": PC.DMS_TEXT_MAX, "description": "도·분·초 글(예: 37°33'59.4\"N)"}]})]
+
+
+Lat = _angle_type("latitude")
+Lon = _angle_type("longitude")
 POINTS_MAX = 1000
 
 
@@ -66,8 +75,8 @@ class CoordsSet(A):
     elevation: Mm | None = Field(None, description="내부 원점(z=0)의 공유 고도 mm(IfcMapConversion.OrthogonalHeight). 생략하면 그대로")
     north_angle: Angle | None = Field(None, description="진북이 내부 +y 에서 시계방향으로 몇 도 돌아 있는가(-360~360, 대지 site.north_angle 과 같은 규약. IfcGeometricRepresentationContext.TrueNorth 와 IfcMapConversion 의 X 축 방향이 된다). 생략하면 그대로")
     crs: Annotated[str, Field(min_length=0, max_length=PC.CRS_MAX)] | None = Field(None, description=f"좌표계 이름(IfcProjectedCRS.Name, 예: EPSG:5186, 1~{PC.CRS_MAX}자). 빈 글자는 이름을 지운다. 생략하면 그대로")
-    latitude: Lat | None = Field(None, description="프로젝트 위치의 위도(십진 도, 북위 +, -90~90). IFC 내보내기가 IfcSite.RefLatitude 에 싣는다. 경도와 함께 정해야 한다(이미 위치가 있으면 하나만 바꿀 수 있다). 생략하면 그대로")
-    longitude: Lon | None = Field(None, description="프로젝트 위치의 경도(십진 도, 동경 +, -180~180). IFC 내보내기가 IfcSite.RefLongitude 에 싣는다. 생략하면 그대로")
+    latitude: Lat | None = Field(None, description="프로젝트 위치의 위도(십진 도 숫자, 북위 +, -90~90, 또는 도·분·초 글: 37°33'59.4\"N · 37 33 59.4 N · -37°33'59.4\" · 37°33.99'N). 글의 규칙: 반구 N·S 는 앞이나 뒤에 한 번, 부호는 맨 앞(반구와 함께 쓰지 않는다), 분·초는 0 이상 60 미만, 소수는 마지막 성분에만. 저장·출력은 십진 도(소수 12자리). IFC 내보내기가 IfcSite.RefLatitude 에 싣는다. 경도와 함께 정해야 한다(이미 위치가 있으면 하나만 바꿀 수 있다). 생략하면 그대로")
+    longitude: Lon | None = Field(None, description="프로젝트 위치의 경도(십진 도 숫자, 동경 +, -180~180, 또는 도·분·초 글: 126°58'40.6\"E · 126 58 40.6 E, 반구는 E·W). IFC 내보내기가 IfcSite.RefLongitude 에 싣는다. 생략하면 그대로")
     clear_location: bool = Field(False, description="참이면 프로젝트 위치(위도·경도)만 지운다(나머지 공유 좌표는 그대로). latitude·longitude 와 함께 줄 수 없다")
     reset: bool = Field(False, description="참이면 모든 값(위치 포함)을 기본(0·이름 없음·위치 없음)으로 되돌린다. 다른 필드와 함께 줄 수 없다")
 
@@ -89,10 +98,10 @@ class CoordsSet(A):
 
 @command("coords.set", kind="mutation", risk="write", group="project.coords",
          summary="공유 좌표를 바꾼다: 내부 원점의 공유 좌표(동·북·고도 mm)·진북 각·좌표계 이름과 프로젝트 위치(위도·경도 십진 도)(reset 이면 기본으로). 요소의 내부 좌표와 계산은 바뀌지 않고, 좌표 기호(대지에 측량점이 없을 때)와 IFC 내보내기가 이 값을 쓴다. "
-                 "위도·경도는 IFC 대지(IfcSite.RefLatitude·RefLongitude)에 실린다(한국 납품 규칙 KR-IDS-11)",
+                 "위도·경도는 IFC 대지(IfcSite.RefLatitude·RefLongitude)에 실린다(한국 납품 규칙 KR-IDS-11). 위도·경도는 십진 도 숫자 또는 도·분·초 글(37°33'59.4\"N)로 줄 수 있고 저장·출력은 십진 도다",
          args=CoordsSet, since="0.45",
          examples=[{"east": 210000000.0, "north": 450000000.0, "elevation": 35000.0, "north_angle": 12.5, "crs": "EPSG:5186"},
-                   {"latitude": 37.5665, "longitude": 126.978}, {"clear_location": True}, {"reset": True}])
+                   {"latitude": 37.5665, "longitude": 126.978}, {"latitude": "37°33'59.4\"N", "longitude": "126°58'40.6\"E"}, {"clear_location": True}, {"reset": True}])
 def coords_set(ctx, a: CoordsSet):
     old = _current(ctx)
     if a.reset:
