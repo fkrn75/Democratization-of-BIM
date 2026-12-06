@@ -7,6 +7,7 @@
 - cad.list     링크 목록과 원본 상태(ok·missing·stale·error·denied).
 - cad.explode  링크를 2D 작도 요소(선·폴리선·원·문자)로 풀어 뷰 안에서 고칠 수 있게 한다(한 번의 실행 취소 단위).
 - cad.copy_to_view  링크를 다른 뷰로 복사한다(W2 쉰세 번째 PR). 배치(중심 맞춤·오프셋·회전)는 link·set 이 정하고 view.duplicate 의 with_links 가 상세 복제에서 링크를 복사한다(baseline.md 112절).
+- 회전 기준점(W2 쉰일곱 번째 PR, baseline.md 116절): link·set 의 pivot(origin·center·[x, y] 원본 도면 좌표)이 회전의 중심을 고른다. 생략하면 이전과 같다(맞춰진 기준점).
 - 종속 뷰(W2 쉰여섯 번째 PR, baseline.md 115절)는 부모 뷰의 링크를 배치 그대로 이어받아 자기 자르기 안만 선분 단위로 자른 선을 보여 준다(따로 링크하지 않는다). 링크의 clip 은 링크를 둔 뷰 자신의 자르기로 자르고, view.dependent.detach 가 이어받던 링크를 clip 링크로 복사한다. cad.list 는 inherited_by·inherited 로 상속 관계를 알린다.
 모든 변경은 커맨드 로그에 남아 되돌리기·다시하기·병합·IFC 왕복(DoBIM_Defs)을 그대로 탄다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
@@ -38,6 +39,10 @@ EXPLODE_MAX = 2000        # 한 번에 푸는 2D 요소 수 상한
 Unit = Literal["mm", "cm", "dm", "m", "km", "in", "ft", "yd"]
 Align = Literal["internal", "shared", "center"]
 Rotation = Annotated[float, Field(allow_inf_nan=False, ge=-360, le=360)]
+PivotPoint = Annotated[list[Annotated[float, Field(allow_inf_nan=False, ge=-CL.PIVOT_MAX, le=CL.PIVOT_MAX)]], Field(min_length=2, max_length=2, description="[x, y] 원본 도면 좌표(파일 단위, 단위 환산 전)")]
+Pivot = Literal["auto", "origin", "center"] | PivotPoint   # 회전 기준점(W2 쉰일곱 번째 PR): auto = 맞춤 기준점(기본, 이전 동작)
+PIVOT_DESC = ("회전 기준점. auto(기본) = 맞춰진 기준점(internal·shared 는 도면 원점이 놓인 자리, center 는 범위 중심: 이전 동작), origin = 도면 원점, center = 원본 전체 범위의 중심, "
+              "[x, y] = 원본 도면 좌표(파일 단위)의 한 점. 도면 위의 점이라 맞춤·단위·오프셋을 바꿔도 그 점에 붙어 있다. rotation 이 있을 때만 줄 수 있다(회전을 없애면 기준점도 없어진다)")
 LayerList = Annotated[list[Annotated[str, Field(min_length=1, max_length=255)]], Field(max_length=CL.LAYERS_MAX)]
 EXAMPLE_DXF = ("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nWALL\n10\n0\n20\n0\n11\n6000\n21\n0\n0\nENDSEC\n0\nEOF\n")   # 예시·시험용 최소 DXF(직접 만든 것: 층 WALL 의 선 하나, 단위 mm)
 
@@ -106,6 +111,21 @@ def _place(offset, rotation) -> tuple[list | None, float | None]:
     return off, rot
 
 
+def _pivot_of(pivot) -> str | list | None:
+    """회전 기준점 인자를 저장 형식으로: auto·생략은 None(키를 두지 않는다), origin·center 는 그대로, 점은 소수 6자리 [x, y]([0, 0] 은 origin: 정규형)."""
+    if pivot is None or pivot == "auto":
+        return None
+    if isinstance(pivot, str):
+        return pivot
+    pt = [round(float(pivot[0]), 6) + 0.0, round(float(pivot[1]), 6) + 0.0]
+    return pt if any(pt) else "origin"
+
+
+def _pivot_need_rotation() -> DobimError:
+    return DobimError("CONSTRAINT", "회전이 없는 링크에는 회전 기준점을 둘 수 없다(기준점은 회전의 중심이다)", path="/pivot",
+                      hint="rotation 을 0 이 아닌 값으로 함께 주거나, 기준점이 필요 없으면 pivot 을 생략(auto)한다")
+
+
 def _unit_for(cad: cadio.Cad, unit: str | None) -> tuple[str, str]:
     """(단위 이름, 출처). 명시 인자가 우선이고, 없으면 머리 $INSUNITS. 둘 다 못 정하면 CONSTRAINT."""
     name, src, _k = cadio.scale_of(cad, unit)
@@ -121,7 +141,7 @@ def _range_check(cad: cadio.Cad, p: dict, eff) -> list | None:
     """보일 항목의 뷰 좌표 범위(mm). 뷰 좌표 상한(±1e7 mm)을 넘으면 CONSTRAINT: 원점이 멀리 있는 도면은 shared 정렬을 쓰거나 원점 근처로 옮겨 다시 저장한다."""
     box = CL.extents_view(cad, p, eff)
     if box is not None and max(abs(v) for v in box) > CL.COORD_MAX:
-        raise DobimError("CONSTRAINT", f"도면 좌표가 뷰 좌표 상한(±{CL.COORD_MAX:g} mm)을 넘는다(범위 {_round(box, 0)})", path="/align",
+        raise DobimError("CONSTRAINT", f"도면 좌표가 뷰 좌표 상한(±{CL.COORD_MAX:g} mm)을 넘는다(범위 {_round(box, 0)})", path="/pivot" if "pivot" in p else "/align",
                          hint="측량 좌표처럼 원점이 먼 도면은 align=shared(coords.set 으로 공유 좌표를 정해 둔다)로 링크하거나 CAD 에서 원점 근처로 옮겨 다시 저장하세요")
     return None if box is None else _round(box)
 
@@ -195,7 +215,8 @@ class CadLink(A):
     layers: LayerList | None = Field(None, description="보일 층 이름 목록(파일의 층 이름 그대로). 생략하면 파일에서 꺼지거나 동결되지 않은 모든 층")
     name: Name | None = Field(None, description="링크 이름(생략하면 파일 이름). 층 스타일은 이름이 아니라 원본 층 이름으로 정한다(draft.layer.set CAD-<층>)")
     offset: Point2 | None = Field(None, description="오프셋 [x, y] mm(뷰 좌표). 맞춤·회전 뒤에 더한다. 생략하면 0")
-    rotation: Rotation | None = Field(None, description="회전(도, 반시계). 맞춰진 기준점(internal·shared 는 도면 원점이 놓인 자리, center 는 범위 중심) 둘레로 돌린다. 생략하면 0")
+    rotation: Rotation | None = Field(None, description="회전(도, 반시계). 기준점 둘레로 돌린다(기본은 맞춰진 기준점: internal·shared 는 도면 원점이 놓인 자리, center 는 범위 중심. pivot 으로 고른다). 생략하면 0")
+    pivot: Pivot | None = Field(None, description=PIVOT_DESC)
     clip: bool = Field(False, description="참이면 이 링크를 속한 뷰의 자르기(crop) 사각형으로 선분 단위로 잘라 그린다(밖은 버리고 경계에서 자른다). 자르기가 없는 뷰에서는 영향이 없다. 기본은 자르지 않는다(이전 동작)")
 
 
@@ -217,12 +238,14 @@ def _view_gate(ctx, vid: str, align: str) -> None:
 
 @command("cad.link", kind="mutation", risk="write", group="cad",
          summary="뷰에 DXF(ASCII)를 밑그림으로 링크한다(뷰 전용 비 IFC 요소: 경로·해시·단위·정렬·보일 층). 선 데이터는 저장하지 않고 그릴 때 원본에서 읽는다",
-         args=CadLink, since="0.47", examples=[{"view": F.V1, "path": "cad-example.dxf"}, {"view": F.V1, "path": "cad-example.dxf", "align": "center", "offset": [1000, 500], "rotation": 90}])
+         args=CadLink, since="0.47", examples=[{"view": F.V1, "path": "cad-example.dxf"}, {"view": F.V1, "path": "cad-example.dxf", "align": "center", "offset": [1000, 500], "rotation": 90},
+                                               {"view": F.V1, "path": "cad-example.dxf", "rotation": 30, "pivot": [3000, 0]}])
 def cad_link(ctx, a: CadLink):
     """규칙:
     - 도면 단위는 unit 인자 > 머리 $INSUNITS 순이다. 둘 다 없으면 거절(CONSTRAINT)하고 unit 을 요구한다. 내부 mm 로 환산해 그린다
     - align=internal 은 도면 원점 = 내부 원점, shared 는 도면 좌표를 공유 좌표(coords.set)로 보고 내부 좌표로 바꾼다(평면·배치도만), center 는 원본 전체 범위의 중심을 뷰 원점에 놓는다
-    - 배치 순서는 원본 -> 맞춤 -> 회전(rotation, 맞춰진 기준점 둘레) -> 오프셋(offset, 뷰 좌표 mm)이다. 둘 다 생략한 링크는 이전과 같다(저장 행에 키가 없다)
+    - 배치 순서는 원본 -> 맞춤 -> 회전(rotation, 기준점 둘레) -> 오프셋(offset, 뷰 좌표 mm)이다. 모두 생략한 링크는 이전과 같다(저장 행에 키가 없다)
+    - 회전 기준점 pivot(W2 쉰일곱 번째 PR): 생략·auto 는 맞춰진 기준점, origin 은 도면 원점, center 는 원본 범위의 중심, [x, y] 는 원본 도면 좌표(파일 단위) 한 점. 회전(rotation)이 있어야 줄 수 있다
     - 종속 뷰는 부모 뷰의 링크를 배치 그대로 이어받아 자기 자르기 안만 보인다(링크를 따로 둘 필요가 없다). clip=true 는 링크를 둔 뷰 자신의 자르기로 자른다
     - 뷰 좌표가 ±1e7 mm 를 넘는 도면은 거절한다. 읽지 못한 엔티티가 있으면 경고한다(cad.inspect 로 이유 확인)
     - 그릴 때 원본이 없거나(missing)·바뀌었거나(stale: cad.reload 로 맞춘다)·못 읽으면(error) 그 링크를 그리지 않고 도면 내보내기가 경고한다"""
@@ -246,6 +269,11 @@ def cad_link(ctx, a: CadLink):
         p["offset"] = off
     if rot is not None:
         p["rotation"] = rot
+    piv = _pivot_of(a.pivot)
+    if piv is not None:
+        if rot is None:
+            raise _pivot_need_rotation()
+        p["pivot"] = piv
     if a.clip:
         p["clip"] = True
     _check(p)
@@ -259,7 +287,7 @@ def cad_link(ctx, a: CadLink):
         ctx.warn("보일 항목이 없다(층이 모두 꺼져 있거나 고른 층에 읽을 수 있는 엔티티가 없다)")
     return {"id": a.id, "name": p["name"], "view": a.view, "path": rel, "unit": unit, "unit_source": src, "align": a.align, "sha256": cad.sha256,
             "layers": {"visible": len({pr[1] for pr in cad.prims if CL.layer_visible(cad, p, pr[1])}), "total": len(cad.layers)}, "prims": vis, "extents_mm": box,
-            **({"offset": off} if off is not None else {}), **({"rotation": rot} if rot is not None else {}), **({"clip": True} if a.clip else {})}
+            **({"offset": off} if off is not None else {}), **({"rotation": rot} if rot is not None else {}), **({"pivot": piv} if piv is not None else {}), **({"clip": True} if a.clip else {})}
 
 
 # ================================================================ cad.reload
@@ -310,7 +338,8 @@ class CadSet(A):
     all_layers: bool = Field(False, description="참이면 층 고르기를 풀어 파일에서 켜진 모든 층을 보인다")
     name: Name | None = Field(None, description="새 링크 이름")
     offset: Point2 | None = Field(None, description="새 오프셋 [x, y] mm(뷰 좌표). [0, 0] 이면 오프셋을 없앤다")
-    rotation: Rotation | None = Field(None, description="새 회전(도, 반시계, 맞춰진 기준점 둘레). 0 이면 회전을 없앤다")
+    rotation: Rotation | None = Field(None, description="새 회전(도, 반시계, 기준점 둘레). 0 이면 회전을 없앤다(회전 기준점도 함께 없어진다)")
+    pivot: Pivot | None = Field(None, description=PIVOT_DESC + ". 주지 않으면 그대로, auto 를 주면 맞춤 기준점으로 되돌린다")
     clip: bool | None = Field(None, description="true 면 링크를 속한 뷰의 자르기 사각형으로 선분 단위로 잘라 그린다, false 면 자르지 않는다(키를 없앤다). 생략하면 그대로")
 
     @model_validator(mode="after")
@@ -321,8 +350,9 @@ class CadSet(A):
 
 
 @command("cad.set", kind="mutation", risk="write", group="cad",
-         summary="CAD 링크의 도면 단위·맞춤(internal·shared·center)·오프셋·회전·보일 층(레이어 보이기)·자르기(clip)·이름을 바꾼다. 층 이름은 원본 파일에 있어야 한다",
-         args=CadSet, since="0.47", examples=[{"id": F.CL1, "layers": ["WALL"]}, {"id": F.CL1, "align": "center", "offset": [1000, 0], "rotation": 30}, {"id": F.CL1, "clip": True}])
+         summary="CAD 링크의 도면 단위·맞춤(internal·shared·center)·오프셋·회전과 회전 기준점(pivot: origin·center·[x, y])·보일 층(레이어 보이기)·자르기(clip)·이름을 바꾼다. 층 이름은 원본 파일에 있어야 한다",
+         args=CadSet, since="0.47", examples=[{"id": F.CL1, "layers": ["WALL"]}, {"id": F.CL1, "align": "center", "offset": [1000, 0], "rotation": 30}, {"id": F.CL1, "clip": True},
+                                              {"id": F.CL1, "rotation": 45, "pivot": "center"}])
 def cad_set(ctx, a: CadSet):
     r = _link(ctx, a.id)
     p = dict(r["params"])
@@ -347,8 +377,18 @@ def cad_set(ctx, a: CadSet):
             p.pop("rotation", None)
             if rot is not None:
                 p["rotation"] = rot
+    if a.pivot is not None or a.rotation is not None:   # 회전 기준점: 주지 않으면 그대로, auto 는 키를 지운다, 회전이 없으면 기준점도 없다(정규형)
+        piv = _pivot_of(a.pivot)
+        if a.pivot is not None:
+            p.pop("pivot", None)
+            if piv is not None:
+                p["pivot"] = piv
+        if "pivot" in p and "rotation" not in p:
+            if piv is not None:
+                raise _pivot_need_rotation()
+            p.pop("pivot")   # 회전을 없애면 기준점도 함께 없앤다
     cad = None
-    if a.layers is not None or a.align is not None or a.unit is not None or a.offset is not None or a.rotation is not None:
+    if a.layers is not None or a.align is not None or a.unit is not None or a.offset is not None or a.rotation is not None or a.pivot is not None:
         st, why, cad = CL.file_state(ctx.eng.workspace, p)
         if cad is None and a.layers is not None:
             raise DobimError("CONSTRAINT", f"원본을 읽을 수 없어 층 이름을 확인할 수 없다: {why}", path="/layers", hint="cad.reload 로 원본을 먼저 맞추세요")
@@ -360,7 +400,8 @@ def cad_set(ctx, a: CadSet):
     box = _range_check(cad, p, _eff(ctx.st)) if cad is not None else None
     ctx.put_el(a.id, dict(r, params=p))
     return {"id": a.id, "name": p["name"], "unit": p["unit"], "align": p["align"], "layers": p.get("layers"), "extents_mm": box,
-            **({"offset": p["offset"]} if "offset" in p else {}), **({"rotation": p["rotation"]} if "rotation" in p else {}), **({"clip": True} if "clip" in p else {})}
+            **({"offset": p["offset"]} if "offset" in p else {}), **({"rotation": p["rotation"]} if "rotation" in p else {}), **({"pivot": p["pivot"]} if "pivot" in p else {}),
+            **({"clip": True} if "clip" in p else {})}
 
 
 # ================================================================ cad.unlink
@@ -408,6 +449,8 @@ def cad_list(ctx, a: CadList):
             item["offset"] = p["offset"]
         if "rotation" in p:
             item["rotation"] = p["rotation"]
+        if "pivot" in p:
+            item["pivot"] = p["pivot"]
         if "clip" in p:
             item["clip"] = True
         if p["view"] in heirs:
@@ -416,6 +459,9 @@ def cad_list(ctx, a: CadList):
             item["prims"] = sum(1 for pr in cad.prims if CL.layer_visible(cad, p, pr[1]))
             if placed:
                 item["extents_mm"] = _round(CL.extents_view(cad, p, _eff(ctx.st)))
+            if "pivot" in p:   # 회전 기준점이 뷰에서 놓인 자리(mm, 오프셋 포함): 회전해도 움직이지 않는 점
+                f, _rot = CL.mapper(p, _eff(ctx.st) if p["align"] == "shared" else None, cad)
+                item["pivot_view"] = _round(list(f(*CL.pivot_point(p, cad))))
         rows.append(item)
     shown, cut = _fit(rows, base={"total": len(ids), **({"inherited": inherited} if inherited else {})}, cursor_of=lambda k: _enc_cursor(ids[start + k]))
     more = start + len(shown) < len(ids)

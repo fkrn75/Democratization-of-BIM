@@ -5,6 +5,7 @@ Revit 의 공유 좌표는 모델의 내부 원점이 측량(공유) 좌표계�
 요소의 내부 좌표는 바뀌지 않고, 표고·좌표 표시와 내보내기 좌표계(IFC)가 이 값을 쓴다. 이 모듈은 저장 규약·값 검사·좌표 변환(순수 계산)을 맡는다.
 명령은 commands_coords.py, IFC 에 싣는 일은 ifc_georef.py. ifcopenshell·파일·시각·난수를 쓰지 않는다.
 외래 IFC 의 IfcSite 위경도(도·분·초·백만분초 정수 목록) <-> 십진 도 변환(dms_to_deg·deg_to_dms)도 여기 둔다(W2 마흔여덟 번째 PR).
+위경도 입력 편의(W2 쉰일곱 번째 PR): 도·분·초 글(`37°33'59.4"N`)을 십진 도로 읽는 parse_dms. 저장·출력은 그대로 십진 도다(설계는 baseline.md 116절).
 프로젝트 위치(위도·경도, W2 쉰 번째 PR): 선택 키 latitude·longitude(십진 도, 둘이 함께 있거나 함께 없다)를 같은 행에 더한다. 0 도도 올바른 값(적도·본초 자오선)이라
 다른 숫자 필드와 달리 0.0 도 저장한다(없음 = 키 없음). IFC 내보내기는 IfcSite.RefLatitude·RefLongitude 에 싣는다(ifc_georef.py).
 
@@ -24,6 +25,8 @@ Revit 의 공유 좌표는 모델의 내부 원점이 측량(공유) 좌표계�
 from __future__ import annotations
 
 import hashlib
+import re
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from math import cos, isfinite, radians, sin
 
 NAME = "coords"
@@ -185,6 +188,99 @@ def dms_matches(parts, deg: float, limit: int) -> bool:
         return abs(dms_to_deg(parts, limit) - deg) <= LATLON_TOL
     except ValueError:
         return False
+
+
+# ================================================================ 도·분·초 글 입력 (W2 쉰일곱 번째 PR, baseline.md 116절)
+DMS_TEXT_MAX = 64      # 도·분·초 글 길이 상한
+DMS_DECIMALS = 12      # 환산 결과의 소수 자리(도). dms_to_deg 와 같다(1e-12 도 = 약 0.1 마이크로미터)
+_HEMI = {"latitude": "NS", "longitude": "EW"}
+_DMS_NAME = {"latitude": "위도", "longitude": "경도"}
+_DMS_TOKEN = re.compile(r"(\d+(?:\.\d+)?)[ \t]*(°|º|˚|''|′′|’’|'|′|’|\"|″|”)?", re.ASCII)   # 수 + 선택 기호(도 °º˚, 분 '′’, 초 "″” 또는 '' ′′ ’’)
+_DMS_MARK_KIND = {"°": 0, "º": 0, "˚": 0, "'": 1, "′": 1, "’": 1, '"': 2, "″": 2, "”": 2, "''": 2, "′′": 2, "’’": 2}
+_DMS_KIND_NAME = ("도(°)", "분(')", "초(\")")
+
+
+def plain_number_text(v: str) -> bool:
+    """글이 십진 도 숫자 글자인가(파이썬 float() 가 읽는 글). 그렇다면 도·분·초로 풀지 않고 기존 숫자 검증에 그대로 맡긴다(숫자 입력의 결과를 바꾸지 않으려고)."""
+    try:
+        float(v.strip())
+    except ValueError:
+        return False
+    return True
+
+
+def parse_dms(text: str, kind: str) -> float:
+    """도·분·초 글 -> 십진 도(소수 DMS_DECIMALS 자리). kind = latitude | longitude. 잘못된 글은 무엇이 틀렸는지 적은 ValueError.
+    받는 형식: [반구] [부호] 도 [분 [초]] [반구] — 반구 문자(위도 N·S, 경도 E·W, 대소문자 무관)는 앞이나 뒤에 한 번, 부호(+·-·−)는 맨 앞에 한 번이다.
+    성분 사이는 공백·콜론·기호(도 °º˚, 분 '′’, 초 "″” 또는 '' ′′ ’’)로 가른다. 기호는 있어도 없어도 되지만 있으면 그 자리(도·분·초 순서)의 기호여야 한다.
+    소수는 마지막 성분에만 쓴다. 분·초는 0 이상 60 미만, 전체는 위도 90·경도 180 도 이하. 반구 문자와 부호는 함께 쓸 수 없다(`-37 S` 는 모호해서 거절).
+    환산은 십진 정확 계산(Decimal)으로 도 + 분/60 + 초/3600 을 소수 12자리에서 반올림하므로, 십진 도로 정확히 떨어지는 글(37°33'59.4" = 37.5665)은 그 십진 숫자를 입력한 것과 같은 실수가 된다."""
+    name = _DMS_NAME[kind]
+    limit = LATLON_LIMIT[kind]
+    if len(text) > DMS_TEXT_MAX:
+        raise ValueError(f"{name} 글이 {DMS_TEXT_MAX}자를 넘는다")
+
+    def bad(why: str) -> ValueError:
+        return ValueError(f"{name} {text!r} 를 읽을 수 없다: {why}")
+    s = text.strip().replace("−", "-")
+    if not s:
+        raise bad("값이 없다")
+    hemi = None
+    if s[0].isascii() and s[0].isalpha():
+        hemi, s = s[0], s[1:].strip()
+    if s and s[-1].isascii() and s[-1].isalpha():
+        if hemi is not None:
+            raise bad("반구 문자가 앞뒤에 둘 다 있다(한 번만)")
+        hemi, s = s[-1], s[:-1].strip()
+    if hemi is not None and hemi.upper() not in _HEMI[kind]:
+        raise bad(f"반구 문자 {hemi!r} 는 {name}에 쓸 수 없다({name}는 {' · '.join(_HEMI[kind])})")
+    neg = False
+    if s[:1] in ("+", "-"):
+        if hemi is not None:
+            raise bad("부호와 반구 문자를 함께 쓸 수 없다(남위·서경은 부호 없이 S·W, 또는 반구 문자 없이 부호 -)")
+        neg, s = s[0] == "-", s[1:].lstrip()
+    elif hemi is not None:
+        neg = hemi.upper() in ("S", "W")
+    toks, pos = [], 0
+    while True:
+        while pos < len(s) and s[pos] in " \t:":
+            pos += 1
+        if pos >= len(s):
+            break
+        m = _DMS_TOKEN.match(s, pos)
+        if m is None:
+            raise bad(f"{pos + 1}번째 글자 {s[pos]!r} 를 읽을 수 없다(숫자·공백·콜론·°'\" 기호·반구 문자만)")
+        toks.append((m.group(1), None if m.group(2) is None else _DMS_MARK_KIND[m.group(2)], m.group(2)))
+        pos = m.end()
+    if not toks:
+        raise bad("도 값이 없다")
+    if len(toks) > 3:
+        raise bad("성분이 도·분·초 3개를 넘는다")
+    for i, (num, mk, raw) in enumerate(toks):
+        if mk is not None and mk != i:
+            raise bad(f"{i + 1}번째 성분은 {_DMS_KIND_NAME[i]} 자리인데 {raw} 기호가 붙었다(도 °, 분 ', 초 \" 순서)")
+        if "." in num and i != len(toks) - 1:
+            raise bad("소수는 마지막 성분(도·분·초 중 가장 작은 단위)에만 쓴다")
+    with localcontext() as c:
+        c.prec = 60
+        parts = [Decimal(t[0]) for t in toks]
+        for i in (1, 2):
+            if i < len(parts) and parts[i] >= 60:
+                raise bad(f"{'분은' if i == 1 else '초는'} 60 미만이어야 한다({toks[i][0]})")
+        total = parts[0] + (parts[1] / 60 if len(parts) > 1 else 0) + (parts[2] / 3600 if len(parts) > 2 else 0)
+        if total > Decimal(limit):
+            raise bad(f"절댓값이 {limit:g} 도를 넘는다")
+        deg = float(total.quantize(Decimal(1).scaleb(-DMS_DECIMALS), rounding=ROUND_HALF_EVEN))
+    return (-deg if neg else deg) + 0.0   # -0.0 은 0.0 으로
+
+
+def deg_input(kind: str):
+    """pydantic BeforeValidator: 글 입력 중 십진 도 숫자 글이 아닌 것은 도·분·초로 읽어 십진 도(float)로, 그 밖의 값(숫자·숫자 글)은 그대로 둔다."""
+    def conv(v):
+        if isinstance(v, str) and not plain_number_text(v):
+            return parse_dms(v, kind)
+        return v
+    return conv
 
 
 def true_north(angle: float) -> tuple[float, float]:

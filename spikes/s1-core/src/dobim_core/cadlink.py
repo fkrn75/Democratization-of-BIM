@@ -4,8 +4,10 @@
 링크는 한 뷰에 속한 비 IFC 의도 요소다(관계 annot_of, 정의는 DoBIM_Defs 로 IFC 를 왕복한다). 선 데이터는 저장하지 않고 그릴 때 원본 파일에서 읽는다:
     params = {"name", "view", "path"(작업 폴더 기준 상대 경로, / 구분), "sha256"(링크·다시 읽기 때 원본 바이트의 해시), "bytes", "unit"(mm 환산 이름),
               "align"(internal | shared | center), "rev"(다시 읽기 횟수 + 1: 값이 바뀌어야 그림 질의가 파일 상태를 다시 본다), "layers"?(보일 층 이름, 없으면 켜진 층 전부),
-              "offset"?([x, y] mm, 0 이 아닐 때만), "rotation"?(도 0 < r < 360, 0 이 아닐 때만), "clip"?(참일 때만: 속한 뷰의 자르기 사각형으로 선분 단위로 자른다)}
-배치(W2 쉰세 번째 PR): 원본 좌표 -> 맞춤(internal·shared·center) -> 회전(맞춰진 기준점 둘레, 반시계) -> 오프셋(뷰 좌표 mm) 순이다. offset·rotation 키가 없으면 이전과 같다.
+              "offset"?([x, y] mm, 0 이 아닐 때만), "rotation"?(도 0 < r < 360, 0 이 아닐 때만), "clip"?(참일 때만: 속한 뷰의 자르기 사각형으로 선분 단위로 자른다),
+              "pivot"?(회전 기준점: "origin" | "center" | [x, y] 원본 도면 좌표. rotation 이 있을 때만, 없으면 맞춤 기준점)}
+배치(W2 쉰세 번째 PR): 원본 좌표 -> 맞춤(internal·shared·center) -> 회전(기준점 둘레, 반시계) -> 오프셋(뷰 좌표 mm) 순이다. offset·rotation·pivot 키가 없으면 이전과 같다.
+회전 기준점(W2 쉰일곱 번째 PR, baseline.md 116절): pivot 이 없으면 맞춰진 기준점(internal·shared 는 도면 원점이 놓인 자리, center 는 범위 중심)이고, "origin" 은 도면 원점, "center" 는 원본 전체 범위의 중심, [x, y] 는 원본 도면 좌표(파일 단위)의 한 점이다. 기준점은 도면 위의 한 점이라 맞춤·단위·오프셋을 바꿔도 그 점에 붙어 있다.
 종속 뷰(W2 쉰여섯 번째 PR): 종속 뷰는 부모 뷰의 링크를 (배치 그대로) 이어받아 자기 자르기 안만 보인다(clip_items). 링크 선은 저장하지 않으므로 부모 링크를 고치면 따라간다.
 그림 항목은 2D 작도(drafting.py)와 같은 모양이다. 층 이름은 `CAD-<원본 층 이름>` 이라 draft.layer.set 으로 층별 선 굵기·선종류·색을 덮어쓸 수 있다.
 파일 상태가 ok 가 아니면(없음·해시 다름·못 읽음·작업 폴더 밖) 그리지 않는다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
@@ -32,6 +34,8 @@ LAYERS_MAX = 100          # 고른 층 수 상한(정의 텍스트 상한 안에
 LINKS_PER_VIEW = 32
 LINKS_MAX = 256
 COORD_MAX = 1e7           # 뷰 좌표 상한 mm(kinds.DRAFT_COORD_MAX 와 같다)
+PIVOTS = ("origin", "center")   # 회전 기준점의 이름(W2 쉰일곱 번째 PR): 도면 원점·원본 전체 범위의 중심. 점은 [x, y](원본 도면 좌표)
+PIVOT_MAX = 1e12          # 점 기준점의 절댓값 상한(원본 도면 단위. 공유 좌표 값 coords.LIMIT 와 같은 크기)
 PARAMS_CHARS_MAX = 12000
 DEF_ESC_MAX = 16254       # IFC 정의 텍스트(viewdefs.canon 은 한글을 \uXXXX 6자로 쓴다)가 정의 상한(16,384자) 안에 들도록 같은 params 를 ASCII 이스케이프로 센 상한 = 16,384 - 정의 감싸개 126자 - 여유 4(W2 쉰세 번째 PR: 한글 층 이름이 12,000자 안이어도 IFC 왕복이 막히던 틈. 시험이 viewdefs.MAX_DEF_CHARS 와 맞는지 본다)
 NAME_MAX = 64
@@ -68,7 +72,7 @@ def params_error(p) -> str | None:
     """cadlink 행 params 의 문제(없으면 None). 선택 키 layers 는 층 이름의 정렬된 중복 없는 목록이다(정규형).
     선택 키 offset([x, y] mm, ±COORD_MAX 안, 둘 다 0 이면 키를 두지 않는다)·rotation(도, 0 < r < 360, 0 이면 키를 두지 않는다)·clip(참일 때만)도 정규형이다."""
     req = {"name", "view", "path", "sha256", "bytes", "unit", "align", "rev"}
-    if not isinstance(p, dict) or req - set(p) or set(p) - req - {"layers", "offset", "rotation", "clip"}:
+    if not isinstance(p, dict) or req - set(p) or set(p) - req - {"layers", "offset", "rotation", "clip", "pivot"}:
         return "cadlink 의 파라미터 키가 다르다"
     if not (isinstance(p["name"], str) and 1 <= len(p["name"]) <= NAME_MAX and "\x00" not in p["name"]):
         return "cadlink.name 이 올바르지 않다"
@@ -100,6 +104,15 @@ def params_error(p) -> str | None:
             return "cadlink.rotation 은 도(0 초과 360 미만, 0 이면 키를 두지 않는다)다"
     if "clip" in p and p["clip"] is not True:
         return "cadlink.clip 은 참일 때만 키를 둔다(거짓이면 키를 두지 않는다)"
+    if "pivot" in p:
+        v = p["pivot"]
+        if "rotation" not in p:
+            return "cadlink.pivot 은 rotation 이 있을 때만 둔다(회전이 없으면 기준점이 뜻이 없다: 키를 두지 않는다)"
+        if isinstance(v, list):
+            if not (len(v) == 2 and all(_num(x) and abs(x) <= PIVOT_MAX for x in v)) or not any(v):
+                return f"cadlink.pivot 점은 [x, y](원본 도면 좌표, ±{PIVOT_MAX:g} 안, [0, 0] 은 \"origin\" 으로 둔다)다"
+        elif not isinstance(v, str) or v not in PIVOTS:
+            return "cadlink.pivot 은 origin · center · [x, y] 다(맞춤 기준점이면 키를 두지 않는다)"
     if len(json.dumps(p, sort_keys=True, ensure_ascii=False, separators=(",", ":"))) > PARAMS_CHARS_MAX:
         return "CAD 링크의 정의가 너무 크다"
     if len(json.dumps(p, sort_keys=True, ensure_ascii=True, separators=(",", ":"))) > DEF_ESC_MAX:
@@ -134,12 +147,29 @@ def file_state(workspace, p: dict, fresh: bool = False):
 
 
 # ================================================================ 변환·그림 항목
+def pivot_point(p: dict, cad: "cadio.Cad | None") -> tuple[float, float] | None:
+    """회전 기준점 pivot 이 가리키는 원본 도면 좌표(파일 단위) 한 점. pivot 키가 없으면 None(= 맞춰진 기준점).
+    origin 은 도면 원점, center 는 원본 전체 범위(cad.extents)의 중심(범위가 없으면 원점), 점 [x, y] 는 그 좌표다."""
+    pv = p.get("pivot")
+    if pv is None:
+        return None
+    if pv == "origin":
+        return 0.0, 0.0
+    if pv == "center":
+        if cad is not None and cad.extents is not None:
+            x0, y0, x1, y1 = cad.extents
+            return (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        return 0.0, 0.0
+    return float(pv[0]), float(pv[1])
+
+
 def mapper(p: dict, eff: dict | None, cad: "cadio.Cad | None" = None):
     """원래 도면 좌표 -> 뷰 좌표(mm)와 글에 더할 회전각(도). 순서: 원본 -> 맞춤 -> 회전 -> 오프셋(baseline.md 112절).
     맞춤: internal 은 단위 환산만, shared 는 공유 좌표(E, N) 를 내부 좌표로(coords.to_internal 과 같은 식),
     center 는 원본 전체 범위(cad.extents)의 중심을 뷰 원점에 놓는다(보일 층과 무관: 층을 껐다 켜도 도면이 움직이지 않는다).
-    회전(rotation, 반시계 도)은 맞춰진 기준점 둘레다: internal·shared 는 도면 원점이 놓인 자리, center 는 범위 중심(= 원점). 오프셋(offset)은 뷰 좌표 mm 로 마지막에 더한다.
-    offset·rotation 이 없으면 계산식이 이전과 같아 결과 바이트가 같다."""
+    회전(rotation, 반시계 도)은 기준점 둘레다: pivot 이 없으면 맞춰진 기준점(internal·shared 는 도면 원점이 놓인 자리, center 는 범위 중심(= 원점)),
+    pivot 이 있으면 그 도면 점(origin·center·[x, y])이 맞춤으로 놓인 자리(W2 쉰일곱 번째 PR, baseline.md 116절). 오프셋(offset)은 뷰 좌표 mm 로 마지막에 더한다.
+    offset·rotation·pivot 이 없으면 계산식이 이전과 같아 결과 바이트가 같다."""
     k = cadio.UNIT_MM[p["unit"]]
     rot = 0.0
     ax = ay = 0.0   # 회전 기준점(맞춘 뒤의 좌표)
@@ -164,6 +194,9 @@ def mapper(p: dict, eff: dict | None, cad: "cadio.Cad | None" = None):
     th, off = p.get("rotation"), p.get("offset")
     if not th and not off:
         return f0, rot
+    ps = pivot_point(p, cad) if th else None   # 회전이 있을 때만 기준점을 바꾼다(정의 검사도 회전 없는 pivot 을 거절한다)
+    if ps is not None:
+        ax, ay = f0(*ps)
     rc, rs = PC.axes(th) if th else (1.0, 0.0)   # 맞춤의 c, s(진북 각)와 이름을 겹치지 않는다: f0 가 늦게 묶인 변수를 읽는다
     ox, oy = (float(off[0]), float(off[1])) if off else (0.0, 0.0)
 
