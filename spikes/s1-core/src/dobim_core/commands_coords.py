@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """공유 좌표·기준점 커맨드 (W2 마흔다섯 번째 PR, COL-06). 저장 규약·좌표 변환은 coords.py, IFC 에 싣는 일은 ifc_georef.py, 설계는 baseline.md 104절.
 
-- coords.get        지금 공유 좌표 설정(내부 원점의 동·북·고도, 진북 각, 좌표계 이름)과 진북 방향·좌표축 방향
+- coords.get        지금 공유 좌표 설정(내부 원점의 동·북·고도, 진북 각, 좌표계 이름)과 진북 방향·좌표축 방향. dms=true 면 위경도를 도·분·초 글로도 돌려준다(W2 쉰여덟 번째 PR)
 - coords.set        설정을 바꾸거나(reset 이면 기본으로) 되돌린다. 요소의 내부 좌표와 모든 계산은 바뀌지 않는다. 프로젝트 위치(위도·경도, W2 쉰 번째 PR)도 여기서 정한다
                    (십진 도 숫자 외에 도·분·초 글 `37°33'59.4"N` 도 받는다: W2 쉰일곱 번째 PR, 규칙은 coords.parse_dms)
 - coords.transform  내부 좌표 <-> 공유 좌표 변환 질의(점 목록)
@@ -57,15 +57,19 @@ def _view(params, ctx=None) -> dict:
 
 
 class CoordsGet(A):
-    pass
+    dms: bool = Field(False, description="참이면 프로젝트 위치(위도·경도)를 도·분·초 글로도 돌려준다(latitude_dms·longitude_dms: 예 37°33'59.4\"N, 위치가 없으면 null). 십진 도 latitude·longitude 는 그대로다. 글은 coords.set 이 그대로 읽는다(초는 소수 10자리까지, 끝의 0 은 뗀다)")
 
 
 @command("coords.get", kind="query", risk="read", group="project.coords",
-         summary="공유 좌표 설정: 내부 원점(0,0,0)의 공유 좌표(동·북·고도 mm), 진북 각(도, 내부 +y 에서 시계방향), 좌표계 이름과 진북·동쪽 방향. 설정하지 않았으면 모두 0(내부 좌표 = 공유 좌표)",
-         args=CoordsGet, idempotent=True, since="0.45", examples=[{}])
+         summary="공유 좌표 설정: 내부 원점(0,0,0)의 공유 좌표(동·북·고도 mm), 진북 각(도, 내부 +y 에서 시계방향), 좌표계 이름과 진북·동쪽 방향. 설정하지 않았으면 모두 0(내부 좌표 = 공유 좌표). dms=true 면 위경도를 도·분·초 글로도 돌려준다",
+         args=CoordsGet, idempotent=True, since="0.45", examples=[{}, {"dms": True}])
 def coords_get(ctx, a: CoordsGet):
     # external = 가져온 파일에 외부 IfcMapConversion 이 있어 DoBIM 이 건드리지 않는다(coords.set 거절, 내보내기에서 그대로 남는다)
-    return {**_view(_current(ctx)), "external": bool(ctx.eng.has_base and ctx.eng.ifc.georef_foreign())}
+    out = {**_view(_current(ctx)), "external": bool(ctx.eng.has_base and ctx.eng.ifc.georef_foreign())}
+    if a.dms:   # 선택 인자를 줄 때만 키를 더한다(기본 응답은 이전과 같다). 도·분·초 글은 십진 도에서 만든다(저장은 십진 도 하나)
+        for k in PC.LATLON:
+            out[f"{k}_dms"] = None if out[k] is None else PC.format_dms(out[k], k)
+    return out
 
 
 class CoordsSet(A):

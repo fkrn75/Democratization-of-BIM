@@ -6,6 +6,7 @@ Revit 의 공유 좌표는 모델의 내부 원점이 측량(공유) 좌표계�
 명령은 commands_coords.py, IFC 에 싣는 일은 ifc_georef.py. ifcopenshell·파일·시각·난수를 쓰지 않는다.
 외래 IFC 의 IfcSite 위경도(도·분·초·백만분초 정수 목록) <-> 십진 도 변환(dms_to_deg·deg_to_dms)도 여기 둔다(W2 마흔여덟 번째 PR).
 위경도 입력 편의(W2 쉰일곱 번째 PR): 도·분·초 글(`37°33'59.4"N`)을 십진 도로 읽는 parse_dms. 저장·출력은 그대로 십진 도다(설계는 baseline.md 116절).
+출력 편의(W2 쉰여덟 번째 PR): coords.get 이 선택 인자 dms 로 같은 글을 돌려주도록 십진 도 -> 도·분·초 글 format_dms 를 둔다(parse_dms 의 역, 117절).
 프로젝트 위치(위도·경도, W2 쉰 번째 PR): 선택 키 latitude·longitude(십진 도, 둘이 함께 있거나 함께 없다)를 같은 행에 더한다. 0 도도 올바른 값(적도·본초 자오선)이라
 다른 숫자 필드와 달리 0.0 도 저장한다(없음 = 키 없음). IFC 내보내기는 IfcSite.RefLatitude·RefLongitude 에 싣는다(ifc_georef.py).
 
@@ -281,6 +282,28 @@ def deg_input(kind: str):
             return parse_dms(v, kind)
         return v
     return conv
+
+
+DMS_OUT_DECIMALS = 10   # 도·분·초 글의 초 소수 자리. 1e-10 초 = 2.8e-14 도라 12자리 십진 도(저장 규약)를 parse_dms 가 그대로 되읽는다
+
+
+def format_dms(deg: float, kind: str) -> str:
+    """십진 도 -> 도·분·초 글 `37°33'59.4"N`(W2 쉰여덟 번째 PR, baseline.md 117절). kind = latitude | longitude. parse_dms 의 역이다:
+    parse_dms(format_dms(x, kind), kind) == x (x 는 소수 12자리 이내의 십진 도, 위도 90·경도 180 이하).
+    부호는 반구 문자로(위도 N·S, 경도 E·W; 0 도는 N·E), 초는 소수 10자리까지 십진 계산으로 반올림해 끝의 0 을 뗀다(59.4, 0, 12.3456789).
+    초가 60 으로 반올림되면 분·도로 올린다(전체 초를 먼저 반올림한 뒤 나눈다). 위·경도 한계를 넘는 값은 ValueError."""
+    if not isfinite(deg) or abs(deg) > LATLON_LIMIT[kind]:
+        raise ValueError(f"{_DMS_NAME[kind]} {deg!r} 가 범위({LATLON_LIMIT[kind]:g} 도)를 벗어났다")
+    with localcontext() as c:
+        c.prec = 60
+        secs = (Decimal(repr(round(abs(deg), 12))) * 3600).quantize(Decimal(1).scaleb(-DMS_OUT_DECIMALS), rounding=ROUND_HALF_EVEN)
+        d, rest = divmod(secs, Decimal(3600))
+        m, s = divmod(rest, Decimal(60))
+    st = format(s, "f")
+    if "." in st:
+        st = st.rstrip("0").rstrip(".")
+    hemi = _HEMI[kind][1] if deg < 0 and secs != 0 else _HEMI[kind][0]
+    return f"{int(d)}°{int(m)}'{st}\"{hemi}"
 
 
 def true_north(angle: float) -> tuple[float, float]:
