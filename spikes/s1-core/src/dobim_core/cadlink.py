@@ -9,6 +9,7 @@
 배치(W2 쉰세 번째 PR): 원본 좌표 -> 맞춤(internal·shared·center) -> 회전(기준점 둘레, 반시계) -> 오프셋(뷰 좌표 mm) 순이다. offset·rotation·pivot 키가 없으면 이전과 같다.
 회전 기준점(W2 쉰일곱 번째 PR, baseline.md 116절): pivot 이 없으면 맞춰진 기준점(internal·shared 는 도면 원점이 놓인 자리, center 는 범위 중심)이고, "origin" 은 도면 원점, "center" 는 원본 전체 범위의 중심, [x, y] 는 원본 도면 좌표(파일 단위)의 한 점이다. 기준점은 도면 위의 한 점이라 맞춤·단위·오프셋을 바꿔도 그 점에 붙어 있다.
 종속 뷰(W2 쉰여섯 번째 PR): 종속 뷰는 부모 뷰의 링크를 (배치 그대로) 이어받아 자기 자르기 안만 보인다(clip_items). 링크 선은 저장하지 않으므로 부모 링크를 고치면 따라간다.
+같은 링크를 종속 뷰에 직접 또 두면 같은 선이 두 번 그려진다: duplicate_map·view_duplicates 가 그런 중복을 찾아 알린다(W2 쉰여덟 번째 PR, 117절. 그림은 바꾸지 않는다).
 그림 항목은 2D 작도(drafting.py)와 같은 모양이다. 층 이름은 `CAD-<원본 층 이름>` 이라 draft.layer.set 으로 층별 선 굵기·선종류·색을 덮어쓸 수 있다.
 파일 상태가 ok 가 아니면(없음·해시 다름·못 읽음·작업 폴더 밖) 그리지 않는다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
@@ -406,3 +407,69 @@ def copy_links(ctx, src: str, dst: str, only=None, clip: bool = False, what: str
         ctx.rel("annot_of", nid, dst, True)
         out.append(nid)
     return out
+
+
+# ================================================================ 종속 뷰의 직접 링크 중복 (W2 쉰여덟 번째 PR, baseline.md 117절)
+# 종속 뷰는 부모 뷰의 링크를 이어받아 그린다(115절). 같은 링크를 cad.copy_to_view·cad.link 로 종속 뷰에 직접 또 두면 같은 선이 두 번 그려진다.
+# 그림이 달라지는 값이 모두 같을 때 "같은 링크"로 본다: 원본 해시·단위·맞춤·보일 층·오프셋·회전·회전 기준점. 링크 이름·경로(같은 해시면 같은 내용)·바이트·rev·clip·뷰는 그림 모양을 정하지 않으므로 보지 않는다.
+# 저장 행이 정규형(없는 값은 키가 없다)이라 키별 비교로 충분하다. 뜻은 같은데 쓴 모양이 다른 것(회전 기준점 origin 과 맞춤 기준점, 모든 층을 뜻하는 층 목록과 층 키 없음)은 같다고 보지 않는다(경고를 덜 낼 뿐 잘못 내지 않는다).
+SAME_KEYS = ("sha256", "unit", "align", "layers", "offset", "rotation", "pivot")
+
+
+def same_drawing(p: dict, q: dict) -> bool:
+    """두 링크 params 가 같은 그림을 그리는가(SAME_KEYS 가 모두 같다. 키가 둘 다 없는 것도 같다)."""
+    return all(p.get(k) == q.get(k) for k in SAME_KEYS)
+
+
+def parent_view_of(st, v: str) -> str | None:
+    """종속 뷰 v 가 링크를 이어받는 부모 뷰 id. 종속 뷰가 아니거나 자르기가 없거나 부모가 뷰가 아니면 None(viewdep_q.parent_cad_ids 와 같은 조건)."""
+    row = st.el.get(v)
+    if row is None or row["kind"] != "view" or "dependent_of" not in row["params"] or "crop" not in row["params"]:
+        return None
+    pid = row["params"]["dependent_of"]
+    prow = st.el.get(pid)
+    return pid if prow is not None and prow["kind"] == "view" else None
+
+
+def duplicate_map(st) -> dict:
+    """{종속 뷰에 직접 둔 링크 id: [같은 그림인, 그 종속 뷰가 부모에게서 이어받는 링크 id(정렬)]}. 중복이 없으면 빈 dict(링크가 없거나 종속 뷰가 없는 프로젝트는 바로 돌아온다)."""
+    links = st.by_kind.get("cadlink")
+    if not links:
+        return {}
+    by_view: dict[str, list[str]] = {}
+    for i in sorted(links):
+        by_view.setdefault(st.el[i]["params"]["view"], []).append(i)
+    out: dict = {}
+    for v in sorted(by_view):
+        pid = parent_view_of(st, v)
+        if pid is None or pid not in by_view:
+            continue
+        for own in by_view[v]:
+            hit = [a for a in by_view[pid] if same_drawing(st.el[own]["params"], st.el[a]["params"])]
+            if hit:
+                out[own] = hit
+    return out
+
+
+def view_duplicates(st, v: str) -> dict:
+    """뷰 v 한 곳의 duplicate_map(종속 뷰가 아니거나 중복이 없으면 빈 dict). 그림을 내보낼 때 그 뷰만 본다."""
+    links = st.by_kind.get("cadlink")
+    pid = parent_view_of(st, v) if links else None
+    if pid is None:
+        return {}
+    mine = sorted(i for i in links if st.el[i]["params"]["view"] == v)
+    theirs = sorted(i for i in links if st.el[i]["params"]["view"] == pid)
+    out: dict = {}
+    for own in mine:
+        hit = [a for a in theirs if same_drawing(st.el[own]["params"], st.el[a]["params"])]
+        if hit:
+            out[own] = hit
+    return out
+
+
+def duplicate_text(st, own: str, inherited: list) -> str:
+    """경고 문장: 종속 뷰의 직접 링크 own 이 이어받는 링크 inherited 와 같은 그림이라 같은 선이 두 번 그려진다."""
+    o = st.el[own]["params"]
+    names = ", ".join(f"'{st.el[a]['params']['name'][:30]}'({a})" for a in inherited[:3]) + (" 외" if len(inherited) > 3 else "")
+    return (f"종속 뷰의 CAD 링크 '{o['name'][:30]}'({own})가 부모 뷰에서 이어받는 링크 {names}와 같은 원본·배치라 같은 선이 두 번 그려진다"
+            "(의도한 겹침이 아니면 cad.unlink 로 하나를 지우세요)")
