@@ -131,36 +131,61 @@ def coords_set(ctx, a: CoordsSet):
 
 
 # ================================================================ 외래 지리 참조 읽기·채택 (W2 마흔여덟 번째 PR, 104.9 후속, 설계는 baseline.md 107절)
+CONV_DESC = ("여러 IfcMapConversion 중 읽을(채택할) 것의 번호(STEP 개체 번호, coords.georef 의 map_conversions[].id). 생략하면 번호가 가장 작은 것(selection_rule=lowest_id). "
+             "없는 번호는 NOT_FOUND")
+Conv = Annotated[int, Field(ge=1, le=2**31 - 1)]
+
+
+def _info(ctx, conversion: int | None = None) -> dict:
+    """외래 지리 참조 보고(읽기만). 스키마가 모르는 IfcMapConversionScaled 줄은 원본 바이트에서 따로 찾아 더한다(Engine.georef_scaled)."""
+    return ctx.eng.ifc.georef_info(ctx.eng.georef_scaled(), conversion)
+
+
+def _no_conversion(info: dict, conversion: int) -> DobimError:
+    ids = [e["id"] for e in info["map_conversions"]]
+    return DobimError("NOT_FOUND", f"번호 {conversion} 인 IfcMapConversion 이 없다", path="/conversion",
+                      hint="coords.georef 의 map_conversions 에서 번호(id)를 고른다" if ids else "이 파일에는 IfcMapConversion 이 없다",
+                      details={"available": ids, "total": info["map_conversions_total"]})
+
+
 class CoordsGeoref(A):
-    pass
+    conversion: Conv | None = Field(None, description=CONV_DESC + ". 주면 그 번호를 정본으로 보고 adopt·issues·adopted 를 계산한다(프로젝트는 바꾸지 않는다)")
 
 
 @command("coords.georef", kind="query", risk="read", group="project.coords",
          summary="가져온 외래 IFC 의 지리 참조를 mm·도로 환산해 보여 준다(읽기만): IfcMapConversion(동·북·고도·X 축 각·Scale·지도 단위)·IfcProjectedCRS·문맥 TrueNorth·IfcSite 위경도(도·분·초 목록과 십진 도)·RefElevation. "
+                 "IfcMapConversion 이 여럿이면 모두 map_conversions 로 보여 주고(문맥·번호·값·좌표계) 정본으로 읽은 것(selected_conversion, 기본 번호가 가장 작은 것)과 규칙을 알리며 값이 다르면 경고한다. "
+                 "IFC4.3 의 IfcMapConversionScaled(축별 배율)도 읽는다(축별 배율이 같고 유효 배율이 1 이면 채택 가능). "
                  "알 수 없는 단위·유효 배율이 1 이 아님·진북과 X 축 각의 어긋남을 issues 로 알리고, 채택하면 공유 좌표가 되는 값(adopt)을 준다. 프로젝트는 바꾸지 않는다",
-         args=CoordsGeoref, idempotent=True, since="0.48", examples=[{}])
+         args=CoordsGeoref, idempotent=True, since="0.48", examples=[{}, {"conversion": 12}])
 def coords_georef(ctx, a: CoordsGeoref):
     if not ctx.eng.has_base:   # 외래 IFC 를 가져온 프로젝트가 아니다: 읽을 외래 값이 없다
         return {"has_base": False, "present": False, "map_conversion": None, "crs": None, "true_north": None, "site": None,
-                "issues": [], "adoptable": False, "adopt": None, "adopted": False}
-    info = ctx.eng.ifc.georef_info()
+                "issues": [], "adoptable": False, "adopt": None, "adopted": False}   # 가져온 파일이 아니면 새 키(map_conversions 등)도 없다: 응답이 이전과 같다
+    info = _info(ctx, a.conversion)
+    if a.conversion is not None and info["selected_conversion"] != a.conversion:
+        raise _no_conversion(info, a.conversion)
     adopted = info["adopt"] is not None and PC.params_of(info["adopt"]) == _current(ctx)
     return {"has_base": True, "present": any(info[k] is not None for k in ("map_conversion", "true_north", "site")), **info, "adopted": adopted}
 
 
 class CoordsAdopt(A):
     overwrite: bool = Field(False, description="참이면 이미 공유 좌표가 있어도 외래 값으로 덮어쓴다(기본은 거절)")
+    conversion: Conv | None = Field(None, description=CONV_DESC)
 
 
 @command("coords.adopt", kind="mutation", risk="write", group="project.coords",
          summary="외래 IFC 의 IfcMapConversion 을 이 프로젝트의 공유 좌표(coords.get)로 채택한다: 동·북·고도(mm 로 환산)·X 축에서 구한 진북 각·좌표계 이름, IfcSite 위경도가 올바른 한 쌍이면 프로젝트 위치(위도·경도)도. "
                  "IfcMapConversion 이 없는 파일(IFC2x3 등)은 위경도만 채택한다. 한 번의 실행 취소 단위. 이미 설정이 있으면 overwrite 가 필요하다. "
+                 "IfcMapConversion 이 여럿이면 번호가 가장 작은 것을 채택하고(conversion 으로 다른 번호를 고른다), IfcMapConversionScaled 는 축별 배율이 같고 유효 배율이 1 일 때만 채택한다. "
                  "외래 IfcMapConversion·TrueNorth·IfcSite 는 파일에 그대로 남고(내보내기에서 중복해서 쓰지 않는다) 좌표 변환·좌표 기호·DXF·CAD 링크의 공유 좌표 정렬이 이 값을 따른다. 단위를 알 수 없거나 유효 배율이 1 이 아니면 거절",
-         args=CoordsAdopt, since="0.48", examples=[{}])
+         args=CoordsAdopt, since="0.48", examples=[{}, {"conversion": 12}])
 def coords_adopt(ctx, a: CoordsAdopt):
     if not ctx.eng.has_base:
         raise DobimError("NOT_FOUND", "채택할 외래 IFC 가 없다: 이 프로젝트는 IFC 를 가져온 것이 아니다", hint="ifc.import 로 외래 IFC 를 가져온 프로젝트에서 쓴다")
-    info = ctx.eng.ifc.georef_info()
+    info = _info(ctx, a.conversion)
+    if a.conversion is not None and info["selected_conversion"] != a.conversion:
+        raise _no_conversion(info, a.conversion)
     mc = info["map_conversion"]
     if mc is None and info["adopt"] is None:   # IfcMapConversion 이 없고 위경도(IfcSite 의 올바른 한 쌍)도 채택할 수 없다
         raise DobimError("NOT_FOUND", "가져온 파일에 IfcMapConversion 이 없고 채택할 IfcSite 위경도도 없어 채택할 값이 없다",
@@ -169,10 +194,13 @@ def coords_adopt(ctx, a: CoordsAdopt):
         raise DobimError("CONSTRAINT", "DoBIM 이 쓴 IfcMapConversion 이라 채택할 필요가 없다(공유 좌표 행이 정본이다)", hint="coords.get 으로 본다")
     if not info["adoptable"]:
         why = "; ".join(i["message"] for i in info["issues"] if i["level"] == "error")
-        raise DobimError("CONSTRAINT", f"외래 지리 참조를 채택할 수 없다: {why}", hint="coords.georef 의 issues 를 본다")
+        fixes = list(dict.fromkeys(i["fix"] for i in info["issues"] if i["level"] == "error" and i.get("fix")))
+        raise DobimError("CONSTRAINT", f"외래 지리 참조를 채택할 수 없다: {why}",
+                         hint="coords.georef 의 issues 를 본다" + (f". 고치는 방법: {' / '.join(fixes[:2])}" if fixes else ""))
     new, old = PC.params_of(info["adopt"]), _current(ctx)
+    which = {} if info["selected_conversion"] is None else {"conversion": info["selected_conversion"]}   # 어느 IfcMapConversion 에서 채택했는가(있을 때만)
     if new == old:   # 이미 같은 값을 채택했다: 아무것도 쓰지 않는다
-        return {"changed": False, "adopted": True, **_view(new)}
+        return {"changed": False, "adopted": True, **which, **_view(new)}
     if old is not None and not a.overwrite:
         raise DobimError("CONSTRAINT", "이미 공유 좌표가 설정돼 있다: 외래 값으로 덮어쓰려면 overwrite 를 준다", path="/overwrite",
                          hint="coords.get 으로 지금 값을 보고, coords.set reset 으로 기본으로 돌린 뒤 채택해도 된다")
@@ -188,7 +216,7 @@ def coords_adopt(ctx, a: CoordsAdopt):
     for i in info["issues"]:
         if i["level"] == "warn":
             ctx.warn(i["message"])
-    return {"changed": True, "adopted": True, **_view(new)}
+    return {"changed": True, "adopted": True, **which, **_view(new)}
 
 
 PtIn = Annotated[list[Mm], Field(min_length=2, max_length=3)]

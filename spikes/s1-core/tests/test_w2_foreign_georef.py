@@ -398,11 +398,12 @@ def test_3_DoBIM_이_쓴_IfcMapConversion_은_채택_대상이_아니다():
     assert d["map_conversion"]["owner"] == "dobim" and d["adoptable"] is False and "dobim_own" in codes(d)
 
 
-def test_3_IFC4X3_의_축별_배율_IfcMapConversionScaled_는_채택하지_않는다():
+def test_3_IFC4X3_의_축별_배율이_서로_다른_IfcMapConversionScaled_는_채택하지_않는다():
+    # 113.6: 축별 배율이 모두 같고 유효 배율이 1 인 IfcMapConversionScaled 는 이제 채택한다(test_w2_georef_multi). 이 시험은 축별 배율이 서로 다른 값으로 바꿨다(처음은 1·1·1 이었다)
     import ifcopenshell
     f, ctx, _ = _mini(schema="IFC4X3_ADD2")
     crs = f.create_entity("IfcProjectedCRS", Name="X")
-    f.create_entity("IfcMapConversionScaled", SourceCRS=ctx, TargetCRS=crs, Eastings=1.0, Northings=2.0, OrthogonalHeight=0.0, FactorX=1.0, FactorY=1.0, FactorZ=1.0)
+    f.create_entity("IfcMapConversionScaled", SourceCRS=ctx, TargetCRS=crs, Eastings=1.0, Northings=2.0, OrthogonalHeight=0.0, FactorX=1.0, FactorY=1.0, FactorZ=2.0)
     d = describe(f)
     assert d["schema"].startswith("IFC4X3") and "scaled" in codes(d, "error") and d["adoptable"] is False and isinstance(f, ifcopenshell.file)
 

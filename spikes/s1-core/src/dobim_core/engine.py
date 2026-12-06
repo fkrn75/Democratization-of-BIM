@@ -673,6 +673,19 @@ class Engine:
         self.timing["fmesh"] = time.perf_counter() - t0
         return self.fmesh_source
 
+    def georef_scaled(self) -> list:
+        """가져온 원본 IFC 에서 스키마가 모르는 IfcMapConversionScaled 줄을 문자열 수준으로 찾는다(W2 쉰네 번째 PR, ifc_georef.scan_scaled): ifcopenshell 은 IFC4 파일
+        안의 그 줄을 열 때 버리므로 엔티티 API 로는 보이지 않는다. 원본(foreign_base)은 바뀌지 않아 결과를 한 번만 만든다. 열기·가져오기 경로에서는 부르지 않는다
+        (coords.georef·coords.adopt 가 부를 때만 읽는다)."""
+        if not self.has_base:
+            return []
+        got = getattr(self, "_scaled_scan", None)
+        if got is None:
+            from dobim_core import ifc_georef as GEO
+            row = self.conn.execute("SELECT data FROM foreign_base WHERE id=1").fetchone()
+            got = self._scaled_scan = GEO.scan_scaled(zlib.decompress(row[0])) if row else []
+        return got
+
     def _fmesh_read(self, key: str):
         try:
             row = self.conn.execute("SELECT cache_key, ids, counts, verts, tris, digest FROM foreign_mesh WHERE id=1").fetchone()
