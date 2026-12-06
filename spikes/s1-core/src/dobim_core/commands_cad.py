@@ -7,6 +7,7 @@
 - cad.list     링크 목록과 원본 상태(ok·missing·stale·error·denied).
 - cad.explode  링크를 2D 작도 요소(선·폴리선·원·문자)로 풀어 뷰 안에서 고칠 수 있게 한다(한 번의 실행 취소 단위).
 - cad.copy_to_view  링크를 다른 뷰로 복사한다(W2 쉰세 번째 PR). 배치(중심 맞춤·오프셋·회전)는 link·set 이 정하고 view.duplicate 의 with_links 가 상세 복제에서 링크를 복사한다(baseline.md 112절).
+- 종속 뷰(W2 쉰여섯 번째 PR, baseline.md 115절)는 부모 뷰의 링크를 배치 그대로 이어받아 자기 자르기 안만 선분 단위로 자른 선을 보여 준다(따로 링크하지 않는다). 링크의 clip 은 링크를 둔 뷰 자신의 자르기로 자르고, view.dependent.detach 가 이어받던 링크를 clip 링크로 복사한다. cad.list 는 inherited_by·inherited 로 상속 관계를 알린다.
 모든 변경은 커맨드 로그에 남아 되돌리기·다시하기·병합·IFC 왕복(DoBIM_Defs)을 그대로 탄다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -23,6 +24,7 @@ from dobim_core import coords as PC
 from dobim_core import fixture as F
 from dobim_core import kinds as K
 from dobim_core import limits
+from dobim_core import viewdep as VDP
 from dobim_core.commands import A, Id, Name, Point2, _delete_one, _dec_cursor, _enc_cursor, _fit, _fresh_id, _page, command, row
 from dobim_core.errors import DobimError
 from dobim_core.paths import resolve_in_workspace
@@ -194,6 +196,7 @@ class CadLink(A):
     name: Name | None = Field(None, description="링크 이름(생략하면 파일 이름). 층 스타일은 이름이 아니라 원본 층 이름으로 정한다(draft.layer.set CAD-<층>)")
     offset: Point2 | None = Field(None, description="오프셋 [x, y] mm(뷰 좌표). 맞춤·회전 뒤에 더한다. 생략하면 0")
     rotation: Rotation | None = Field(None, description="회전(도, 반시계). 맞춰진 기준점(internal·shared 는 도면 원점이 놓인 자리, center 는 범위 중심) 둘레로 돌린다. 생략하면 0")
+    clip: bool = Field(False, description="참이면 이 링크를 속한 뷰의 자르기(crop) 사각형으로 선분 단위로 잘라 그린다(밖은 버리고 경계에서 자른다). 자르기가 없는 뷰에서는 영향이 없다. 기본은 자르지 않는다(이전 동작)")
 
 
 def _check_layers(cad: cadio.Cad, layers) -> list:
@@ -220,6 +223,7 @@ def cad_link(ctx, a: CadLink):
     - 도면 단위는 unit 인자 > 머리 $INSUNITS 순이다. 둘 다 없으면 거절(CONSTRAINT)하고 unit 을 요구한다. 내부 mm 로 환산해 그린다
     - align=internal 은 도면 원점 = 내부 원점, shared 는 도면 좌표를 공유 좌표(coords.set)로 보고 내부 좌표로 바꾼다(평면·배치도만), center 는 원본 전체 범위의 중심을 뷰 원점에 놓는다
     - 배치 순서는 원본 -> 맞춤 -> 회전(rotation, 맞춰진 기준점 둘레) -> 오프셋(offset, 뷰 좌표 mm)이다. 둘 다 생략한 링크는 이전과 같다(저장 행에 키가 없다)
+    - 종속 뷰는 부모 뷰의 링크를 배치 그대로 이어받아 자기 자르기 안만 보인다(링크를 따로 둘 필요가 없다). clip=true 는 링크를 둔 뷰 자신의 자르기로 자른다
     - 뷰 좌표가 ±1e7 mm 를 넘는 도면은 거절한다. 읽지 못한 엔티티가 있으면 경고한다(cad.inspect 로 이유 확인)
     - 그릴 때 원본이 없거나(missing)·바뀌었거나(stale: cad.reload 로 맞춘다)·못 읽으면(error) 그 링크를 그리지 않고 도면 내보내기가 경고한다"""
     links = _links(ctx.st)
@@ -242,6 +246,8 @@ def cad_link(ctx, a: CadLink):
         p["offset"] = off
     if rot is not None:
         p["rotation"] = rot
+    if a.clip:
+        p["clip"] = True
     _check(p)
     box = _range_check(cad, p, _eff(ctx.st))
     _fresh_id(ctx, a, "cadlink")
@@ -253,7 +259,7 @@ def cad_link(ctx, a: CadLink):
         ctx.warn("보일 항목이 없다(층이 모두 꺼져 있거나 고른 층에 읽을 수 있는 엔티티가 없다)")
     return {"id": a.id, "name": p["name"], "view": a.view, "path": rel, "unit": unit, "unit_source": src, "align": a.align, "sha256": cad.sha256,
             "layers": {"visible": len({pr[1] for pr in cad.prims if CL.layer_visible(cad, p, pr[1])}), "total": len(cad.layers)}, "prims": vis, "extents_mm": box,
-            **({"offset": off} if off is not None else {}), **({"rotation": rot} if rot is not None else {})}
+            **({"offset": off} if off is not None else {}), **({"rotation": rot} if rot is not None else {}), **({"clip": True} if a.clip else {})}
 
 
 # ================================================================ cad.reload
@@ -305,6 +311,7 @@ class CadSet(A):
     name: Name | None = Field(None, description="새 링크 이름")
     offset: Point2 | None = Field(None, description="새 오프셋 [x, y] mm(뷰 좌표). [0, 0] 이면 오프셋을 없앤다")
     rotation: Rotation | None = Field(None, description="새 회전(도, 반시계, 맞춰진 기준점 둘레). 0 이면 회전을 없앤다")
+    clip: bool | None = Field(None, description="true 면 링크를 속한 뷰의 자르기 사각형으로 선분 단위로 잘라 그린다, false 면 자르지 않는다(키를 없앤다). 생략하면 그대로")
 
     @model_validator(mode="after")
     def _any(self):
@@ -314,8 +321,8 @@ class CadSet(A):
 
 
 @command("cad.set", kind="mutation", risk="write", group="cad",
-         summary="CAD 링크의 도면 단위·맞춤(internal·shared·center)·오프셋·회전·보일 층(레이어 보이기)·이름을 바꾼다. 층 이름은 원본 파일에 있어야 한다",
-         args=CadSet, since="0.47", examples=[{"id": F.CL1, "layers": ["WALL"]}, {"id": F.CL1, "align": "center", "offset": [1000, 0], "rotation": 30}])
+         summary="CAD 링크의 도면 단위·맞춤(internal·shared·center)·오프셋·회전·보일 층(레이어 보이기)·자르기(clip)·이름을 바꾼다. 층 이름은 원본 파일에 있어야 한다",
+         args=CadSet, since="0.47", examples=[{"id": F.CL1, "layers": ["WALL"]}, {"id": F.CL1, "align": "center", "offset": [1000, 0], "rotation": 30}, {"id": F.CL1, "clip": True}])
 def cad_set(ctx, a: CadSet):
     r = _link(ctx, a.id)
     p = dict(r["params"])
@@ -326,6 +333,10 @@ def cad_set(ctx, a: CadSet):
         p["align"] = a.align
     if a.name is not None:
         p["name"] = a.name
+    if a.clip is not None:   # 정규형: 참일 때만 키를 둔다
+        p.pop("clip", None)
+        if a.clip:
+            p["clip"] = True
     if a.offset is not None or a.rotation is not None:   # 배치: 주지 않은 쪽은 그대로, 0 을 주면 키를 지운다(정규형)
         off, rot = _place(a.offset, a.rotation)
         if a.offset is not None:
@@ -349,7 +360,7 @@ def cad_set(ctx, a: CadSet):
     box = _range_check(cad, p, _eff(ctx.st)) if cad is not None else None
     ctx.put_el(a.id, dict(r, params=p))
     return {"id": a.id, "name": p["name"], "unit": p["unit"], "align": p["align"], "layers": p.get("layers"), "extents_mm": box,
-            **({"offset": p["offset"]} if "offset" in p else {}), **({"rotation": p["rotation"]} if "rotation" in p else {})}
+            **({"offset": p["offset"]} if "offset" in p else {}), **({"rotation": p["rotation"]} if "rotation" in p else {}), **({"clip": True} if "clip" in p else {})}
 
 
 # ================================================================ cad.unlink
@@ -375,9 +386,13 @@ class CadList(A):
 
 @command("cad.list", kind="query", risk="read", group="cad",
          summary="CAD 링크 목록(뷰·경로·단위·정렬·보일 층)과 원본 상태(ok·missing·stale·error·denied)",
-         args=CadList, idempotent=True, since="0.47", examples=[{}, {"view": F.V1}])
+         args=CadList, idempotent=True, since="0.47", examples=[{}, {"view": F.V1}, {"view": F.VX1}])
 def cad_list(ctx, a: CadList):
     ids = sorted(i for i, r in _links(ctx.st).items() if a.view is None or r["params"]["view"] == a.view)
+    heirs = VDP.dependents_map(ctx.st) if ctx.st.by_kind.get("cadlink") else {}   # 부모 뷰 -> 종속 뷰들: 종속 뷰가 이어받는 링크는 inherited_by 로 알린다(종속 뷰가 없으면 응답은 이전과 같다)
+    inherited = []
+    if a.view is not None and a.view in ctx.st.el and ctx.st.el[a.view]["kind"] == "view" and "dependent_of" in ctx.st.el[a.view]["params"]:
+        inherited = sorted(i for i, r in _links(ctx.st).items() if r["params"]["view"] == ctx.st.el[a.view]["params"]["dependent_of"])   # 이 종속 뷰가 부모에게서 이어받는 링크
     after = _dec_cursor(a.cursor, "id")
     start = 0 if after is None else next((k for k, e in enumerate(ids) if e == after), -1) + 1
     rows = []
@@ -393,14 +408,18 @@ def cad_list(ctx, a: CadList):
             item["offset"] = p["offset"]
         if "rotation" in p:
             item["rotation"] = p["rotation"]
+        if "clip" in p:
+            item["clip"] = True
+        if p["view"] in heirs:
+            item["inherited_by"] = len(heirs[p["view"]])
         if cad is not None and st == "ok":
             item["prims"] = sum(1 for pr in cad.prims if CL.layer_visible(cad, p, pr[1]))
             if placed:
                 item["extents_mm"] = _round(CL.extents_view(cad, p, _eff(ctx.st)))
         rows.append(item)
-    shown, cut = _fit(rows, base={"total": len(ids)}, cursor_of=lambda k: _enc_cursor(ids[start + k]))
+    shown, cut = _fit(rows, base={"total": len(ids), **({"inherited": inherited} if inherited else {})}, cursor_of=lambda k: _enc_cursor(ids[start + k]))
     more = start + len(shown) < len(ids)
-    return {"items": shown, "page": _page(_enc_cursor(ids[start + len(shown) - 1]) if more and shown else None, len(ids), cut)}
+    return {"items": shown, **({"inherited": inherited} if inherited else {}), "page": _page(_enc_cursor(ids[start + len(shown) - 1]) if more and shown else None, len(ids), cut)}
 
 
 # ================================================================ cad.explode
@@ -469,7 +488,7 @@ def cad_explode(ctx, a: CadExplode):
 # ================================================================ cad.copy_to_view
 class CadCopyToView(A):
     id: Id = Field(description="복사할 CAD 링크 id")
-    view: Id = Field(description="링크를 복사해 둘 뷰(다른 뷰). 종속 뷰도 된다(종속 뷰는 부모의 링크를 이어받지 않는다)")
+    view: Id = Field(description="링크를 복사해 둘 뷰(다른 뷰). 종속 뷰도 되지만 종속 뷰는 부모의 링크를 이미 이어받아 보여 주므로 같은 링크를 복사하면 두 번 그려진다")
     new_id: Id | None = Field(None, description="새 링크 id (생략하면 결정적으로 만든다)")
 
 

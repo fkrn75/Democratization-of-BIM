@@ -185,7 +185,7 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
                                 "mgroup.ungroup", "mgroup.list")},   # 모델 그룹(W2 열한 번째 PR)
        "assembly.set": [_AS1], "assembly.list": [_AS1],   # 조립품(W2 열한 번째 PR)
        "view.duplicate": [_V1, _A1, _CAD1],   # 뷰 복제·종속 뷰·맞춤선(W2 서른 번째 PR, VIEW-19): 원본 뷰와 상세 복제가 복사할 주석, CAD 링크(W2 쉰세 번째 PR: with_links 예시가 복사할 링크)
-       "view.dependent.detach": [_V1, _A1, _VX1], "view.matchline.create": [_V1], "view.matchline.delete": [_V1, _ML1],
+       "view.dependent.detach": [_V1, _A1, _CAD1, _VX1], "view.matchline.create": [_V1], "view.matchline.delete": [_V1, _ML1],
        "view.classify": [_V1], "browser.org.set": [_BORG1], "browser.org.delete": [_BORG1], "browser.org.use": [_BORG1], "browser.org.list": [_V1, _BORG1],
        "view.tree": [_V1, _BORG1], "sheet.tree": [_V1, _SH1],   # 뷰 분류·브라우저 조직·뷰 트리(W2 서른여섯 번째 PR, VIEW-18)
        "annot.dim.lock": [_V1, _DL1], "annot.dim.unlock": [_V1, _DL1, ("annot.dim.lock", {"id": F.DL1})], "annot.dim.eq.set": [_V1, _GR1, _GL2, _DC1],   # 치수 잠금·균등(W2 서른일곱 번째 PR, ANN-05)
@@ -202,7 +202,7 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "guidegrid.unassign": [_V1, _SH1, _GG1, _GA1], "sheet.viewport.align": [_V1, _SH1, _SH2, _GG1, _GA2],   # 시트 안내 격자·뷰포트 맞춤(W2 마흔세 번째 PR, DOC-03)
        "annot.dim.format.set": [_V1, _DL1], "annot.dim.format.get": [_V1, _DL1, _DF1],   # 치수 형식 덮어쓰기·피트-인치 분수(W2 마흔네 번째 PR, DATA-07 후속)
        "coords.get": [_CRD1, _LL1], "coords.transform": [_CRD1],   # 공유 좌표·기준점(W2 마흔다섯 번째 PR, COL-06)
-       "cad.link": [_V1], "cad.reload": [_V1, _CAD1], "cad.set": [_V1, _CAD1], "cad.unlink": [_V1, _CAD1], "cad.list": [_V1, _CAD1], "cad.explode": [_V1, _CAD1],   # DXF 가져오기·링크 CAD(W2 마흔일곱 번째 PR, IO-11)
+       "cad.link": [_V1], "cad.reload": [_V1, _CAD1], "cad.set": [_V1, _CAD1], "cad.unlink": [_V1, _CAD1], "cad.list": [_V1, _CAD1, _VX1], "cad.explode": [_V1, _CAD1],   # DXF 가져오기·링크 CAD(W2 마흔일곱 번째 PR, IO-11)
        "cad.copy_to_view": [_V1, _V2, _CAD1]}   # CAD 링크 배치·뷰 사이 복사(W2 쉰세 번째 PR): 복사할 링크와 복사해 둘 단면 뷰
 ERROR_CASES = [
     ("없는 커맨드", "no.such.command", {}, {}),

@@ -117,17 +117,24 @@ def _copy_callouts(ctx, src: str, dst: str, with_links: bool = False) -> tuple[i
 class ViewDependentDetach(A):
     id: Id = Field(description="종속 뷰 id")
     with_annots: bool = Field(True, description="참이면 이 종속 뷰에 보이던 부모 주석(자르기 안에 걸린 치수·태그·2D 작도)을 새 id 로 복사해 이 뷰의 것으로 만든다(도면이 바뀌지 않는다). 거짓이면 부모 주석은 보이지 않게 된다")
+    with_links: bool = Field(True, description="참이면 이 종속 뷰가 이어받던 부모 뷰의 CAD 링크(cad.link)를 배치 그대로 새 id 로 복사해 이 뷰의 링크로 만든다(복사본은 이 뷰의 자르기로 계속 자른다: clip). 분리 전후 보이는 선이 같다. 프로젝트 256개·뷰마다 32개 상한을 넘으면 아무것도 바꾸지 않고 거절한다(그때는 false 로 링크 없이 분리하거나 링크를 줄인다). 거짓이면 부모 링크는 보이지 않게 된다")
 
 
 @command("view.dependent.detach", kind="mutation", risk="write", group="view",
-         summary="종속 뷰를 독립 뷰로 굳힌다(그때의 설정·자르기는 그대로, 보이던 부모 주석은 복사)",
-         args=ViewDependentDetach, since="0.30", examples=[{"id": F.VX1}])
+         summary="종속 뷰를 독립 뷰로 굳힌다(그때의 설정·자르기는 그대로, 보이던 부모 주석·이어받던 CAD 링크는 복사)",
+         args=ViewDependentDetach, since="0.30", examples=[{"id": F.VX1}, {"id": F.VX1, "with_links": False}])
 def view_dependent_detach(ctx, a: ViewDependentDetach):
+    """종속 뷰는 부모의 CAD 링크를 이어받아 자기 자르기 안만 보인다(W2 쉰여섯 번째 PR). 분리하면 그 링크를 이 뷰의 링크로 복사(복사 수는 copied.link, 부모에 링크가 있을 때만)하고 clip 으로 자르기를 이어 간다."""
     r = ctx.row(a.id, "view")
     if "dependent_of" not in r["params"]:
         raise DobimError("CONSTRAINT", "종속 뷰가 아니다", path="/id")
     pid = r["params"]["dependent_of"]
-    copied = VDP.detach(ctx, a.id, a.with_annots)
+    try:
+        copied = VDP.detach(ctx, a.id, a.with_annots, a.with_links)
+    except DobimError as ex:
+        if ex.code == "CONSTRAINT" and ex.path == "/view" and a.with_links:   # 링크 복사가 상한을 넘으면: 어느 길이 있는지 알린다
+            raise DobimError("CONSTRAINT", ex.message, path="/id", hint="with_links=false 로 링크 없이 분리하거나, 이 뷰에 직접 둔 링크·다른 링크를 먼저 지워 개수를 줄이세요") from None
+        raise
     return {"id": a.id, "detached_from": pid, "copied": copied}
 
 

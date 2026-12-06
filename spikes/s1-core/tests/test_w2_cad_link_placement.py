@@ -77,13 +77,15 @@ def test_1_재현_상세_복제는_링크를_복사하지_않았고_옵션이_�
     assert set(plain) == {"id", "mode", "source", "name"}
 
 
-def test_1_재현_종속_뷰는_부모_링크를_이어받지_않는다_cad_copy_to_view_로_옮긴다(vb):
+def test_1_종속_뷰는_부모_링크를_이어받고_cad_copy_to_view_로_직접_둔_링크도_함께_보인다(vb):
+    """112(W2 쉰세 번째 PR)에서는 종속 뷰가 부모 링크를 이어받지 않았다. 쉰여섯 번째 PR(baseline.md 115절)이 규칙을 바꿨다: 이어받아 자기 자르기로 자른다. 직접 둔 링크는 그대로 보인다."""
     a = link(vb, text=rich())["id"]
     dep = ok(vb.run("view.duplicate", {"id": V, "mode": "dependent", "crop": [-500, -500, 3500, 2500]}))["id"]
     vb.eng.sync()
-    assert not [it for it in vb.eng.g.q(DR.view_drafts, dep) if it[1] == a] and vb.eng.g.q(DR.view_cad_status, dep) == ()   # 종속 뷰에는 부모 링크 선이 없다(조용히 안 보이는 것이 아니라 정해 둔 규칙)
+    assert [it for it in vb.eng.g.q(DR.view_drafts, dep) if it[1] == a] and vb.eng.g.q(DR.view_cad_status, dep) == ()   # 종속 뷰가 부모 링크 선(자른 것)을 그린다
     c = ok(vb.run("cad.copy_to_view", {"id": a, "view": dep}))["id"]                                                         # 종속 뷰에 직접 링크를 둔다
-    assert items(vb, c) == [it[:1] + (c,) + it[2:] for it in items(vb, a)] and [it for it in vb.eng.g.q(DR.view_drafts, dep) if it[1] == c]
+    assert items(vb, c) == [it[:1] + (c,) + it[2:] for it in items(vb, a)] and [it for it in vb.eng.g.q(DR.view_drafts, dep) if it[1] == c]   # 직접 둔 링크는 자르지 않고 그대로(둘 다 보인다)
+    assert [it for it in vb.eng.g.q(DR.view_drafts, dep) if it[1] == a]
 
 
 # ---------------------------------------------------------------- 2. 배치
@@ -501,10 +503,11 @@ def test_6_원본이_바뀌었어도_링크_기록은_복사하고_경고한다(
     finally:
         s2.close()
 
-def test_6_종속_뷰는_부모_링크를_이어받지_않는다는_규칙을_고정한다(vb):
+def test_6_종속_뷰가_부모_링크를_이어받는다는_규칙을_고정한다_분리하면_링크를_복사한다(vb):
+    """112 에서는 '이어받지 않는다'를 고정했고 detach 의 복사 수는 {dim, tag, draft} 뿐이었다. 쉰여섯 번째 PR(baseline.md 115절)에서 규칙을 바꿨다."""
     a = link(vb, text=rich())["id"]
     dep = ok(vb.run("view.duplicate", {"id": V, "mode": "dependent", "crop": [-500, -500, 3500, 2500]}))["id"]
     vb.eng.sync()
-    assert all(it[1] != a for it in vb.eng.g.q(DR.view_drafts, dep))
-    det = ok(vb.run("view.dependent.detach", {"id": dep}))                                                                    # 독립 뷰로 굳혀도 도면이 바뀌지 않는다(링크는 원래 안 보였다)
-    assert det["copied"] == {"dim": 0, "tag": 0, "draft": 0}
+    assert any(it[1] == a for it in vb.eng.g.q(DR.view_drafts, dep))
+    det = ok(vb.run("view.dependent.detach", {"id": dep}))                                                                    # 분리하면 이어받던 링크를 복사한다
+    assert det["copied"] == {"dim": 0, "tag": 0, "draft": 0, "link": 1}

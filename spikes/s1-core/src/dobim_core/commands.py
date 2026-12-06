@@ -4687,7 +4687,7 @@ class ViewDelete(A):
     id: Id
     dependents: Literal["reject", "delete", "detach"] = Field(
         "reject", description="종속 뷰(W2 서른 번째 PR)가 이 뷰를 부모로 둘 때: reject = 거절(기본), delete = 종속 뷰도 함께 지운다(Revit 과 같다), "
-                              "detach = 종속 뷰를 독립 뷰로 굳히고(부모 주석 중 보이던 것은 복사해 둔다) 부모만 지운다. 종속 뷰가 없으면 쓰지 않는다")
+                              "detach = 종속 뷰를 독립 뷰로 굳히고(부모 주석 중 보이던 것·이어받던 CAD 링크는 복사해 둔다) 부모만 지운다. 종속 뷰가 없으면 쓰지 않는다")
 
 
 @command("view.delete", kind="mutation", risk="write", group="view", summary="뷰를 지운다",
@@ -4708,8 +4708,14 @@ def view_delete(ctx, a: ViewDelete):
         raise DobimError("CONSTRAINT", f"콜아웃 뷰가 이 뷰를 부모로 쓴다: {', '.join(kids)}", path="/id", hint="콜아웃 뷰를 먼저 지우세요")
     out: dict = {}
     if deps and a.dependents == "detach":   # 종속 뷰를 독립 뷰로 굳힌 뒤(부모 주석 중 보이던 것은 복사) 부모를 지운다
-        for d in deps:
-            VDP.detach(ctx, d, True)
+        for d in deps:   # 이어받던 부모 CAD 링크도 종속 뷰마다 복사한다(W2 쉰여섯 번째 PR: 종속 뷰가 보이던 선이 그대로다)
+            try:
+                VDP.detach(ctx, d, True)
+            except DobimError as ex:
+                if ex.code == "CONSTRAINT" and ex.path == "/view":   # 링크 복사가 상한(프로젝트 256개·뷰마다 32개)을 넘는다
+                    raise DobimError("CONSTRAINT", f"종속 뷰 {d} 를 굳히며 부모의 CAD 링크를 복사하면 상한을 넘는다", path="/dependents",
+                                     hint="view.dependent.detach(with_links=false)로 링크 없이 굳히거나 종속 뷰·링크를 먼저 줄이세요") from None
+                raise
         out["detached"] = deps
     gone = []
     for t in reversed(targets):   # 종속 뷰를 먼저 지우고 부모를 마지막에 지운다(응답의 deleted 는 부모가 맨 앞)
