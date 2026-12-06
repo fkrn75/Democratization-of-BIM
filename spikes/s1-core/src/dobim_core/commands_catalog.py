@@ -8,6 +8,7 @@
 - family.catalog.export  패밀리의 프로젝트 유형을 위 두 명령이 그대로 읽는 카탈로그 파일(.txt·.csv)로 쓴다(W2 마흔아홉 번째 PR). 프로젝트는 바꾸지 않고 파일만 쓴다
                        (schedule.export 와 같은 destructive 규칙: 확인 토큰·덮어쓰기 인자·스냅숏). 쓰기 규칙은 family/catalog.py 의 export_text.
 W2 쉰다섯 번째 PR: 길이 칸의 피트·인치 분수 표기 읽기(family/catalog.py ftin_mm)·내보내기의 피트·인치 표기(length_format)·여러 레시피 version 내보내기(versions=all).
+W2 쉰여덟 번째 PR: 레시피의 면적(mm2)·체적(mm3) 수 매개변수와 카탈로그 AREA·VOLUME 열(읽기·내보내기 area_unit·volume_unit, baseline.md 117절).
 만들어진 유형은 family.register 가 만든 것과 같은 행이라 IFC 내보내기·가져오기·일람표·도면이 같은 길을 탄다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -138,12 +139,16 @@ class FamilyCatalogList(CatalogSource):
          args=FamilyCatalogList, needs_project=False, idempotent=True, since="0.46",
          examples=[{"text": ",width##LENGTH##MILLIMETERS,height##LENGTH##MILLIMETERS,fire_rating##OTHER##,is_external##YESNO##\n"
                             "D900,900,2100,NONE,no\nD1000,1000,2100,EI30,yes\nD50,50,2100,NONE,no\n", "family": "door.single"},
-                   {"text": ",width##LENGTH##FEET,height##LENGTH##FEET\nD3ft,3'-0\",6' - 10 1/2\"\nD36in,36\",84 1/2\"\n", "family": "door.single"}])
+                   {"text": ",width##LENGTH##FEET,height##LENGTH##FEET\nD3ft,3'-0\",6' - 10 1/2\"\nD36in,36\",84 1/2\"\n", "family": "door.single"},
+                   {"text": ",glass_area##AREA##SQUARE_FEET,tank##VOLUME##LITERS\nW1,12.5,200\nW2,20,350.5\n"}])
 def family_catalog_list(env, a: FamilyCatalogList):
     """규칙:
     - 첫 행 머리글 `,이름##종류##단위`, 이후 행 `유형 이름,값...`. 길이·각도 값은 머리글 단위에서 내부 mm·도로 환산한다. 빈 칸은 레시피 기본값(값에 넣지 않는다)
     - 길이 칸에 `'`·`"` 가 있으면 피트·인치 표기(`3'-0 1/2"`·`2' 6"`·`36 1/2"`·`1/2"`·`-3'-6"`)로 읽어 머리글 단위와 무관하게 mm 로 환산한다(1 in = 25.4 mm 정확,
       소수 9자리 반올림). 읽을 수 없는 표기(분모 0·`1/2/3"` 등)는 그 행만 bad_value 오류다. 기호 없는 칸은 지금까지처럼 머리글 단위의 십진수다
+    - 면적(AREA: SQUARE_MILLIMETERS·SQUARE_CENTIMETERS·SQUARE_METERS·SQUARE_INCHES·SQUARE_FEET)·체적(VOLUME: CUBIC_MILLIMETERS·CUBIC_CENTIMETERS·CUBIC_METERS·CUBIC_INCHES·CUBIC_FEET·
+      CUBIC_YARDS·LITERS) 칸은 머리글 단위의 십진수를 내부 제곱 mm·세제곱 mm 로 환산한다(1 in = 25.4 mm 정확값). 패밀리를 주면 AREA 열은 mm2 수 매개변수에, VOLUME 열은 mm3 수 매개변수에만
+      묶인다(길이·각도·단위 없는 수와 서로 바꿔 쓰면 그 열이 kind_mismatch). 칸에 단위 글자(`12 m2`)나 `'`·`"` 가 있으면 그 행만 bad_value 다
     - 파일 전체가 못 쓰게 틀렸으면(인코딩·CSV 구문·머리글 없음) CONSTRAINT. 열·행 하나의 문제는 errors 에 담고 나머지는 계속 읽는다
     - 패밀리(family·path·recipe)를 주면 열을 유형 매개변수에 묶고(이름은 대소문자·공백·하이픈 무시) 종류를 맞춰 보며, 행 값은 범위·열거·제약까지 평가한다"""
     r = plan = None
@@ -194,6 +199,10 @@ class FamilyCatalogExport(A):
     unit: Literal["MILLIMETERS", "CENTIMETERS", "METERS", "INCHES", "FEET"] = Field(
         "MILLIMETERS", description="길이 열의 머리글 단위(값도 이 단위로 쓴다). family.catalog.list·load 가 읽는 길이 단위만")
     angle_unit: Literal["DEGREES", "RADIANS"] = Field("DEGREES", description="각도 열의 머리글 단위")
+    area_unit: Literal["SQUARE_MILLIMETERS", "SQUARE_CENTIMETERS", "SQUARE_METERS", "SQUARE_INCHES", "SQUARE_FEET"] = Field(
+        "SQUARE_MILLIMETERS", description="면적 열(레시피의 mm2 수 매개변수)의 머리글 단위(값도 이 단위로 쓴다). 길이 unit 과 같은 규칙이며 기본은 내부 단위(제곱 mm). 면적 열이 없는 패밀리에서는 무시한다")
+    volume_unit: Literal["CUBIC_MILLIMETERS", "CUBIC_CENTIMETERS", "CUBIC_METERS", "CUBIC_INCHES", "CUBIC_FEET", "CUBIC_YARDS", "LITERS"] = Field(
+        "CUBIC_MILLIMETERS", description="체적 열(레시피의 mm3 수 매개변수)의 머리글 단위(값도 이 단위로 쓴다). 기본은 내부 단위(세제곱 mm). 체적 열이 없는 패밀리에서는 무시한다")
     bom: bool = Field(False, description="참이면 UTF-8 BOM 을 앞에 붙인다(Excel 이 UTF-8 로 여는 데 필요할 수 있다). 읽기는 BOM 을 허용한다")
     newline: Literal["crlf", "lf"] = Field("crlf", description="줄 끝: crlf(기본, 윈도우 텍스트 파일·CSV 표준) 또는 lf")
     overwrite: bool = Field(False, description="거짓이면 이미 있는 파일을 덮어쓰지 않는다. 참이면 덮어쓰며 덮어쓰기 전에 자동 스냅숏을 남긴다(확인 토큰 필요)")
@@ -355,15 +364,17 @@ def _export_rows(ctx, a: FamilyCatalogExport):
 
 
 @command("family.catalog.export", kind="session", risk="destructive", group="family",
-         summary="패밀리의 프로젝트 유형을 유형 카탈로그(.txt·.csv)로 내보낸다(family.catalog.list·load 가 그대로 읽는 형식, 길이·각도 단위 선택, 길이를 피트·인치 분수 표기로, 여러 레시피 version 의 유형을 함께). 프로젝트는 바꾸지 않는다",
+         summary="패밀리의 프로젝트 유형을 유형 카탈로그(.txt·.csv)로 내보낸다(family.catalog.list·load 가 그대로 읽는 형식, 길이·각도·면적·체적 단위 선택, 길이를 피트·인치 분수 표기로, 여러 레시피 version 의 유형을 함께). 프로젝트는 바꾸지 않는다",
          args=FamilyCatalogExport, since="0.49", preview=_export_preview,
          examples=[{"family": "door.single", "path": "catalog-door.txt", "unit": "METERS", "overwrite": True},
                    {"family": "door.single", "path": "catalog-door-ftin.txt", "length_format": "feet_inches", "ftin_denominator": 32, "overwrite": True},
-                   {"family": "door.single", "path": "catalog-door-all.txt", "versions": "all", "overwrite": True}])
+                   {"family": "door.single", "path": "catalog-door-all.txt", "versions": "all", "overwrite": True},
+                   {"family": "door.single", "path": "catalog-door-area.txt", "area_unit": "SQUARE_METERS", "volume_unit": "LITERS", "overwrite": True}])
 def family_catalog_export(ctx, a: FamilyCatalogExport):
     """규칙:
     - 열 = 레시피의 유형 매개변수를 이름 순으로(인스턴스 매개변수는 두지 않는다). 머리글 `이름##종류##단위`: mm 수 LENGTH(unit)·deg 수 ANGLE(angle_unit)·
-      단위 없는 수 NUMBER·정수 INTEGER·참거짓 YESNO·문자·열거 OTHER. 모든 칸을 채운다(기본값도 쓴다)
+      mm2 수 AREA(area_unit)·mm3 수 VOLUME(volume_unit)·단위 없는 수 NUMBER·정수 INTEGER·참거짓 YESNO·문자·열거 OTHER. 모든 칸을 채운다(기본값도 쓴다).
+      면적·체적 칸의 글자·반올림·lossy 규칙은 길이 십진 칸과 같고 기본 머리글 단위는 내부 단위(SQUARE_MILLIMETERS·CUBIC_MILLIMETERS)다
     - 행 = 유형 이름의 자연 순서(D900 < D1000). 값은 지수 없는 십진 문자열(끝의 0 제거), 참거짓 yes/no, 문자는 CSV 따옴표 규칙. 인코딩 UTF-8(bom 선택)
     - 쓸 수 없는 유형(이름이 64자 초과·앞뒤 공백·제어 문자, 값이 칸에 안 들어감, 다른 레시피로 올라온 유형)은 건너뛰고 skipped 로 알린다. 같은 이름의 유형이 둘이면 거절(CONSTRAINT)
     - 만든 텍스트를 읽기 규칙으로 실제로 다시 읽어 값이 처음과 같은지 확인하고, 다른 유형(소수 9자리 넘는 값·앞뒤 공백 있는 문자 값)은 lossy 로 알린다
@@ -382,7 +393,8 @@ def family_catalog_export(ctx, a: FamilyCatalogExport):
         sel = [(n, tv, plan["recs"][t]) for n, tv, t in rows]
     text, columns, cut, lossy = CAT.export_text(r, sel, length_unit=a.header_unit, angle_unit=a.angle_unit, newline=a.newline,
                                                 length_format=a.length_format, denominator=a.ftin_denominator,
-                                                params=None if plan is None else plan["params"], stats=stats)
+                                                params=None if plan is None else plan["params"], stats=stats,
+                                                area_unit=a.area_unit, volume_unit=a.volume_unit)
     skipped = other + cut
     written = len(rows) - len(cut)
     if written <= 0:
@@ -417,6 +429,10 @@ def family_catalog_export(ctx, a: FamilyCatalogExport):
         out["skipped"] = skipped[:EXPORT_SKIPPED_SHOWN]
     if lossy:
         out["lossy"] = [limits.clip_chars(n, 40) for n in lossy[:EXPORT_LOSSY_SHOWN]]
+    if any(c["kind"] == "AREA" for c in columns):   # 면적·체적 열이 있는 패밀리만 키를 더한다(그런 열이 없으면 응답은 이전과 같다)
+        out["area_unit"] = a.area_unit
+    if any(c["kind"] == "VOLUME" for c in columns):
+        out["volume_unit"] = a.volume_unit
     if ftin:   # 옵션을 쓴 때만 키를 더한다(기본 응답은 이전과 같다)
         out["length_format"] = "feet_inches"
         out["ftin"] = {"denominator": a.ftin_denominator, "inexact": stats["inexact"], "max_error_mm": round(stats["max_error_mm"], 6)}
