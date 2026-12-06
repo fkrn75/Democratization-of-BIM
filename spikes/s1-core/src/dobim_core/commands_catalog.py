@@ -7,6 +7,7 @@
                        on_exists=skip(기본)은 건너뛰고 overwrite 는 그 유형의 값을 카탈로그 값으로 바꾼다(그 유형을 쓰는 인스턴스는 새 값으로 다시 평가한다).
 - family.catalog.export  패밀리의 프로젝트 유형을 위 두 명령이 그대로 읽는 카탈로그 파일(.txt·.csv)로 쓴다(W2 마흔아홉 번째 PR). 프로젝트는 바꾸지 않고 파일만 쓴다
                        (schedule.export 와 같은 destructive 규칙: 확인 토큰·덮어쓰기 인자·스냅숏). 쓰기 규칙은 family/catalog.py 의 export_text.
+W2 쉰다섯 번째 PR: 길이 칸의 피트·인치 분수 표기 읽기(family/catalog.py ftin_mm)·내보내기의 피트·인치 표기(length_format)·여러 레시피 version 내보내기(versions=all).
 만들어진 유형은 family.register 가 만든 것과 같은 행이라 IFC 내보내기·가져오기·일람표·도면이 같은 길을 탄다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -133,13 +134,16 @@ class FamilyCatalogList(CatalogSource):
 
 
 @command("family.catalog.list", kind="query", risk="read", group="family",
-         summary="유형 카탈로그(CSV)를 읽어 유형 이름·매개변수 값 표와 오류 목록을 돌려준다(머리글 단위는 내부 mm·도로 환산). 패밀리를 주면 열을 레시피와 맞춰 보고 값을 평가한다. 프로젝트는 바꾸지 않는다",
+         summary="유형 카탈로그(CSV)를 읽어 유형 이름·매개변수 값 표와 오류 목록을 돌려준다(머리글 단위는 내부 mm·도로 환산, 길이 칸의 피트·인치 표기 3'-0 1/2\" 도 읽는다). 패밀리를 주면 열을 레시피와 맞춰 보고 값을 평가한다. 프로젝트는 바꾸지 않는다",
          args=FamilyCatalogList, needs_project=False, idempotent=True, since="0.46",
          examples=[{"text": ",width##LENGTH##MILLIMETERS,height##LENGTH##MILLIMETERS,fire_rating##OTHER##,is_external##YESNO##\n"
-                            "D900,900,2100,NONE,no\nD1000,1000,2100,EI30,yes\nD50,50,2100,NONE,no\n", "family": "door.single"}])
+                            "D900,900,2100,NONE,no\nD1000,1000,2100,EI30,yes\nD50,50,2100,NONE,no\n", "family": "door.single"},
+                   {"text": ",width##LENGTH##FEET,height##LENGTH##FEET\nD3ft,3'-0\",6' - 10 1/2\"\nD36in,36\",84 1/2\"\n", "family": "door.single"}])
 def family_catalog_list(env, a: FamilyCatalogList):
     """규칙:
     - 첫 행 머리글 `,이름##종류##단위`, 이후 행 `유형 이름,값...`. 길이·각도 값은 머리글 단위에서 내부 mm·도로 환산한다. 빈 칸은 레시피 기본값(값에 넣지 않는다)
+    - 길이 칸에 `'`·`"` 가 있으면 피트·인치 표기(`3'-0 1/2"`·`2' 6"`·`36 1/2"`·`1/2"`·`-3'-6"`)로 읽어 머리글 단위와 무관하게 mm 로 환산한다(1 in = 25.4 mm 정확,
+      소수 9자리 반올림). 읽을 수 없는 표기(분모 0·`1/2/3"` 등)는 그 행만 bad_value 오류다. 기호 없는 칸은 지금까지처럼 머리글 단위의 십진수다
     - 파일 전체가 못 쓰게 틀렸으면(인코딩·CSV 구문·머리글 없음) CONSTRAINT. 열·행 하나의 문제는 errors 에 담고 나머지는 계속 읽는다
     - 패밀리(family·path·recipe)를 주면 열을 유형 매개변수에 묶고(이름은 대소문자·공백·하이픈 무시) 종류를 맞춰 보며, 행 값은 범위·열거·제약까지 평가한다"""
     r = plan = None
@@ -193,12 +197,34 @@ class FamilyCatalogExport(A):
     bom: bool = Field(False, description="참이면 UTF-8 BOM 을 앞에 붙인다(Excel 이 UTF-8 로 여는 데 필요할 수 있다). 읽기는 BOM 을 허용한다")
     newline: Literal["crlf", "lf"] = Field("crlf", description="줄 끝: crlf(기본, 윈도우 텍스트 파일·CSV 표준) 또는 lf")
     overwrite: bool = Field(False, description="거짓이면 이미 있는 파일을 덮어쓰지 않는다. 참이면 덮어쓰며 덮어쓰기 전에 자동 스냅숏을 남긴다(확인 토큰 필요)")
+    length_format: Literal["decimal", "feet_inches"] = Field(
+        "decimal", description="길이 칸 표기: decimal=머리글 단위의 십진수(기본), feet_inches=피트·인치 분수 표기(`3' - 0 1/2\"`, family.catalog.list·load 가 그대로 읽는다). "
+                               "분수로 쓰면 값은 가장 가까운 1/ftin_denominator 인치로 반올림되며 달라진 유형은 lossy 로 알린다")
+    ftin_denominator: Literal[1, 2, 4, 8, 16, 32, 64, 128, 256] = Field(
+        64, description="feet_inches 의 분모 상한(인치를 1/이 값 눈금으로 반올림): 1·2·4·...·256, 기본 64. length_format=feet_inches 일 때만 줄 수 있다")
+    versions: Literal["latest", "all"] = Field(
+        "latest", description="latest=가장 높은 version 의 레시피로 올라온 유형만(기본, 다른 version 유형은 건너뜀). "
+                              "all=그 패밀리의 모든 version 유형을 함께 쓴다(열은 모든 version 의 유형 매개변수 합집합, 그 version 에 없는 값의 칸은 비워 읽으면 기본값). "
+                              "가장 높은 version 에 없는 열이 생기면 load 에 unknown=ignore 가 필요하다")
 
     @model_validator(mode="after")
     def _types(self):
         if self.types is not None and len(set(self.types)) != len(self.types):
             raise ValueError("types 에 같은 이름이 두 번 있다")
+        given = self.model_fields_set
+        if self.length_format != "feet_inches":
+            if "ftin_denominator" in given:
+                raise ValueError("ftin_denominator 는 length_format=feet_inches 일 때만 줄 수 있다")
+        elif "unit" in given and self.unit not in ("FEET", "INCHES"):
+            raise ValueError("length_format=feet_inches 에서 길이 머리글 단위는 FEET(기본)·INCHES 만 쓴다(칸의 표기가 단위를 정한다)")
         return self
+
+    @property
+    def header_unit(self) -> str:
+        """길이 머리글 단위: 피트·인치 표기는 Revit 관례대로 FEET(INCHES 를 고를 수 있다), 십진은 unit."""
+        if self.length_format == "feet_inches":
+            return self.unit if "unit" in self.model_fields_set else "FEET"
+        return self.unit
 
 
 def _export_target(ctx, a: FamilyCatalogExport):
@@ -220,8 +246,60 @@ def _export_preview(ctx, a: FamilyCatalogExport):
     return {"will_write": p.name, "family": a.family, "overwrites": p.exists(), "snapshot_before_overwrite": p.exists()}
 
 
+def _version_plan(ctx, r, tids: list[str], want: set[str] | None):
+    """versions=all: 그 패밀리의 모든 version 유형 -> (열 정의 합집합, {유형 id: 그 유형의 Recipe}, 건너뛴 [{...}], 쓰는 유형 id 목록).
+    열 정의는 그 매개변수를 유형 매개변수로 가진 가장 높은 version 의 것(같은 version 이면 레시피 해시 순). 같은 이름이 두 정의로 갈리면(종류·단위가 다름)
+    가장 높은 정의와 다른 version 의 유형은 건너뛴다(param_conflict). 같은 이름의 유형이 다른 version 에 있으면 가장 높은 version 의 것만 쓴다(shadowed)."""
+    st = ctx.st
+    recs: dict[str, tuple] = {}   # 레시피 해시 -> (Recipe 또는 None, 레시피 version 또는 None)
+    for t in tids:
+        tp = st.el[t]["params"]
+        h = tp["recipe_hash"]
+        if h not in recs:
+            try:
+                rec, _ = FE.load_recipe(tp["recipe"])
+                recs[h] = (rec, rec.version)
+            except FamilyError:
+                recs[h] = (None, None)
+    order = sorted((h for h, (rec, _) in recs.items() if rec is not None), key=lambda h: (-recs[h][1], h))
+    union: dict = {}
+    for h in order:   # 높은 version 부터: 처음 본 정의가 열 정의
+        for k, p in recs[h][0].params.items():
+            if p.kind == "type":
+                union.setdefault(k, p)
+    heads = {k: CAT.header_of(k, p, "MILLIMETERS", "DEGREES")[1:] for k, p in union.items()}
+    skipped: list[dict] = []
+    picked: list[tuple[str, int, str, str]] = []   # (이름, version, 유형 id, 레시피 해시)
+    for t in tids:
+        tp = st.el[t]["params"]
+        nm = tp["name"]
+        if want is not None and nm not in want:
+            continue
+        rec = recs[tp["recipe_hash"]][0]
+        if rec is None:
+            skipped.append({"name": limits.clip_chars(nm, 40), "code": "recipe_invalid", "reason": "이 유형이 올라온 레시피를 읽을 수 없다"})
+            continue
+        clash = sorted(k for k, p in rec.params.items() if p.kind == "type" and CAT.header_of(k, p, "MILLIMETERS", "DEGREES")[1:] != heads[k])
+        if clash:
+            skipped.append({"name": limits.clip_chars(nm, 40), "code": "param_conflict",
+                            "reason": f"레시피 version {rec.version} 의 {clash[0]} 가 더 높은 version 과 종류·단위가 달라 한 열에 쓸 수 없다"})
+            continue
+        picked.append((nm, rec.version, t, tp["recipe_hash"]))
+    best: dict[str, int] = {}   # 이름 -> 그 이름 유형의 가장 높은 version
+    for nm, ver, _, _ in picked:
+        best[nm] = max(ver, best.get(nm, ver))
+    use: list[str] = []
+    for nm, ver, t, h in picked:
+        if best[nm] == ver:
+            use.append(t)
+        else:
+            skipped.append({"name": limits.clip_chars(nm, 40), "code": "shadowed",
+                            "reason": f"같은 이름의 더 높은 version({best[nm]}) 유형이 있어 건너뛴다(한 줄에 하나만 쓸 수 있다)"})
+    return union, {t: recs[st.el[t]["params"]["recipe_hash"]][0] for t in use}, skipped, use
+
+
 def _export_rows(ctx, a: FamilyCatalogExport):
-    """(Recipe, [(이름, 타입 값, 유형 id)], 다른 레시피라 건너뛴 [{...}]). 거절 사유는 DobimError."""
+    """(Recipe, [(이름, 타입 값, 유형 id)], 다른 레시피라 건너뛴 [{...}], 여러 version 계획 또는 None). 거절 사유는 DobimError."""
     st = ctx.st
     tids = [t for t in sorted(st.by_kind.get("ftype", ())) if st.el[t]["family_id"] == a.family]
     if not tids:
@@ -239,17 +317,26 @@ def _export_rows(ctx, a: FamilyCatalogExport):
     rows: list[tuple[str, dict, str]] = []
     other: list[dict] = []
     seen: set[str] = set()
-    for t in tids:
-        tp = st.el[t]["params"]
-        nm = tp["name"]
-        if want is not None and nm not in want:
-            continue
-        seen.add(nm)
-        if tp["recipe_hash"] != rhash:
-            other.append({"name": limits.clip_chars(nm, 40), "code": "other_recipe",
-                          "reason": "다른 내용(또는 version)의 레시피로 올라온 유형이라 가장 높은 version 의 열과 맞지 않는다"})
-            continue
-        rows.append((nm, tp["type_values"], t))
+    plan = None
+    if a.versions == "all":   # 여러 version: 열은 모든 version 의 합집합, 행은 그 version 의 레시피로 푼다
+        union, recs, other, use = _version_plan(ctx, r, tids, want)
+        plan = {"params": union, "recs": recs}
+        for t in use:
+            tp = st.el[t]["params"]
+            rows.append((tp["name"], tp["type_values"], t))
+        seen = {st.el[t]["params"]["name"] for t in tids}
+    else:
+        for t in tids:
+            tp = st.el[t]["params"]
+            nm = tp["name"]
+            if want is not None and nm not in want:
+                continue
+            seen.add(nm)
+            if tp["recipe_hash"] != rhash:
+                other.append({"name": limits.clip_chars(nm, 40), "code": "other_recipe",
+                              "reason": "다른 내용(또는 version)의 레시피로 올라온 유형이라 가장 높은 version 의 열과 맞지 않는다"})
+                continue
+            rows.append((nm, tp["type_values"], t))
     if want is not None and want - seen:
         miss = sorted(want - seen)
         raise DobimError("NOT_FOUND", f"그 패밀리에 없는 유형 이름이다: {', '.join(limits.clip_chars(m, 30) for m in miss[:3])}" + (" 외" if len(miss) > 3 else ""),
@@ -264,13 +351,15 @@ def _export_rows(ctx, a: FamilyCatalogExport):
                          details={"duplicates": [limits.clip_chars(d, 64) for d in dup[:20]], "total": len(dup)})
     if len(rows) > CAT.MAX_ROWS:
         raise DobimError("CONSTRAINT", f"유형이 {len(rows)}개라 카탈로그 상한 {CAT.MAX_ROWS}개를 넘는다", path="/types", hint="types 로 나눠 내보내세요")
-    return r, rows, other
+    return r, rows, other, plan
 
 
 @command("family.catalog.export", kind="session", risk="destructive", group="family",
-         summary="패밀리의 프로젝트 유형을 유형 카탈로그(.txt·.csv)로 내보낸다(family.catalog.list·load 가 그대로 읽는 형식, 길이·각도 단위 선택). 프로젝트는 바꾸지 않는다",
+         summary="패밀리의 프로젝트 유형을 유형 카탈로그(.txt·.csv)로 내보낸다(family.catalog.list·load 가 그대로 읽는 형식, 길이·각도 단위 선택, 길이를 피트·인치 분수 표기로, 여러 레시피 version 의 유형을 함께). 프로젝트는 바꾸지 않는다",
          args=FamilyCatalogExport, since="0.49", preview=_export_preview,
-         examples=[{"family": "door.single", "path": "catalog-door.txt", "unit": "METERS", "overwrite": True}])
+         examples=[{"family": "door.single", "path": "catalog-door.txt", "unit": "METERS", "overwrite": True},
+                   {"family": "door.single", "path": "catalog-door-ftin.txt", "length_format": "feet_inches", "ftin_denominator": 32, "overwrite": True},
+                   {"family": "door.single", "path": "catalog-door-all.txt", "versions": "all", "overwrite": True}])
 def family_catalog_export(ctx, a: FamilyCatalogExport):
     """규칙:
     - 열 = 레시피의 유형 매개변수를 이름 순으로(인스턴스 매개변수는 두지 않는다). 머리글 `이름##종류##단위`: mm 수 LENGTH(unit)·deg 수 ANGLE(angle_unit)·
@@ -278,10 +367,22 @@ def family_catalog_export(ctx, a: FamilyCatalogExport):
     - 행 = 유형 이름의 자연 순서(D900 < D1000). 값은 지수 없는 십진 문자열(끝의 0 제거), 참거짓 yes/no, 문자는 CSV 따옴표 규칙. 인코딩 UTF-8(bom 선택)
     - 쓸 수 없는 유형(이름이 64자 초과·앞뒤 공백·제어 문자, 값이 칸에 안 들어감, 다른 레시피로 올라온 유형)은 건너뛰고 skipped 로 알린다. 같은 이름의 유형이 둘이면 거절(CONSTRAINT)
     - 만든 텍스트를 읽기 규칙으로 실제로 다시 읽어 값이 처음과 같은지 확인하고, 다른 유형(소수 9자리 넘는 값·앞뒤 공백 있는 문자 값)은 lossy 로 알린다
+    - length_format=feet_inches: 길이 칸을 피트·인치 분수 표기(`3' - 0 1/2"`)로 쓴다(머리글 단위는 FEET 기본, 읽기는 칸의 표기가 단위를 정한다). 값은 가장 가까운
+      1/ftin_denominator 인치(기본 1/64)로 반올림하고(절반은 크기가 커지는 쪽) 달라진 유형은 lossy 로, 값 개수와 최대 오차(mm)는 ftin 으로 알린다
+    - versions=all: 그 패밀리의 모든 레시피 version 유형을 함께 쓴다. 열은 모든 version 유형 매개변수의 합집합(정의는 가장 높은 version 의 것), 그 유형의 version 에 없는
+      매개변수의 칸은 비운다(읽으면 레시피 기본값). 같은 이름이 여러 version 에 있으면 가장 높은 version 만 쓰고, 열 종류·단위가 어긋나는 version 의 유형은 건너뛴다
     - 프로젝트(요소·이력·해시)는 바꾸지 않는다: 파일만 쓴다(schedule.export 와 같은 경로·덮어쓰기·스냅숏 규칙)"""
     p = _export_target(ctx, a)
-    r, rows, other = _export_rows(ctx, a)
-    text, columns, cut, lossy = CAT.export_text(r, [(n, tv) for n, tv, _ in rows], length_unit=a.unit, angle_unit=a.angle_unit, newline=a.newline)
+    r, rows, other, plan = _export_rows(ctx, a)
+    ftin = a.length_format == "feet_inches"
+    stats: dict = {}
+    if plan is None:
+        sel = [(n, tv) for n, tv, _ in rows]
+    else:
+        sel = [(n, tv, plan["recs"][t]) for n, tv, t in rows]
+    text, columns, cut, lossy = CAT.export_text(r, sel, length_unit=a.header_unit, angle_unit=a.angle_unit, newline=a.newline,
+                                                length_format=a.length_format, denominator=a.ftin_denominator,
+                                                params=None if plan is None else plan["params"], stats=stats)
     skipped = other + cut
     written = len(rows) - len(cut)
     if written <= 0:
@@ -290,14 +391,24 @@ def family_catalog_export(ctx, a: FamilyCatalogExport):
     if len(blob) > CAT.MAX_BYTES:
         raise DobimError("CONSTRAINT", f"카탈로그가 {CAT.MAX_BYTES // 1024}KB 를 넘는다({len(blob)}바이트)", path="/types", hint="types 로 나눠 내보내세요")
     if lossy:
-        ctx.warn(f"유형 {len(lossy)}개는 다시 읽으면 값이 달라진다(소수 9자리 넘는 값·앞뒤 공백이 있는 문자 값 등): {', '.join(limits.clip_chars(n, 30) for n in lossy[:3])}" + (" 외" if len(lossy) > 3 else ""))
+        why = "소수 9자리 넘는 값·앞뒤 공백이 있는 문자 값 등"
+        if ftin and stats["inexact"]:
+            why = f"피트·인치를 1/{a.ftin_denominator} 인치로 반올림했다(최대 오차 {stats['max_error_mm']:.4g} mm)·" + why
+        if plan is not None:
+            why += "·가장 높은 version 의 레시피 범위를 벗어난 값"
+        ctx.warn(f"유형 {len(lossy)}개는 다시 읽으면 값이 달라진다({why}): {', '.join(limits.clip_chars(n, 30) for n in lossy[:3])}" + (" 외" if len(lossy) > 3 else ""))
+    top = {k for k, p in r.params.items() if p.kind == "type"}
+    extra = sorted(c["name"] for c in columns if c["name"] not in top) if plan is not None else []
+    if extra:
+        ctx.warn(f"열 {len(extra)}개({', '.join(limits.clip_chars(n, 20) for n in extra[:3])}{' 외' if len(extra) > 3 else ''})는 가장 높은 version({r.version}) 의 레시피에 없다: "
+                 "그 레시피로 family.catalog.load·list 를 하려면 unknown=ignore 를 주세요")
     snap = C._snapshot_existing(p, ctx.eng.workspace)
     try:
         C._replace(p, lambda tmp: tmp.write_bytes(blob))
     except BaseException:
         C._drop_snapshot(p, snap, ctx.eng.workspace)
         raise
-    out = {"path": p.name, "family": {"id": r.id, "name": r.name}, "unit": a.unit, "angle_unit": a.angle_unit,
+    out = {"path": p.name, "family": {"id": r.id, "name": r.name}, "unit": a.header_unit, "angle_unit": a.angle_unit,
            "encoding": "utf-8-bom" if a.bom else "utf-8", "newline": a.newline,
            "counts": {"types": written, "skipped": len(skipped), "lossy": len(lossy)},
            "columns": columns[:COLUMNS_SHOWN], "columns_total": len(columns), "bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest(),
@@ -306,6 +417,19 @@ def family_catalog_export(ctx, a: FamilyCatalogExport):
         out["skipped"] = skipped[:EXPORT_SKIPPED_SHOWN]
     if lossy:
         out["lossy"] = [limits.clip_chars(n, 40) for n in lossy[:EXPORT_LOSSY_SHOWN]]
+    if ftin:   # 옵션을 쓴 때만 키를 더한다(기본 응답은 이전과 같다)
+        out["length_format"] = "feet_inches"
+        out["ftin"] = {"denominator": a.ftin_denominator, "inexact": stats["inexact"], "max_error_mm": round(stats["max_error_mm"], 6)}
+    if plan is not None:
+        cut_names = {s["name"] for s in cut}
+        by_ver: dict[int, int] = {}
+        for nm, _, t in rows:
+            if limits.clip_chars(nm, 40) not in cut_names:   # 쓰지 못해 건너뛴 유형은 세지 않는다
+                v = plan["recs"][t].version
+                by_ver[v] = by_ver.get(v, 0) + 1
+        out["versions"] = {"mode": "all", "types_by_version": {str(v): by_ver[v] for v in sorted(by_ver, reverse=True)}}
+        if extra:
+            out["versions"]["extra_columns"] = [limits.clip_chars(n, 40) for n in extra[:COLUMNS_SHOWN]]
     return out
 
 
