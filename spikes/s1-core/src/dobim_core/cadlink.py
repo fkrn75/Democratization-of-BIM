@@ -4,8 +4,9 @@
 링크는 한 뷰에 속한 비 IFC 의도 요소다(관계 annot_of, 정의는 DoBIM_Defs 로 IFC 를 왕복한다). 선 데이터는 저장하지 않고 그릴 때 원본 파일에서 읽는다:
     params = {"name", "view", "path"(작업 폴더 기준 상대 경로, / 구분), "sha256"(링크·다시 읽기 때 원본 바이트의 해시), "bytes", "unit"(mm 환산 이름),
               "align"(internal | shared | center), "rev"(다시 읽기 횟수 + 1: 값이 바뀌어야 그림 질의가 파일 상태를 다시 본다), "layers"?(보일 층 이름, 없으면 켜진 층 전부),
-              "offset"?([x, y] mm, 0 이 아닐 때만), "rotation"?(도 0 < r < 360, 0 이 아닐 때만)}
+              "offset"?([x, y] mm, 0 이 아닐 때만), "rotation"?(도 0 < r < 360, 0 이 아닐 때만), "clip"?(참일 때만: 속한 뷰의 자르기 사각형으로 선분 단위로 자른다)}
 배치(W2 쉰세 번째 PR): 원본 좌표 -> 맞춤(internal·shared·center) -> 회전(맞춰진 기준점 둘레, 반시계) -> 오프셋(뷰 좌표 mm) 순이다. offset·rotation 키가 없으면 이전과 같다.
+종속 뷰(W2 쉰여섯 번째 PR): 종속 뷰는 부모 뷰의 링크를 (배치 그대로) 이어받아 자기 자르기 안만 보인다(clip_items). 링크 선은 저장하지 않으므로 부모 링크를 고치면 따라간다.
 그림 항목은 2D 작도(drafting.py)와 같은 모양이다. 층 이름은 `CAD-<원본 층 이름>` 이라 draft.layer.set 으로 층별 선 굵기·선종류·색을 덮어쓸 수 있다.
 파일 상태가 ok 가 아니면(없음·해시 다름·못 읽음·작업 폴더 밖) 그리지 않는다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
@@ -14,11 +15,12 @@ from __future__ import annotations
 import copy
 import json
 import re
-from math import isfinite
+from math import hypot, isfinite
 from pathlib import Path
 
 from dobim_core import cadio
 from dobim_core import coords as PC
+from dobim_core import viewdep as VDP   # 순수 규칙 모듈(그래프·도면 모듈을 import 하지 않는다): 선분 자르기를 그대로 쓴다
 from dobim_core.errors import DobimError
 from dobim_core.paths import resolve_in_workspace
 
@@ -64,9 +66,9 @@ def _num(v) -> bool:
 
 def params_error(p) -> str | None:
     """cadlink 행 params 의 문제(없으면 None). 선택 키 layers 는 층 이름의 정렬된 중복 없는 목록이다(정규형).
-    선택 키 offset([x, y] mm, ±COORD_MAX 안, 둘 다 0 이면 키를 두지 않는다)·rotation(도, 0 < r < 360, 0 이면 키를 두지 않는다)도 정규형이다."""
+    선택 키 offset([x, y] mm, ±COORD_MAX 안, 둘 다 0 이면 키를 두지 않는다)·rotation(도, 0 < r < 360, 0 이면 키를 두지 않는다)·clip(참일 때만)도 정규형이다."""
     req = {"name", "view", "path", "sha256", "bytes", "unit", "align", "rev"}
-    if not isinstance(p, dict) or req - set(p) or set(p) - req - {"layers", "offset", "rotation"}:
+    if not isinstance(p, dict) or req - set(p) or set(p) - req - {"layers", "offset", "rotation", "clip"}:
         return "cadlink 의 파라미터 키가 다르다"
     if not (isinstance(p["name"], str) and 1 <= len(p["name"]) <= NAME_MAX and "\x00" not in p["name"]):
         return "cadlink.name 이 올바르지 않다"
@@ -96,6 +98,8 @@ def params_error(p) -> str | None:
         r = p["rotation"]
         if not (_num(r) and 0 < r < 360):
             return "cadlink.rotation 은 도(0 초과 360 미만, 0 이면 키를 두지 않는다)다"
+    if "clip" in p and p["clip"] is not True:
+        return "cadlink.clip 은 참일 때만 키를 둔다(거짓이면 키를 두지 않는다)"
     if len(json.dumps(p, sort_keys=True, ensure_ascii=False, separators=(",", ":"))) > PARAMS_CHARS_MAX:
         return "CAD 링크의 정의가 너무 크다"
     if len(json.dumps(p, sort_keys=True, ensure_ascii=True, separators=(",", ":"))) > DEF_ESC_MAX:
@@ -289,22 +293,83 @@ def items(d: str, p: dict, cad: "cadio.Cad", sc: float, eff: dict | None, style,
                 out.append(("text", d, lay, col, _r(x), _r(y), round(size, 3), pr[5], pr[7], round((pr[6] + rot) % 360.0, 4) + 0.0))
     return tuple(out), dropped
 
-# ================================================================ 뷰 사이 복사 (cad.copy_to_view·view.duplicate with_links 가 쓴다)
-def copy_links(ctx, src: str, dst: str, only=None) -> list:
+
+# ================================================================ 자르기 영역으로 선분 단위 자르기 (종속 뷰의 링크 상속·clip 링크, W2 쉰여섯 번째 PR, baseline.md 115절)
+def _r3(v: float) -> float:
+    return round(v, 3) + 0.0
+
+
+def clip_items(items, crop, arc_points) -> tuple:
+    """링크 그림 항목(line·circle·text)을 사각 자르기 영역 crop=[x1, y1, x2, y2](뷰 좌표 mm, 경계 포함)으로 자른다. 입력 항목은 바꾸지 않는다.
+    - line: 선분 단위로 자른다(VDP.clip_segment: Liang-Barsky). 안에 든 선분은 같은 항목 그대로, 밖은 버리고, 걸친 것은 경계에서 잘라 좌표를 소수 3자리로 반올림한다. 경계 위의 선분은 남고, 한 점에서만 닿거나 반올림하면 한 점이 되는 조각은 버린다
+    - circle: 둘레가 통째로 안이면 원 그대로, 둘레가 영역과 만나지 않으면 버리고, 걸치면 5도 간격 꺾은선(arc_points)으로 풀어 선분 단위로 자른다(굵기·색은 원과 같다)
+    - text: 삽입점이 영역 안(경계 포함, 1e-6 여유)이면 남기고 아니면 버린다(모델 문자의 자르기 규칙 scene._crop_texts 와 같다. 글 상자 전체가 아니라 삽입점으로 판정한다)
+    arc_points 는 drafting.arc_points(순환 import 를 피하려고 받는다)."""
+    x0, y0, x1, y1 = crop
+    eps = VDP.EPS
+    out: list = []
+    app = out.append
+
+    def seg(it, ax, ay, bx, by):
+        r = VDP.clip_segment((ax, ay), (bx, by), crop)
+        if r is None:
+            return
+        (cx, cy), (dx, dy) = r
+        cx, cy, dx, dy = _r3(cx), _r3(cy), _r3(dx), _r3(dy)
+        if cx != dx or cy != dy:
+            app(("line", it[1], it[2], it[3], it[4], cx, cy, dx, dy))
+
+    for it in items:
+        k = it[0]
+        if k == "line":
+            ax, ay, bx, by = it[5], it[6], it[7], it[8]
+            lo_x, hi_x = (ax, bx) if ax <= bx else (bx, ax)
+            lo_y, hi_y = (ay, by) if ay <= by else (by, ay)
+            if lo_x >= x0 and hi_x <= x1 and lo_y >= y0 and hi_y <= y1:
+                app(it)
+            elif hi_x < x0 - eps or lo_x > x1 + eps or hi_y < y0 - eps or lo_y > y1 + eps:
+                continue
+            else:
+                seg(it, ax, ay, bx, by)
+        elif k == "circle":
+            cx, cy, r = it[5], it[6], it[7]
+            if cx - r >= x0 and cx + r <= x1 and cy - r >= y0 and cy + r <= y1:
+                app(it)
+                continue
+            if cx + r < x0 - eps or cx - r > x1 + eps or cy + r < y0 - eps or cy - r > y1 + eps:
+                continue
+            dmin = hypot(max(x0 - cx, 0.0, cx - x1), max(y0 - cy, 0.0, cy - y1))   # 중심에서 영역의 가장 가까운 점·가장 먼 꼭짓점까지 거리: 둘레가 그 사이에 없으면 영역과 만나지 않는다
+            dmax = hypot(max(abs(cx - x0), abs(cx - x1)), max(abs(cy - y0), abs(cy - y1)))
+            if r < dmin - eps or r > dmax + eps:
+                continue
+            pts = arc_points((cx, cy), r, 0.0, 360.0, closed=True)
+            for i in range(len(pts) - 1):
+                seg(it, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
+        elif k == "text":
+            if x0 - eps <= it[4] <= x1 + eps and y0 - eps <= it[5] <= y1 + eps:
+                app(it)
+        else:
+            app(it)
+    return tuple(out)
+
+
+# ================================================================ 뷰 사이 복사 (cad.copy_to_view·view.duplicate with_links·view.dependent.detach 가 쓴다)
+def copy_links(ctx, src: str, dst: str, only=None, clip: bool = False, what: str = "복사하면") -> list:
     """뷰 src 에 속한 CAD 링크를 새 id 로 복사해 뷰 dst 에 단다(경로·해시·단위·정렬·층·배치·rev 는 그대로, 뷰만 바뀐다). only 가 있으면 그 id 만. 새 id 목록(id 순)을 돌려준다.
-    프로젝트 256개·뷰마다 32개 상한을 넘으면 아무것도 만들지 않고 CONSTRAINT."""
+    clip 이면 복사본에 clip 키를 둔다(dst 의 자르기로 자른다: 종속 뷰를 떼어 낼 때 이어받던 모습을 그대로 두려는 것).
+    프로젝트 256개·뷰마다 32개 상한을 넘으면 아무것도 만들지 않고 CONSTRAINT(what 은 거절 문장의 주어)."""
     st = ctx.st
     ids = [a for a in sorted(ctx.rels_in("annot_of", src)) if st.el[a]["kind"] == "cadlink" and (only is None or a in only)]
     if not ids:
         return []
     on_dst = sum(1 for i in st.by_kind.get("cadlink", ()) if st.el[i]["params"]["view"] == dst)
     if len(st.by_kind.get("cadlink", ())) + len(ids) > LINKS_MAX or on_dst + len(ids) > LINKS_PER_VIEW:
-        raise DobimError("CONSTRAINT", f"CAD 링크는 프로젝트 {LINKS_MAX}개·뷰마다 {LINKS_PER_VIEW}개까지다(복사하면 넘는다)", path="/view")
+        raise DobimError("CONSTRAINT", f"CAD 링크는 프로젝트 {LINKS_MAX}개·뷰마다 {LINKS_PER_VIEW}개까지다({what} 넘는다)", path="/view")
     out = []
     for a in ids:
         r = st.el[a]
         nid = ctx.new_id("cadlink")
-        ctx.put_el(nid, dict(r, params={**copy.deepcopy(r["params"]), "view": dst}))
+        ctx.put_el(nid, dict(r, params={**copy.deepcopy(r["params"]), "view": dst, **({"clip": True} if clip else {})}))
         ctx.rel("annot_of", nid, dst, True)
         out.append(nid)
     return out

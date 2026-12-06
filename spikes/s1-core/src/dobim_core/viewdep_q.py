@@ -67,6 +67,20 @@ def parent_draft_ids(g, v):
     return tuple(out)
 
 
+def parent_cad_ids(g, v):
+    """종속 뷰 v 가 이어받는 부모 뷰의 CAD 링크 id(정렬)(W2 쉰여섯 번째 PR, baseline.md 115절). 부모에 링크가 없거나 v 가 종속 뷰가 아니면 빈 값.
+    링크 선은 저장하지 않고 그릴 때 부모 링크에서 읽으므로 부모 링크를 고치거나(cad.set) 지우거나 다시 읽으면(cad.reload) 종속 뷰도 따라간다."""
+    pc = _parent_of(g, v)
+    if pc is None:
+        return ()
+    out = []
+    for a in sorted(Q.rel_in(g, "annot_of", pc[0])):
+        r = Q.el(g, a)
+        if r is not None and r["kind"] == "cadlink":
+            out.append(a)
+    return tuple(out)
+
+
 # ---------------------------------------------------------------- 맞춤선
 def _segment(p, m):
     """뷰의 자르기 안에 보이는 맞춤선 선분 ((x0,y0),(x1,y1)) 또는 None."""
@@ -133,4 +147,4 @@ def matchline_labels(g, v):
     return tuple(out)
 
 
-D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({parent_annot_ids, parent_draft_ids, matchline_lines, matchline_labels})
+D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({parent_annot_ids, parent_draft_ids, parent_cad_ids, matchline_lines, matchline_labels})

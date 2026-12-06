@@ -699,11 +699,14 @@ def view_drafts(g, v):
     마스킹 영역을 먼저 내야 다른 2D 요소는 가리지 않고 모델 선만 가린다(모델 선은 2D 요소보다 먼저 그린다)."""
     ids = []
     cads = []
+    inherited = frozenset()
     own = Q.rel_in(g, "annot_of", v)
     vr = Q.el(g, v)
     if vr is not None and "dependent_of" in vr["params"]:   # 종속 뷰(W2 서른 번째 PR): 부모의 2D 작도 중 자르기 안에 걸리는 것을 더한다
         from dobim_core import viewdep_q as VQ
         own = set(own) | set(g.q(VQ.parent_draft_ids, v))
+        inherited = frozenset(g.q(VQ.parent_cad_ids, v))   # 부모 뷰의 CAD 링크(W2 쉰여섯 번째 PR): 이어받아 자기 자르기로 자른 선을 그린다
+        own = set(own) | inherited
     for a in own:
         r = Q.el(g, a)
         if r is not None and r["kind"] == "draft":
@@ -716,8 +719,8 @@ def view_drafts(g, v):
         if flag:
             break
         out.extend(g.q(draft_items, a))   # 마스킹 영역이 먼저(아래 모델 선만 가린다)
-    for a in sorted(cads):   # 밑그림(CAD 링크)은 마스킹 다음, 다른 2D 요소 아래
-        out.extend(g.q(cad_items, a))
+    for a in sorted(cads):   # 밑그림(CAD 링크)은 마스킹 다음, 다른 2D 요소 아래(이어받은 링크와 직접 둔 링크는 id 순으로 섞인다)
+        out.extend(g.q(cad_items_in, v, a) if a in inherited else g.q(cad_items, a))
     for flag, a in ids:
         if flag:
             out.extend(g.q(draft_items, a))
@@ -752,18 +755,40 @@ def cad_items(g, d):
     def style(lay):
         w, lt, col = lays.get(lay, DEFAULT_STYLE)
         return WEIGHT_MM[w], LINETYPE_MM[lt], col
-    return CL.items(d, p, cad, float(vr["params"]["scale"]), eff, style, dash_path, arc_points)[0]
+    its = CL.items(d, p, cad, float(vr["params"]["scale"]), eff, style, dash_path, arc_points)[0]
+    if p.get("clip") and vr["params"].get("crop") is not None:   # clip 링크(W2 쉰여섯 번째 PR): 속한 뷰의 자르기 사각형으로 선분 단위로 자른다. 키가 없으면 이전과 같다
+        return CL.clip_items(its, vr["params"]["crop"], arc_points)
+    return its
+
+
+def cad_items_in(g, v, d):
+    """종속 뷰 v 가 이어받은 부모 뷰의 CAD 링크 d 의 그림 항목: 부모에서 그리는 항목(cad_items: 부모의 배치·층·스타일 그대로)을 v 의 자르기 사각형으로 선분 단위로 자른다
+    (W2 쉰여섯 번째 PR, baseline.md 115절). 첫 인자가 뷰라 뷰를 지우면 이 노드도 치운다(VIEW_SCOPED). 자르기가 없는 종속 뷰는 부모와 같은 항목이다."""
+    its = g.q(cad_items, d)
+    vr = Q.el(g, v)
+    crop = None if vr is None else vr["params"].get("crop")
+    if not its or crop is None:
+        return its
+    return CL.clip_items(its, crop, arc_points)
 
 
 def view_cad_status(g, v):
-    """뷰의 CAD 링크 중 원본을 못 쓰는 것 ((링크 id, 이름, 경로, 상태, 설명), ...) 을 id 순으로. 없으면 빈 값."""
+    """뷰의 CAD 링크 중 원본을 못 쓰는 것 ((링크 id, 이름, 경로, 상태, 설명), ...) 을 id 순으로. 없으면 빈 값.
+    종속 뷰는 이어받은 부모 링크의 상태도 낸다(설명 앞에 '부모 뷰 링크:' 를 붙인다)."""
     out = []
-    for a in sorted(Q.rel_in(g, "annot_of", v)):
+    ids = set(Q.rel_in(g, "annot_of", v))
+    inh = ()
+    vr = Q.el(g, v)
+    if vr is not None and "dependent_of" in vr["params"]:
+        from dobim_core import viewdep_q as VQ
+        inh = g.q(VQ.parent_cad_ids, v)
+        ids |= set(inh)
+    for a in sorted(ids):
         r = Q.el(g, a)
         if r is not None and r["kind"] == "cadlink":
             st, why = g.q(cad_state, a)
             if st != "ok":
-                out.append((a, r["params"]["name"], r["params"]["path"], st, why))
+                out.append((a, r["params"]["name"], r["params"]["path"], st, ("부모 뷰 링크: " + why) if a in inh else why))
     return tuple(out)
 
 
@@ -780,4 +805,4 @@ def item_points(it) -> list:
 
 
 # 뷰를 지우면 뷰에 딸린 질의 노드를 치운다(drawing.forget_views 가 이 집합을 본다). 공용 파일(drawing.py)을 고치지 않으려고 여기서 늘린다
-D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({view_drafts, view_cad_status})
+D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({view_drafts, view_cad_status, cad_items_in})

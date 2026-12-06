@@ -150,9 +150,11 @@ def copy_annots(ctx, src: str, dst: str, only=None) -> dict:
     return counts
 
 
-def detach(ctx, did: str, with_annots: bool = True) -> dict:
+def detach(ctx, did: str, with_annots: bool = True, with_links: bool = True) -> dict:
     """종속 뷰 did 를 독립 뷰로 굳힌다: dependent_of 키만 떼고 복사해 둔 설정·자르기는 그대로 둔다(도면이 갑자기 바뀌지 않는다: 뷰 템플릿을 뗄 때와 같은 규약).
-    with_annots 면 지금 이 종속 뷰에 보이는 부모 주석(자르기 안에 걸린 치수·태그·2D 작도)을 새 id 로 복사해 이 뷰의 것으로 만든다. 복사한 개수를 돌려준다."""
+    with_annots 면 지금 이 종속 뷰에 보이는 부모 주석(자르기 안에 걸린 치수·태그·2D 작도)을 새 id 로 복사해 이 뷰의 것으로 만든다. 복사한 개수를 돌려준다.
+    with_links 면 이어받던 부모 CAD 링크(W2 쉰여섯 번째 PR, baseline.md 115절)를 배치 그대로 새 id 로 복사하되 clip 키를 둬 이 뷰의 자르기로 계속 자른다(분리 전후 보이는 것이 같다).
+    부모에 링크가 있을 때만 결과에 "link" 키가 있다(없으면 이전과 같은 모양). 프로젝트 256개·뷰마다 32개 상한을 넘으면 아무것도 바꾸지 않고 CONSTRAINT."""
     st = ctx.st
     p = st.el[did]["params"]
     pid = p["dependent_of"]
@@ -163,6 +165,11 @@ def detach(ctx, did: str, with_annots: bool = True) -> dict:
         seen = set(g.q(VQ.parent_annot_ids, did)) | set(g.q(VQ.parent_draft_ids, did))
         if seen:
             counts = copy_annots(ctx, pid, did, only=seen)
+    if with_links and st.el.get(pid) is not None:
+        from dobim_core import cadlink as CL   # 지연 import: 링크 모듈은 이 모듈을 import 한다(순환 방지)
+        n = len(CL.copy_links(ctx, pid, did, clip=True, what="링크를 이어받아 복사하면"))
+        if n:
+            counts["link"] = n
     ctx.put_el(did, dict(st.el[did], params={k: v for k, v in p.items() if k != "dependent_of"}))
     return counts
 
