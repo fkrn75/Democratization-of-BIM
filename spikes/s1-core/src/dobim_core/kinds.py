@@ -27,6 +27,7 @@ from dobim_core import gparams as GP
 from dobim_core import guidegrid as GG
 from dobim_core import keyscheds as KS
 from dobim_core import modelgeom as MG
+from dobim_core import phases as PHA
 from dobim_core import punits as PUN
 from dobim_core import refplanes as RFP
 from dobim_core import roofpoly as RP
@@ -337,7 +338,7 @@ def _vtemplate_params(p):
     return _check_opt("vtemplate", p, {"name": _name}, {"vg": vg_ok, "filters": vg_filters_ok, "scale": lambda v: type(v) is int and 1 <= v <= 1000, "style": _STYLE_OK})
 
 
-_VG_VIEW_KEYS = ("vg", "filters", "template", "style")
+_VG_VIEW_KEYS = ("vg", "filters", "template", "style", "phase", "phase_filter")   # phase·phase_filter: 뷰 위상·위상 필터(W2 예순 번째 PR, VIEW-22, phases.py). 템플릿과 무관하게 뷰 자신의 값이다
 # 뷰의 선택 파라미터(없으면 키 자체가 없다): crop 잘라내기(부위 상세 뷰), dims 승강기·계단 치수 자동 표기(평면·단면), finish 입면의 외부 마감 해치·재료 문자(입면),
 # vg·filters·template 가시성·그래픽 재정의·필터·템플릿(W1 1-C, 모든 종류)
 # parent 콜아웃 뷰의 부모 뷰 id(W1 1-C 2차, VIEW-06): 부모와 같은 종류이고 crop 이 콜아웃 범위다(부모 뷰에 콜아웃 기호로 그린다)
@@ -374,7 +375,8 @@ def matchlines_ok(v) -> bool:
 
 _VIEW_OPT_CHECK = {"with_site": _TRUE, "crop": _crop_ok, "dims": _TRUE, "finish": _TRUE, "vg": vg_ok, "filters": vg_filters_ok, "template": id_ok, "style": _STYLE_OK, "parent": id_ok,
                    "dependent_of": id_ok, "matchlines": matchlines_ok, "rcp": _TRUE, "area": lambda v: v in AREA_SCHEMES, "workplane": id_ok,
-                   "discipline": VB.discipline_ok, "subdiscipline": VB.text_ok, "view_group": VB.text_ok}
+                   "discipline": VB.discipline_ok, "subdiscipline": VB.text_ok, "view_group": VB.text_ok,
+                   "phase": lambda v: PHA.view_keys_error({"phase": v}) is None, "phase_filter": lambda v: PHA.view_keys_error({"phase_filter": v}) is None}
 
 
 def _view_params(p):
@@ -3141,6 +3143,11 @@ def _guidegrid_params(p):
     return GG.shape_error(p)
 
 
+def _phases_params(p):
+    """위상 목록 행(W2 예순 번째 PR, VIEW-22, phases.params_error): name = phases + 순서 있는 이름 목록 names + 선택 work_view·work_phase(둘 중 하나). 기본 목록은 저장하지 않는다."""
+    return PHA.params_error(p)
+
+
 def _keysched_params(p):
     """키 일람표 행(W2 서른아홉 번째 PR, DOC-11, keyscheds.params_error): 이름·대상 범주·키 열 이름·열 목록·키 행 목록 + 선택 assign(키별 요소 id 목록, 쓸 때만 키가 있다)."""
     return KS.params_error(p)
@@ -3265,6 +3272,9 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     ElementKind("guidegrid", False, None, False, 5, _guidegrid_params),
     # CAD 링크(W2 마흔일곱 번째 PR, IO-11): DXF 원본 참조(경로·해시·단위·정렬·보일 층)를 가진 뷰 전용 비 IFC 의도 요소. 뷰에 속한다(관계 annot_of, 뷰를 지울 때 함께 지운다). 정의는 DoBIM_Defs. 선 데이터는 저장하지 않는다
     ElementKind("cadlink", False, None, False, 7, _cadlink_params, refs=(("view", "id", "annot_of"),), ref_kinds=(("view", ("view",)),)),
+    # 위상 목록(W2 예순 번째 PR, VIEW-22): 순서 있는 위상 이름. 프로젝트당 하나(고정 id phases.ID), 기본(위상 하나)이면 행이 없다. work_view 는 새 요소가 생성 위상을 따라 받는 뷰라 뷰(order 6) 뒤에 만든다.
+    # 요소의 위상은 행이 아니라 속성셋 Phasing 이다(phases.py). 비 IFC 의도 요소(정의는 DoBIM_Defs)
+    ElementKind("phases", False, None, False, 7, _phases_params, refs=(("work_view", "id", None),), ref_kinds=(("work_view", ("view",)),)),
 )}
 
 NON_IFC_KINDS = frozenset(k for k, v in ELEMENT_KINDS.items() if not v.ifc)      # 신원·속성셋·재료가 없는 의도 요소(뷰 정의, 치수·태그)
@@ -3409,7 +3419,7 @@ def _keys_el(e):
 EFFECTS: dict[str, EffectKind] = {x.name: x for x in (
     EffectKind("el", True, _keys_el),
     EffectKind("rel", False, lambda e: {("rel_out", e[1], e[2]), ("rel_in", e[1], e[3])}),
-    EffectKind("pset", False, lambda e: {("pset", e[1])}),
+    EffectKind("pset", False, lambda e: {("pset", e[1]), ("phasing",)} if e[2] == PHA.PSET else {("pset", e[1])}),   # 위상 속성(W2 예순 번째 PR)은 요소 전체의 위상 표를 읽는 질의(viewphase.phase_map)의 입력도 바꾼다
     EffectKind("mat", True, lambda e: {("mat", e[1])}),
     # 외래 부속 스냅숏(S2)은 IFC 쪽 부속일 뿐 파생값의 입력이 아니다: 그래프 키가 없다(적용도 아무 키를 건드리지 않는다)
     EffectKind("att", True, lambda e: set()),

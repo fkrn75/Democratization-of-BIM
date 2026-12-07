@@ -483,7 +483,7 @@ def test_7_면적_체적_매개변수가_없는_프로젝트의_IFC_바이트는
 # ---------------------------------------------------------------- 8. 레지스트리·스키마·예시·동작 표
 def test_8_레지스트리_스키마_예시():
     r = registry.load()
-    assert len(r) == 417                                                                                          # 새 명령 없음
+    assert len(r) == 425                                                                                          # 새 명령 없음 - 이 PR 은 명령을 더하지 않았다. 명령 8개를 더한 W2 예순 번째 PR 이 기대 개수를 417 -> 425 로 고쳤다
     props = r["family.catalog.export"].args_model.model_json_schema()["properties"]
     assert props["area_unit"]["default"] == "SQUARE_MILLIMETERS" and props["volume_unit"]["default"] == "CUBIC_MILLIMETERS"
     assert props["area_unit"]["enum"] == list(CAT.AREA_UNITS) and props["volume_unit"]["enum"] == list(CAT.VOLUME_UNITS)

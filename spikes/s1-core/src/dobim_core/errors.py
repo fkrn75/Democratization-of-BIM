@@ -13,6 +13,9 @@ EXIT_CODES: dict[str, int] = {
     "GPARAM_IN_USE": 1,     # 다른 글로벌 매개변수의 식이 부르거나 요소가 연결한 글로벌 매개변수를 지우려 했다
     "KEYSCHED_BOUND": 1,   # 키 일람표가 정하는 요소 속성을 직접 바꾸려 했다(W2 서른아홉 번째 PR, DOC-11): details.schedule·key·element·property, 아무것도 바꾸지 않았다
     "KEYSCHED_IN_USE": 1,  # 키를 지정한 요소가 있는 키 행·키 일람표를 지우려 했다(release: true 로 지정을 풀고 지운다)
+    "PHASE_ORDER": 1,      # 철거 위상이 생성 위상보다 앞이다(W2 예순 번째 PR, VIEW-22): details.element·created·demolished, 아무것도 바꾸지 않았다
+    "PHASE_UNKNOWN": 1,    # 위상 목록에 없는 위상 이름을 요소·뷰·기준에 쓰려 했다: details.phase·phases
+    "PHASE_IN_USE": 1,     # 요소·뷰·새 요소 기준이 쓰는 위상(또는 표시 없는 요소가 쓰는 첫 위상)을 지우려 했다: details.created·demolished·views
     "MERGE_CONFLICT": 1,    # 병합 충돌이 남아 합치지 않았다(S8): merge.preview 의 충돌 키로 명시적으로 해결해야 한다
     "FAMILY_INVALID": 1,    # 패밀리 레시피·값이 검증을 통과하지 못했다(S4). details.issues 에 경로·이유·힌트가 있다
     "NOTHING_TO_UNDO": 1,

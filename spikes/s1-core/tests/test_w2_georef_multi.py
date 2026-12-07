@@ -806,6 +806,6 @@ def test_7_명령_스키마_예시와_동작_표(tmp_path):
         assert n in reg and reg[n].kind == kind and reg[n].risk == risk and reg[n].group == "project.coords" and reg[n].since == "0.48"
         assert {"conversion": 12} in reg[n].examples and {} in reg[n].examples
     assert "conversion" in reg["coords.georef"].args_model.model_fields and "conversion" in reg["coords.adopt"].args_model.model_fields and "georef_conversion" in reg["ifc.import"].args_model.model_fields
-    assert len(registry.load()) == len(reg) == 417                                                              # 새 명령 없음(인자만 더했다)
+    assert len(registry.load()) == len(reg) == 425                                                              # 새 명령 없음(인자만 더했다) - 이 PR 은 명령을 더하지 않았다. 명령 8개를 더한 W2 예순 번째 PR 이 기대 개수를 417 -> 425 로 고쳤다
     acts = json.loads((ROOT.parent / "s12-gui" / "gui" / "actions.json").read_text(encoding="utf-8"))["actions"]
     assert any(a["id"] == "project.coords" and a["commands"] == ["coords.get", "coords.set", "coords.transform", "coords.georef", "coords.adopt"] for a in acts)

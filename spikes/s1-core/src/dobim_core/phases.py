@@ -1,0 +1,221 @@
+# SPDX-License-Identifier: MPL-2.0
+"""위상(단계, phase) 기초 (W2 예순 번째 PR, 계획표 VIEW-22).
+
+리모델링·증축 도면은 기존·신설·철거를 나눠 그린다(기존은 회색, 철거는 파선, 신설은 실선). 이 모듈은 위상의 저장 규약·값 검사·판정(순수 계산)과
+명령이 끝난 직후 거는 엔진 훅(새 요소에 생성 위상 표시, 위상 속성 검사)을 맡는다. 명령은 commands_phase.py, 그래프 질의는 viewphase.py.
+ifcopenshell 을 import 하지 않는다.
+
+저장
+  - 프로젝트 위상 목록: 비 IFC 의도 요소 `phases`(고정 id ID, 프로젝트당 하나, 정의는 DoBIM_Defs 로 IFC 를 왕복한다)
+        params = {"name": "phases", "names": [위상 이름 ...], ["work_view": 뷰 id], ["work_phase": 위상 이름]}
+    names 는 순서 있는 이름 목록(1~NAMES_MAX 개, 서로 다르다). **기본은 위상 하나(DEFAULT)이고 기본이면 행이 없다**: 위상을 한 번도 건드리지 않은 프로젝트의
+    저장 파일·IFC·해시·도면은 이전과 같다(baseline.md 119.2). work_view·work_phase 는 새 요소가 받는 생성 위상의 기준(둘 중 하나만)이다.
+  - 요소의 위상: 속성셋 `Phasing` 의 `PhaseCreated`(생성 위상)·`PhaseDemolished`(철거 위상) 글(위상 이름). 보통 속성이라 pset.set·undo·병합·IFC 내보내기·가져오기가 그대로 따라가고
+    (속성 이름 규칙 때문에 공백 없는 이름을 쓴다) 위상을 쓰지 않은 요소는 속성셋 자체가 없다 = IFC 에 아무것도 싣지 않는다.
+    생성 위상이 없으면 **첫 위상**이다(위상을 더하기 전부터 있던 요소가 기존이 된다). 철거 위상이 없으면 철거되지 않는다.
+  - 뷰의 위상: 뷰 params 의 선택 키 `phase`(위상 이름, 없으면 마지막 위상)와 `phase_filter`(FILTERS 중 하나, 없으면 all). 둘 다 없으면 위상 설정이 없는 뷰라
+    도면은 이전과 바이트까지 같다.
+
+판정(status): 요소의 (생성 번호 c, 철거 번호 d)와 뷰 위상 번호 v 로
+    c > v            -> future     (아직 짓지 않았다: 안 보인다)
+    d < v            -> gone       (이미 철거했다: 안 보인다)
+    d == v           -> demolished (철거: 같은 위상에서 짓고 헐어도 철거로 본다)
+    c == v           -> new        (신설)
+    그 밖(c < v)      -> existing   (기존)
+위상 이름이 목록에 없으면(외래 파일 등) 생성은 첫 위상, 철거는 없는 것으로 본다.
+"""
+from __future__ import annotations
+
+import hashlib
+
+NAME = "phases"
+DEFAULT = "신설"                   # 기본 위상 하나의 이름(위상을 쓰지 않은 프로젝트의 목록). 리모델링이면 이름을 바꿔(phase.rename) 첫 위상을 "기존"으로 쓰고 뒤에 "신설"을 더한다
+NAMES_MAX = 20
+NAME_MAX = 64
+PSET = "Phasing"
+P_CREATED = "PhaseCreated"
+P_DEMOLISHED = "PhaseDemolished"
+
+STATUSES = ("existing", "new", "demolished", "future", "gone")
+FILTERS = ("all", "new", "existing_new", "demolition")
+FILTER_LABEL = {"all": "전체 보기", "new": "신설만", "existing_new": "기존+신설", "demolition": "철거 표시"}
+FILTER_SHOWS = {"all": frozenset({"existing", "new", "demolished"}), "new": frozenset({"new"}),
+                "existing_new": frozenset({"existing", "new"}), "demolition": frozenset({"existing", "demolished"})}
+GRAY = "#808080"
+STYLE = {"existing": {"color": GRAY}, "demolished": {"dash": True}}   # 상태별 기본 그래픽(없으면 재정의 없음). dash 는 위상만 만드는 내부 재정의다(선을 파선 조각으로 나눈다)
+STAMP_EXTRA = frozenset({"space.from_walls", "railing.from_stair", "railing.from_slab", "beam.grid"})   # 이름이 .create·.place 가 아니어도 새 요소를 만드는 커맨드
+
+
+def _det_id(*parts) -> str:
+    """commands._det_id 와 같은 규칙(22자 id). 이 모듈이 commands 를 import 하지 않게 한 벌 둔다(시험이 같음을 확인한다)."""
+    alpha = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$"
+    n = int.from_bytes(hashlib.sha256("\x1f".join(parts).encode("utf-8")).digest()[:16], "big")
+    out = []
+    for _ in range(22):
+        out.append(alpha[n & 63])
+        n >>= 6
+    return "".join(reversed(out))
+
+
+ID = _det_id("phases", "project")   # 위상 목록 행의 고정 id(프로젝트당 하나)
+
+
+# ================================================================ 값 검사 (kinds 가 부른다)
+def _text_ok(v) -> bool:
+    return isinstance(v, str) and 1 <= len(v) <= NAME_MAX and "\x00" not in v
+
+
+def _id_ok(v) -> bool:
+    return isinstance(v, str) and len(v) == 22 and all(c.isascii() and (c.isalnum() or c in "_$") for c in v)
+
+
+def params_error(p) -> str | None:
+    """phases 행 params 의 문제(없으면 None). 기본 목록·기준 없음은 정규형이 아니라 거절한다(그런 프로젝트는 행이 없다)."""
+    if not isinstance(p, dict) or p.get("name") != NAME or not {"name", "names"} <= set(p) or not set(p) <= {"name", "names", "work_view", "work_phase"}:
+        return "phases 의 파라미터 이름이 다르다"
+    names = p["names"]
+    if not isinstance(names, list) or not 1 <= len(names) <= NAMES_MAX or not all(_text_ok(n) for n in names) or len(set(names)) != len(names):
+        return f"phases.names 는 서로 다른 위상 이름 1~{NAMES_MAX}개여야 한다"
+    if "work_view" in p and "work_phase" in p:
+        return "phases 는 work_view 와 work_phase 를 함께 가질 수 없다"
+    if "work_view" in p and not _id_ok(p["work_view"]):
+        return "phases.work_view 값이 올바르지 않다"
+    if "work_phase" in p and p["work_phase"] not in names:
+        return "phases.work_phase 가 위상 목록에 없다"
+    if names == [DEFAULT] and not ({"work_view", "work_phase"} & set(p)):
+        return "phases 가 기본 목록과 같다(기본 목록은 저장하지 않는다)"
+    return None
+
+
+def params_of(names, work_view=None, work_phase=None) -> dict | None:
+    """저장 params(정규형). 기본 목록이고 기준이 없으면 None(행이 없다)."""
+    names = list(names)
+    if names == [DEFAULT] and work_view is None and work_phase is None:
+        return None
+    out = {"name": NAME, "names": names}
+    if work_view is not None:
+        out["work_view"] = work_view
+    elif work_phase is not None:
+        out["work_phase"] = work_phase
+    return out
+
+
+def view_keys_error(p) -> str | None:
+    """뷰 params 의 위상 키(phase·phase_filter) 값 검사(kinds 의 뷰 검사가 부른다). 이름이 목록에 있는지는 명령이 본다."""
+    if "phase" in p and not _text_ok(p["phase"]):
+        return "view.phase 값이 올바르지 않다"
+    if "phase_filter" in p and p["phase_filter"] not in FILTERS:
+        return "view.phase_filter 값이 올바르지 않다"
+    return None
+
+
+# ================================================================ 읽기 도우미
+def names_of(params) -> tuple:
+    """위상 이름 목록(행이 없으면 기본 하나)."""
+    return tuple(params["names"]) if params is not None else (DEFAULT,)
+
+
+def row_params(st):
+    """상태(State)에서 위상 행 params 또는 None."""
+    r = st.el.get(ID)
+    return r["params"] if r is not None and r["kind"] == "phases" else None
+
+
+def view_index(names, name) -> int:
+    """뷰 위상 번호: 이름이 목록에 있으면 그 번호, 없으면(설정 없음·지워진 이름) 마지막 위상."""
+    return names.index(name) if isinstance(name, str) and name in names else len(names) - 1
+
+
+def classify(c: int, d, v: int) -> str:
+    """생성 번호 c·철거 번호 d(없으면 None)·뷰 위상 번호 v -> 상태(모듈 설명의 표)."""
+    if c > v:
+        return "future"
+    if d is not None:
+        if d < v:
+            return "gone"
+        if d == v:
+            return "demolished"
+    return "new" if c == v else "existing"
+
+
+def status(names, created, demolished, v: int) -> str:
+    """요소의 위상 속성 값(이름 또는 None)과 뷰 위상 번호로 상태를 판정한다."""
+    c = names.index(created) if isinstance(created, str) and created in names else 0
+    d = names.index(demolished) if isinstance(demolished, str) and demolished in names else None
+    return classify(c, d, v)
+
+
+def new_target(st) -> tuple:
+    """새 요소가 받을 생성 위상 (이름, 출처 "last"|"view"|"phase"). 행이 없거나 위상이 하나면 목록의 마지막(= 첫) 위상이다."""
+    p = row_params(st)
+    names = names_of(p)
+    if p is not None:
+        wv = p.get("work_view")
+        if wv is not None:
+            vr = st.el.get(wv)
+            if vr is not None and vr["kind"] == "view":
+                n = vr["params"].get("phase")
+                return (n, "view") if n in names else (names[-1], "view")
+        wp = p.get("work_phase")
+        if wp in names:
+            return wp, "phase"
+    return names[-1], "last"
+
+
+# ================================================================ 엔진 훅
+def phaseable_kinds() -> frozenset:
+    """위상 속성을 가질 수 있는 요소 종류: 도면이 그리는 모델 요소(geometric)와 외래 요소. 종류 표(kinds)는 이 모듈을 import 하므로 부를 때 읽는다."""
+    from dobim_core import kinds as K
+    return frozenset(k for k, v in K.ELEMENT_KINDS.items() if v.geometric) | {"foreign"}
+
+
+def stamps(name: str) -> bool:
+    """이 커맨드가 만든 새 요소에 생성 위상을 표시하는가(새 요소를 처음부터 만드는 커맨드만). 복사·분할처럼 기존 요소에서 나온 요소는 원본의 속성이 따라오는 대로 둔다."""
+    return name.endswith((".create", ".place")) or name in STAMP_EXTRA
+
+
+def enforce(ctx, name: str) -> None:
+    """엔진 훅: 커맨드 하나가 끝난 직후. ① 위상 목록이 둘 이상이면 새 요소에 생성 위상을 표시한다 ② 이 커맨드가 위상 속성을 쓴 요소의 값을 검사한다:
+    이름이 위상 목록에 있어야 하고(PHASE_UNKNOWN) 철거 위상이 생성 위상보다 앞일 수 없다(PHASE_ORDER). 오류면 트랜잭션이 되돌아가 아무것도 바뀌지 않는다.
+    되돌리기·병합이 만든 효과는 이미 검사를 거친 값의 복원이라 건너뛴다. 위상 속성도 새 요소도 없는 커맨드는 효과 한 번 훑고 끝난다."""
+    from dobim_core.errors import DobimError
+    if name.startswith(("history.", "merge.")) or not ctx.effects:
+        return
+    st = ctx.st
+    touched: set = set()
+    born: list = []
+    for e in ctx.effects:
+        t = e[0]
+        if t == "pset":
+            if e[2] == PSET:
+                touched.add(e[1])
+        elif t == "el" and e[2] is None and e[3] is not None:
+            born.append(e[1])
+    p = row_params(st) if st.ph else None   # st.ph: 위상 목록 행 색인(엔진 State). 위상을 쓰지 않은 프로젝트는 행을 찾지 않는다
+    if born and p is not None and len(p["names"]) > 1 and stamps(name) and not name.startswith("phase."):
+        target, _src = new_target(st)
+        if target != p["names"][0]:   # 첫 위상은 표시가 없는 것과 같다
+            ok_kinds = phaseable_kinds()
+            for eid in born:
+                r = st.el.get(eid)
+                if r is None or r["kind"] not in ok_kinds or r["kind"] == "foreign":
+                    continue
+                if ctx.eng.ifc.get_psets(eid).get(PSET, {}).get(P_CREATED) is None:   # 복사해 온 속성이 있으면 그대로 둔다
+                    ctx.set_prop(eid, PSET, P_CREATED, target)
+                    touched.add(eid)
+    if not touched:
+        return
+    names = names_of(p)
+    for eid in sorted(touched):
+        r = st.el.get(eid)
+        if r is None or eid not in ctx.eng.ifc.ents:
+            continue
+        props = ctx.eng.ifc.get_psets(eid).get(PSET, {})
+        c, d = props.get(P_CREATED), props.get(P_DEMOLISHED)
+        for key, val in ((P_CREATED, c), (P_DEMOLISHED, d)):
+            if val is not None and (not isinstance(val, str) or val not in names):
+                raise DobimError("PHASE_UNKNOWN", f"{eid} 의 {key} 가 위상 목록에 없다: {val!r}", path="/id",
+                                 hint="phase.list 로 위상 이름을 확인하거나 phase.add 로 위상을 더하세요", details={"element": eid, "property": key, "phase": val, "phases": list(names)})
+        if d is not None and names.index(c if c is not None else names[0]) > names.index(d):
+            raise DobimError("PHASE_ORDER", f"{eid} 의 철거 위상({d})이 생성 위상({c if c is not None else names[0]})보다 앞이다", path="/id",
+                             hint="철거 위상은 생성 위상과 같거나 뒤여야 한다(위상 목록의 순서)", details={"element": eid, "created": c if c is not None else names[0], "demolished": d})
