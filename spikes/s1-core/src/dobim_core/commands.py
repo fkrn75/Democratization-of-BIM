@@ -6381,10 +6381,11 @@ def _adopt_georef_on_import(eng, conversion: int | None = None) -> tuple[dict, l
     return info, [w[:240] for w in r["warnings"]]
 
 
-@command("ifc.import", kind="session", risk="write", group="io", summary="외래 IFC4 를 새 프로젝트로 가져온다: 요소를 authored·foreign·detached 로 분류하고 원본을 외래 기반으로 보존. adopt_georef 로 외래 지리 참조(IfcMapConversion·IfcSite 위경도)를 공유 좌표로 채택",
+@command("ifc.import", kind="session", risk="write", group="io", summary="외래 IFC4(IFC2x3 는 올려서, IFC4X3_ADD2 는 낮춰서)를 새 프로젝트로 가져온다: 요소를 authored·foreign·detached 로 분류하고 원본을 외래 기반으로 보존. IFC4X3 전용 개체는 건너뛰고 경고. adopt_georef 로 외래 지리 참조(IfcMapConversion·IfcSite 위경도)를 공유 좌표로 채택",
          args=IfcImport, needs_project=False,
          examples=[{"source": "import-example.ifc", "path": "imported-example.dobim", "guid": "5d0b1a50-0000-4a00-8000-0d0b1a5000f3"},
-                   {"source": "import-example.ifc", "path": "imported-georef-example.dobim", "guid": "5d0b1a50-0000-4a00-8000-0d0b1a5000f4", "adopt_georef": True}])
+                   {"source": "import-example.ifc", "path": "imported-georef-example.dobim", "guid": "5d0b1a50-0000-4a00-8000-0d0b1a5000f4", "adopt_georef": True},
+                   {"source": "import-example-x3.ifc", "path": "imported-x3-example.dobim", "guid": "5d0b1a50-0000-4a00-8000-0d0b1a5000f5"}])   # IFC4X3_ADD2 파일(parity 준비가 만든다)
 def ifc_import(env, a: IfcImport):
     """새 프로젝트를 만든다(project.new 와 같다: 기존 프로젝트에 합치지 않는다). DoBIM_Intent 가 있고 투영이 들어온 형상과 같은 요소는
     authored, 의도가 있지만 형상이 다르면 detached(동결, 경고), 의도가 없거나 해석할 수 없으면 foreign. 원본 바이트는 SQLite 에 보존한다."""
@@ -6402,7 +6403,24 @@ def ifc_import(env, a: IfcImport):
     except OSError as ex:
         raise _io_error(src, ex) from ex
     converted = None
-    if b"IFC2X3" in data[:4096].upper():   # IFC2x3 은 IFC4 로 올려서 가져온다(외래 기반으로는 올린 IFC4 를 보존한다)
+    src_schema = None   # 낮추거나 올려서 가져온 파일의 원래 스키마 이름(응답 schema 키)
+    from dobim_core import ifc4x3 as X3
+    hdr = X3.header_schema(data)
+    if X3.is_x3_family(hdr):   # IFC4X3 은 IFC4 로 낮춰서 가져온다(W2 쉰아홉 번째 PR: 외래 기반으로는 낮춘 IFC4 를 보존한다)
+        if not X3.supported(hdr):
+            raise DobimError("UNSUPPORTED_SCHEMA", f"IFC4X3_ADD2 만 가져올 수 있다(이 파일: {hdr[:40]})", path="/source",
+                             hint="설치된 ifcopenshell 이 여는 IFC4X3 는 IFC4X3_ADD2 뿐이다: 그 스키마로 다시 내보내거나 IFC4 로 내보내세요")
+        from dobim_core.ifc_model import open_ifc_bytes
+        try:
+            f0 = open_ifc_bytes(data)
+        except Exception as ex:
+            raise DobimError("IMPORT_INVALID", f"IFC 를 읽을 수 없다({type(ex).__name__})", path="/source") from None
+        try:
+            data, converted = X3.to_ifc4(f0)
+        except Exception as ex:   # 올리는 도중 예상하지 못한 실패: 가져오기를 구조화 오류로 거절한다
+            raise DobimError("IMPORT_INVALID", f"IFC4X3 파일을 IFC4 로 낮추지 못했다({type(ex).__name__})", path="/source") from None
+        src_schema = hdr
+    elif b"IFC2X3" in data[:4096].upper():   # IFC2x3 은 IFC4 로 올려서 가져온다(외래 기반으로는 올린 IFC4 를 보존한다)
         from dobim_core import ifc2x3 as X2
         from dobim_core.ifc_model import open_ifc_bytes
         try:
@@ -6411,19 +6429,21 @@ def ifc_import(env, a: IfcImport):
             raise DobimError("IMPORT_INVALID", f"IFC 를 읽을 수 없다({type(ex).__name__})", path="/source") from None
         if f0.schema == "IFC2X3":
             f4, conv_warn = X2.to_ifc4(f0)
-            data, converted = f4.to_string().encode("utf-8"), conv_warn
+            data, converted, src_schema = f4.to_string().encode("utf-8"), conv_warn, "IFC2X3"
     n_bytes = len(data)
     data = GI.prepare_import(data)   # DoBIM_IdMap 이 있으면 GlobalId 를 원래 id 로, 옛 'SweptSolid' 난간 표현은 'AdvancedSweptSolid' 로(그 밖에는 그대로)
     plan = plan_import(data)
     if converted is not None:
-        plan.warnings[:0] = ["IFC2x3 파일을 IFC4 로 올려 가져왔다(외래 기반은 올린 IFC4)"] + converted
+        head = ("IFC2x3 파일을 IFC4 로 올려 가져왔다(외래 기반은 올린 IFC4)" if src_schema == "IFC2X3" else
+                f"{src_schema} 파일을 IFC4 로 낮춰 가져왔다(외래 기반은 낮춘 IFC4: IFC4 에 없는 IFC4X3 전용 개체는 건너뛴다)")
+        plan.warnings[:0] = [head] + converted
     eng = Engine.create_imported(dst, data, plan, env.actor, guid=a.guid)
     try:
         georef, gwarn = _adopt_georef_on_import(eng, a.georef_conversion) if a.adopt_georef else (None, [])   # 옵션을 켰을 때만(끄면 응답·프로젝트가 이전과 같다)
         counts = plan.counts()
         shown = [{"id": d["id"], "reasons": d["reasons"][:4]} for d in plan.detached[:20]]
         warns = [*plan.warnings, *gwarn]
-        out = {"path": dst.name, "rev": eng.rev, "project_uuid": eng.project_guid_uuid, "schema": "IFC2X3" if converted is not None else plan.schema, "bytes": n_bytes,
+        out = {"path": dst.name, "rev": eng.rev, "project_uuid": eng.project_guid_uuid, "schema": src_schema if converted is not None else plan.schema, "bytes": n_bytes,
                "elements": counts, "skeleton": plan.skeleton, "detached": shown, "detached_total": len(plan.detached),
                "warnings": [w[:240] for w in warns[:20]], "warnings_total": len(warns)}
         if georef is not None:

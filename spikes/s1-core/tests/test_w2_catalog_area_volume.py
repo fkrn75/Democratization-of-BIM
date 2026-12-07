@@ -455,7 +455,8 @@ def test_7_IFC4_IFC2X3_검증_오류_0_면적_체적_속성은_내부_값으로_
         f = ifcopenshell.open(str(b.export("a4.ifc")))
         t = [x for x in f.by_type("IfcDoorType") if x.Name == "창 A"][0]
         ps = ifcopenshell.util.element.get_psets(t)["DoBIM_Quantities"]
-        assert ps["GlassArea"] == 1800000.0 and ps["TankVolume"] == 200000000.0                                      # 단위 없이 내부 값(mm²·mm³)을 수로 싣는다(전과 같은 방식)
+        assert ps["GlassArea"] == 1.8 and ps["TankVolume"] == 0.2                                                    # IfcAreaMeasure·IfcVolumeMeasure, 프로젝트 단위(m²·m³)로 환산해 싣는다(118절: 이전에는 내부 값 1800000.0·200000000.0 을 단위 없는 수로 실었다)
+        assert {p.Name: p.NominalValue.is_a() for ps_ in t.HasPropertySets if ps_.Name == "DoBIM_Quantities" for p in ps_.HasProperties} == {"GlassArea": "IfcAreaMeasure", "TankVolume": "IfcVolumeMeasure"}
         assert errors(f) == []
         assert b.destructive("ifc.export", {"path": "a2.ifc", "schema": "IFC2X3"})["ok"] and errors(ifcopenshell.open(str(tmp_path / "a2.ifc"))) == []
         h0 = S.trip(b.hashes())

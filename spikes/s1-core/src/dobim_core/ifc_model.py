@@ -1039,12 +1039,35 @@ class IfcModel:
         m = ue.get_material(self.ents[eid], should_inherit=False)
         return None if our_usage(m) else material_label(m)   # 코어가 투영한 층 구성은 의도(층 구성)가 정본이다: 재료 이름 입력으로는 읽지 않는다
 
-    def set_prop(self, eid: str, pset: str, prop: str, value) -> None:
+    _MEASURE_UNIT = {"area": ("AREAUNIT", "SQUARE_METRE"), "volume": ("VOLUMEUNIT", "CUBIC_METRE")}   # IfcAreaMeasure·IfcVolumeMeasure 값이 기대는 프로젝트 단위(W2 쉰아홉 번째 PR)
+
+    def measure_unit_ok(self, kind: str) -> bool:
+        """프로젝트 면적(area)·체적(volume) 단위가 SI 제곱미터·세제곱미터(접두어 없음)인가. DoBIM 이 만든 프로젝트는 항상 그렇다(아래 초기화).
+        외래 기반은 파일의 단위 지정을 따른다: 지정이 없거나 다른 단위(제곱피트·접두어 붙은 단위 등)면 거짓이라 면적·체적 속성 형식을 쓰지 않는다."""
+        got = self.__dict__.setdefault("_unit_ok", {})
+        if kind not in got:
+            ut, nm = self._MEASURE_UNIT[kind]
+            ok = False
+            projs = self.f.by_type("IfcProject")
+            ua = projs[0].UnitsInContext if projs else None
+            for u in (ua.Units if ua is not None else None) or ():
+                if u.is_a("IfcSIUnit") and u.UnitType == ut:
+                    ok = u.Name == nm and u.Prefix is None
+                    break
+            got[kind] = ok
+        return got[kind]
+
+    def set_prop(self, eid: str, pset: str, prop: str, value, measure: str | None = None) -> None:
         """속성 하나를 쓴다. 실패하면 원래 값으로 복원하고 예외를 다시 던진다(삭제 뒤 실패해도 속성이 사라지지 않는다).
-        복원마저 실패하면 삼키지 않고 self.tainted 에 남긴다(엔진이 로그에서 투영을 다시 만든다)."""
+        복원마저 실패하면 삼키지 않고 self.tainted 에 남긴다(엔진이 로그에서 투영을 다시 만든다).
+        measure("IfcAreaMeasure"·"IfcVolumeMeasure")를 주면 수 값을 그 측정 형식으로 싣는다(속성 형식이 다른 기존 속성은 지우고 새로 만든다). 생략하면 이전과 같다."""
         check_value(value)
         f = self.f
         e = self.ents[eid]
+        wrapped = None
+        if measure is not None and isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = float(value)
+            wrapped = f.create_entity(measure, value)
         cur = ue.get_pset(e, pset, should_inherit=False)   # 인스턴스가 타입의 속성셋을 물려받아 보이므로 끈다(타입 것을 고치면 안 된다)
         if cur is None:
             if value is None:
@@ -1058,10 +1081,12 @@ class IfcModel:
             old = cur.get(prop)
         # edit_pset 은 기존 속성의 타입을 따라 값을 강제 변환한다(1 다음 2.5 가 2 로 저장). 타입이 바뀌면
         # 속성을 먼저 지우고 새로 만들어 저장값이 입력과 정확히 같게 한다.
+        retype = wrapped is not None and any(p.is_a("IfcPropertySingleValue") and p.Name == prop and p.NominalValue is not None and p.NominalValue.is_a() != measure
+                                             for p in (ps.HasProperties or ()))   # 이미 있는 속성의 형식이 다르면(예: IfcReal) 새로 만든다
         try:
-            if old is not None and value is not None and type(old) is not type(value):
+            if (old is not None and value is not None and type(old) is not type(value)) or retype:
                 api_pset.edit_pset(f, pset=ps, properties={prop: None})
-            api_pset.edit_pset(f, pset=ps, properties={prop: value})
+            api_pset.edit_pset(f, pset=ps, properties={prop: value if wrapped is None else wrapped})
         except BaseException:
             try:   # 지운 뒤 실패했을 수 있으니 원래 값을 되살린다
                 api_pset.edit_pset(f, pset=ps, properties={prop: None})

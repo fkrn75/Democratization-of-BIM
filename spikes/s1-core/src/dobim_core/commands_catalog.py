@@ -524,7 +524,7 @@ def _apply_instances(ctx, inst: list[tuple[str, dict, dict, dict]], *, retype: t
             ctx.rel("of_type", d, retype[1], True)
         for pset, props in sorted(ev["psets"]["instance"].items()):
             for prop, v in sorted(props.items()):
-                ctx.set_prop(d, pset, prop, v)
+                ctx.family_prop(d, pset, prop, v)
         _stale_props(ctx, d, old_psets, ev["psets"]["instance"])
 
 
@@ -535,7 +535,7 @@ def _apply_overwrite(ctx, tid: str, r, plan, new_tp: dict, inst: list[tuple[str,
     ctx.put_el(tid, dict(row, params=new_tp))
     for pset, props in sorted(new_ev["psets"]["type"].items()):
         for prop, v in sorted(props.items()):
-            ctx.set_prop(tid, pset, prop, v)
+            ctx.family_prop(tid, pset, prop, v)
     _stale_props(ctx, tid, old_ev["psets"]["type"], new_ev["psets"]["type"])
     _apply_instances(ctx, inst)
 
