@@ -10,6 +10,7 @@
 - 회전 기준점(W2 쉰일곱 번째 PR, baseline.md 116절): link·set 의 pivot(origin·center·[x, y] 원본 도면 좌표)이 회전의 중심을 고른다. 생략하면 이전과 같다(맞춰진 기준점).
 - 종속 뷰(W2 쉰여섯 번째 PR, baseline.md 115절)는 부모 뷰의 링크를 배치 그대로 이어받아 자기 자르기 안만 선분 단위로 자른 선을 보여 준다(따로 링크하지 않는다). 링크의 clip 은 링크를 둔 뷰 자신의 자르기로 자르고, view.dependent.detach 가 이어받던 링크를 clip 링크로 복사한다. cad.list 는 inherited_by·inherited 로 상속 관계를 알린다.
 - 직접 링크 중복 경고(W2 쉰여덟 번째 PR, baseline.md 117절): 종속 뷰에 부모에게서 이어받는 링크와 같은 그림(원본 해시·단위·맞춤·층·오프셋·회전·기준점이 같다)의 링크가 직접 있으면 같은 선이 두 번 그려진다. cad.list 는 duplicates_inherited·duplicated_by 와 경고로, cad.link·cad.set·cad.copy_to_view 는 경고(복사는 duplicates_inherited 도)로, 도면 내보내기는 경고로 알린다. 거절하지 않고 그림도 바꾸지 않는다.
+- cad.dedupe  겹치는 직접 링크 정리(W2 예순 번째 PR, baseline.md 119절): 종속 뷰의 직접 링크 중 이어받는 링크와 같은 그림(위와 같은 판정 CL.same_drawing)인 것을 지운다. dry_run 기본 참(지울 것만 알린다).
 모든 변경은 커맨드 로그에 남아 되돌리기·다시하기·병합·IFC 왕복(DoBIM_Defs)을 그대로 탄다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -435,6 +436,29 @@ def cad_unlink(ctx, a: CadUnlink):
     _link(ctx, a.id)
     _delete_one(ctx, a.id)
     return {"deleted": [a.id]}
+
+
+# ================================================================ cad.dedupe
+class CadDedupe(A):
+    view: Id | None = Field(None, description="이 종속 뷰의 직접 링크만 본다(종속 뷰가 아니면 오류). 생략하면 모든 종속 뷰")
+    dry_run: bool = Field(True, description="참(기본)이면 지울 링크만 알려 주고 아무것도 바꾸지 않는다. 거짓이면 그 직접 링크들을 지운다(cad.unlink 와 같다: 실행 취소로 되돌린다). "
+                                           "이 인자는 봉투의 dry_run(트랜잭션을 되돌리는 시험 실행)과 별개다")
+
+
+@command("cad.dedupe", kind="mutation", risk="write", group="cad",
+         summary="종속 뷰에 직접 둔 CAD 링크 중 부모 뷰에서 이어받는 링크와 같은 그림(원본 해시·단위·맞춤·층·오프셋·회전·회전 기준점이 같다: cad.list 의 duplicates_inherited)인 것을 지운다. "
+                 "부모 뷰의 링크는 건드리지 않는다. 기본(dry_run 참)은 지울 링크만 알려 준다",
+         args=CadDedupe, since="0.60", examples=[{}, {"view": F.VX1, "dry_run": False}])
+def cad_dedupe(ctx, a: CadDedupe):
+    if a.view is not None and "dependent_of" not in ctx.row(a.view, "view")["params"]:
+        raise DobimError("CONSTRAINT", "종속 뷰가 아니다: 이어받는 링크가 없어 겹칠 수 없다", path="/view", hint="view.duplicate 로 만든 종속 뷰의 id 를 주세요")
+    dm = CL.duplicate_map(ctx.st)   # 종속 뷰의 직접 링크 -> 같은 그림인 이어받는 부모 링크(115·117절의 같은 링크 판정 CL.same_drawing). 겹침이 없으면 빈 dict
+    ids = sorted(i for i in dm if a.view is None or ctx.st.el[i]["params"]["view"] == a.view)
+    items = [{"id": i, "name": ctx.st.el[i]["params"]["name"], "view": ctx.st.el[i]["params"]["view"], "duplicates_inherited": dm[i]} for i in ids]
+    if not a.dry_run:
+        for i in ids:
+            _delete_one(ctx, i)
+    return {"dry_run": a.dry_run, "count": len(ids), "items": items, "deleted": [] if a.dry_run else ids}
 
 
 # ================================================================ cad.list

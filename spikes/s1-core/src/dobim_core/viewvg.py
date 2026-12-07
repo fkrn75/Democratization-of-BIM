@@ -18,12 +18,14 @@ from dobim_core import drawing as D
 from dobim_core import kinds as K
 from dobim_core import queries as Q
 from dobim_core import scene as SC
+from dobim_core import viewphase as PHV
 
 CLS_W = {"cut": 0.50, "cutn": 0.35, "proj": 0.18, "symbol": 0.25, "hatch": 0.09}   # 등급의 기본 굵기(drawing_export.STYLE 과 같다)
 CLS_C = {"symbol": "#333333", "hatch": "#555555"}                                     # 등급의 기본 색(없으면 검정)
 FILL_C = "#cfcfcf"                                                                    # 절단면 채움 기본 색(drawing_export 와 같다)
 LAYER = "VG"                                                                          # 재정의 항목의 층 이름(DXF 층)
-_STYLE_KEYS = frozenset(("color", "cut_weight", "proj_weight", "halftone"))
+_STYLE_KEYS = frozenset(("color", "cut_weight", "proj_weight", "halftone", "dash"))   # dash: 위상(철거)만 만드는 내부 재정의(사용자 재정의 키가 아니다)
+DASH_PATTERN = (3.0, 1.5)   # 파선 마디(용지 mm): 2D 작도의 dashed 선종류와 같다(drafting.LINETYPE_MM)
 
 
 def view_settings(g, v):
@@ -96,12 +98,18 @@ def filter_hits(g, kind, eid, f) -> bool:
 
 
 def el_override(g, v, kind, eid):
-    """요소 하나의 재정의(정렬된 (키, 값) 튜플) 또는 None. 범주 재정의 위에 걸리는 필터를 아래에서 위로 덮는다(위가 이긴다)."""
+    """요소 하나의 재정의(정렬된 (키, 값) 튜플) 또는 None. 범주 재정의 위에 걸리는 필터를 아래에서 위로 덮는다(위가 이긴다).
+    뷰에 위상 설정이 있으면(W2 예순 번째 PR, VIEW-22) 가장 아래에 위상의 기본 재정의(기존 회색·철거 파선)를 깔고 그 위에 범주·필터 재정의가 덮는다:
+    같은 키(색)는 사용자 재정의가 이기고, 위상 필터가 보이지 않게 정한 요소는 사용자 재정의와 상관없이 숨긴다(재정의로 되살릴 수 없다)."""
     s = g.q(view_settings, v)
-    if s is None:
+    ph = PHV.override_of(g, v, eid)
+    if s is None and ph is None:
         return None
-    vg, fl = s
-    o = dict(vg.get(kind, {}))
+    if ph is not None and not ph[0]:
+        return (("hidden", True),)
+    vg, fl = s if s is not None else ({}, ())
+    o = dict(ph[1]) if ph is not None else {}
+    o.update(vg.get(kind, {}))
     if kind in K.VG_FILTER_CATS:
         for f in reversed(fl):
             if filter_hits(g, kind, eid, f):
@@ -132,9 +140,11 @@ def vg_view(g, v, hier=False):
     """재정의를 건 뷰 그림: (선분, 채움, 문자, 재정의 항목, 숨긴 주석 범주, 개수{"hidden", "styled"}) 또는 None(설정 없음).
     hier 이면 비내력벽 절단선을 "cutn" 으로 나눈다(view_lines_hier 와 같은 규칙)."""
     s = g.q(view_settings, v)
-    if s is None:
+    ph = g.q(PHV.view_phase, v)
+    if s is None and ph is None:
         return None
-    vg = s[0]
+    vg = s[0] if s is not None else {}
+    scale = Q.el(g, v)["params"]["scale"] if ph is not None else 1.0   # 철거 파선 마디는 뷰 축척을 곱한 모델 mm 다
     nb = frozenset(g.q(D.foreign_nonbearing)) if hier else frozenset()
     lines, fills, labels, items = [], [], [], []
     n_hidden = n_styled = 0
@@ -155,6 +165,15 @@ def vg_view(g, v, hier=False):
         labels.extend(tx)
         if _STYLE_KEYS & set(o):
             n_styled += 1
+            if o.get("dash"):   # 위상 철거(W2 예순 번째 PR): 외곽선만 파선 조각으로 나눠 그린다(채움·해치선은 그리지 않는다)
+                from dobim_core import drafting as DRF
+                for ln in ml:
+                    if ln[0] == "hatch":
+                        continue
+                    w, c = line_style(o, ln[0])
+                    for x0, y0, x1, y1 in DRF.dash_path([(ln[1], ln[2]), (ln[3], ln[4])], DASH_PATTERN, scale):
+                        items.append(("line", e, LAYER, w, c, x0, y0, x1, y1))
+                continue
             for ln in ml:
                 w, c = line_style(o, ln[0])
                 items.append(("line", e, LAYER, w, c, ln[1], ln[2], ln[3], ln[4]))

@@ -1035,6 +1035,26 @@ class IfcModel:
             out[name] = {k: plain(v) for k, v in props.items() if k != "id"}
         return out
 
+    def prop_map(self, pset: str, props: tuple) -> dict:
+        """속성셋 pset 을 가진 요소 -> props 순서대로 속성 값(없으면 None)의 튜플 (W2 예순 번째 PR, 위상 표). 값은 글(IfcLabel·IfcText 등)만 받고 다른 형식은 None 이다.
+        요소마다 속성셋을 읽지 않고 속성 관계(IfcRelDefinesByProperties)를 한 번 훑는다: 5만 요소에서도 한 번에 끝난다. 속성셋이 없는 요소는 들어 있지 않다."""
+        out = {}
+        for rel in self.f.by_type("IfcRelDefinesByProperties"):
+            ps = rel.RelatingPropertyDefinition
+            if ps is None or getattr(ps, "Name", None) != pset or not ps.is_a("IfcPropertySet"):   # 속성 정의가 묶음(IfcPropertySetDefinitionSet)이면 이름이 없어 건너뛴다
+                continue
+            vals = dict.fromkeys(props)
+            for p in ps.HasProperties or ():
+                if p.Name in vals and p.is_a("IfcPropertySingleValue") and p.NominalValue is not None:
+                    w = p.NominalValue.wrappedValue
+                    vals[p.Name] = w if isinstance(w, str) else None
+            tup = tuple(vals[k] for k in props)
+            for o in rel.RelatedObjects or ():
+                gid = getattr(o, "GlobalId", None)
+                if gid is not None:
+                    out[gid] = tup
+        return out
+
     def get_material(self, eid: str) -> str | None:
         m = ue.get_material(self.ents[eid], should_inherit=False)
         return None if our_usage(m) else material_label(m)   # 코어가 투영한 층 구성은 의도(층 구성)가 정본이다: 재료 이름 입력으로는 읽지 않는다

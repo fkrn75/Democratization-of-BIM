@@ -32,6 +32,7 @@ from dobim_core import beams as BM
 from dobim_core import coords as PCO
 from dobim_core import drawing as D
 from dobim_core import foreign_geom as FG
+from dobim_core import phases as PH
 from dobim_core import queries as Q
 from dobim_core import viewdefs as VD
 from dobim_core.errors import DobimError, internal_error
@@ -121,6 +122,7 @@ class State:
         self.cons: set[str] = set()         # 잠금(params.lock)·균등(params.eq) 구속이 있는 치수 id(W2 서른일곱 번째 PR). 비어 있으면 구속 해석을 건너뛴다
         self.gb: set[str] = set()           # 요소 매개변수가 연결된(params.binds) 글로벌 매개변수 id(W2 서른여덟 번째 PR). 비어 있으면 연결 점검을 건너뛴다
         self.ks: set[str] = set()           # 키를 지정한 요소가 있는(params.assign) 키 일람표 id(W2 서른아홉 번째 PR). 비어 있으면 키 점검을 건너뛴다
+        self.ph: set[str] = set()           # 위상 목록 행 id(W2 예순 번째 PR, VIEW-22). 비어 있으면(위상을 쓰지 않은 프로젝트) 새 요소의 위상 표시를 건너뛴다
         self._ftv: dict[tuple, set] | None = None   # 값으로 유형 찾기 색인(W2 쉰두 번째 PR): (레시피 해시, 유형 값 표준형) -> 저작 유형 id 집합. 처음 찾을 때 만들고 그 뒤로는 apply_el 이 따라간다
 
     # ---- 값으로 유형 찾기(W2 쉰두 번째 PR): 유형 id 는 만든 때의 내용 주소라 값을 편집하면 id 와 값이 어긋난다. 색인은 저장된 지금 값을 본다
@@ -174,6 +176,11 @@ class State:
                 self.ks.add(eid)
             else:
                 self.ks.discard(eid)
+        elif kind0 == "phases":   # 위상 목록 색인(같은 이유로 되돌리기·다시 열기·병합 경로도 여기를 지난다)
+            if new is not None:
+                self.ph.add(eid)
+            else:
+                self.ph.discard(eid)
         if old is not None:
             self.origins[old["origin"]] -= 1
         if new is not None:
@@ -236,6 +243,8 @@ class _Inputs:
         ifc = self.eng.ifc
         if t == "pset":
             return ifc.get_psets(key[1]) if key[1] in ifc.ents else {}
+        if t == "phasing":   # 위상 속성이 있는 요소의 표(W2 예순 번째 PR, VIEW-22): 위상 속성을 쓰는 효과(kinds.EFFECTS)가 있을 때만 바뀐다
+            return ifc.prop_map(PH.PSET, (PH.P_CREATED, PH.P_DEMOLISHED))
         if t == "mat":
             return ifc.get_material(key[1]) if key[1] in ifc.ents else None
         if t == "fgeom":   # 외래 요소의 IFC 형상(1단계 외래 도면 경로). 외래 형상은 바뀌지 않아 이 입력을 건드리는 효과는 없다(kinds._keys_el)
@@ -1077,6 +1086,7 @@ class Engine:
                     if self.st.ks:   # 키 일람표 지정(W2 서른아홉 번째 PR): 키를 지정한 요소가 없는 프로젝트는 이 분기를 타지 않는다
                         from dobim_core import keyscheds
                         keyscheds.enforce(ctx, cmd.name)
+                    PH.enforce(ctx, cmd.name)   # 위상(W2 예순 번째 PR, VIEW-22): 새 요소의 생성 위상 표시·위상 속성 검사. 위상 속성도 새 요소도 없는 커맨드는 효과를 한 번 훑고 끝난다
                 except DobimError as ex:
                     if len(cmds) > 1:   # 배치(원자적 script 포함)에서는 몇 번째 항목이 실패했는지 경로로 알린다(파싱 오류의 /commands/i 와 같은 꼴)
                         ex.path = f"/commands/{i}{ex.path or ''}"

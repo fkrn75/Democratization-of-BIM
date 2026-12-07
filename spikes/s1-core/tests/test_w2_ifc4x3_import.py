@@ -646,4 +646,4 @@ def test_7_내보내기_스키마는_바뀌지_않았다():
 def test_7_명령_수는_그대로이고_가져오기_요약이_IFC4X3_를_알린다():
     from dobim_core import registry
     r = registry.load()
-    assert len(r) == 417 and "IFC4X3_ADD2" in r["ifc.import"].summary
+    assert len(r) == 426 and "IFC4X3_ADD2" in r["ifc.import"].summary   # 이 PR 은 명령을 더하지 않았다. 명령 9개를 더한 W2 예순 번째 PR 이 기대 개수를 417 -> 426 으로 고쳤다

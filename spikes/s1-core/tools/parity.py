@@ -115,6 +115,9 @@ _UN1 = ("units.set", {"measure": "length", "unit": "ft", "decimals": 2, "symbol"
 _DF1 = ("annot.dim.format.set", {"id": F.DL1, "unit": "ft-in", "denom": 8})   # 치수 형식 덮어쓰기 예시의 준비(W2 마흔네 번째 PR): 치수 DL1 이 피트-인치 1/8" 를 쓴 뒤의 annot.dim.format.get 을 본다
 _CRD1 = ("coords.set", {"east": 210000000.0, "north": 450000000.0, "elevation": 35000.0, "north_angle": 12.5, "crs": "EPSG:5186"})   # 공유 좌표 예시의 준비(W2 마흔다섯 번째 PR, COL-06): 설정한 뒤의 coords.get 과 coords.transform 결과를 본다
 _LL1 = ("coords.set", {"latitude": 37.5665, "longitude": 126.978})   # 프로젝트 위치 예시의 준비(W2 쉰 번째 PR): 위도·경도를 정한 뒤의 coords.get 을 본다(공유 좌표 _CRD1 위에 더한다)
+_PH1 = ("phase.add", {"name": "철거"})   # 위상 예시의 준비(W2 예순 번째 PR, VIEW-22): 위상 하나를 더한 뒤의 phase.delete·phase.rename·phase.list 와 뷰 위상 설정 예시를 본다
+_PH2 = ("phase.set", {"ids": [F.W2], "demolished": "철거"})   # 철거 위상이 정해진 요소 하나(phase.status 가 철거로 판정하는 요소)
+_CAD2 = ("cad.copy_to_view", {"id": F.CL1, "view": F.VX1})   # 겹치는 직접 링크 정리 예시의 준비(W2 예순 번째 PR): 종속 뷰 VX1 에 부모(V1)의 링크 CL1 과 같은 직접 링크를 둔다
 _GG1 = ("guidegrid.create", {"id": F.GG1, "name": "A3 격자 10", "spacing": 10})   # 안내 격자 예시의 준비(W2 마흔세 번째 PR, DOC-03): 격자 하나와 그것을 지정한 시트
 _GA1 = ("guidegrid.assign", {"grid": "A3 격자 10", "sheets": [F.SH1]})
 _SH2 = ("sheet.define", {"id": F.SH2, "name": "A-102 1층 평면 2", "views": [F.V1], "paper": "A3", "project_name": "예시 프로젝트", "sheet_number": "A-102", "date": "2026-01-01", "viewports": [{"view": F.V1, "at": [100, 60]}]})
@@ -203,7 +206,9 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "annot.dim.format.set": [_V1, _DL1], "annot.dim.format.get": [_V1, _DL1, _DF1],   # 치수 형식 덮어쓰기·피트-인치 분수(W2 마흔네 번째 PR, DATA-07 후속)
        "coords.get": [_CRD1, _LL1], "coords.transform": [_CRD1],   # 공유 좌표·기준점(W2 마흔다섯 번째 PR, COL-06)
        "cad.link": [_V1], "cad.reload": [_V1, _CAD1], "cad.set": [_V1, _CAD1], "cad.unlink": [_V1, _CAD1], "cad.list": [_V1, _CAD1, _VX1], "cad.explode": [_V1, _CAD1],   # DXF 가져오기·링크 CAD(W2 마흔일곱 번째 PR, IO-11)
-       "cad.copy_to_view": [_V1, _V2, _CAD1]}   # CAD 링크 배치·뷰 사이 복사(W2 쉰세 번째 PR): 복사할 링크와 복사해 둘 단면 뷰
+       "phase.delete": [_PH1], "phase.rename": [_PH1], "phase.list": [_V1, _PH1, _PH2], "phase.set": [_PH1], "phase.work.set": [_PH1], "phase.status": [_V1, _PH1, _PH2, ("view.phase.set", {"id": F.V1, "phase": "철거"})], "view.phase.set": [_V1, _PH1],   # 위상 기초(W2 예순 번째 PR, VIEW-22)
+       "cad.copy_to_view": [_V1, _V2, _CAD1],
+       "cad.dedupe": [_V1, _CAD1, _VX1, _CAD2]}   # CAD 링크 배치·뷰 사이 복사(W2 쉰세 번째 PR): 복사할 링크와 복사해 둘 단면 뷰; 겹치는 직접 링크 정리(W2 예순 번째 PR)
 ERROR_CASES = [
     ("없는 커맨드", "no.such.command", {}, {}),
     ("스키마 오류(타입)", "wall.move", {"id": F.W1, "dx": "abc"}, {}),

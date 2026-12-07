@@ -591,7 +591,7 @@ def test_7_레지스트리와_스키마():
     for n in ("family.catalog.export", "family.catalog.list"):
         for ex in reg[n].examples:
             reg[n].args_model.model_validate(ex)
-    assert len(reg) == 417                                                                                     # 새 명령 없음
+    assert len(reg) == 426                                                                                     # 새 명령 없음 - 이 PR 은 명령을 더하지 않았다. 명령 9개를 더한 W2 예순 번째 PR 이 기대 개수를 417 -> 426 으로 고쳤다
 
 
 def test_7_예시가_성공한다(tmp_path):

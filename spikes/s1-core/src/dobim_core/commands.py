@@ -6554,3 +6554,4 @@ from dobim_core import commands_coords  # noqa: E402,F401   공유 좌표·기�
 from dobim_core import commands_catalog  # noqa: E402,F401   패밀리 유형 카탈로그(W2 마흔여섯 번째 PR, FAM-11)
 from dobim_core import commands_ftype  # noqa: E402,F401   패밀리 유형 이름 바꾸기·삭제(W2 마흔아홉 번째 PR)
 from dobim_core import commands_cad  # noqa: E402,F401   DXF 가져오기·링크 CAD(W2 마흔일곱 번째 PR, IO-11)
+from dobim_core import commands_phase  # noqa: E402,F401   위상(단계) 기초(W2 예순 번째 PR, VIEW-22)

@@ -342,7 +342,7 @@ def test_4_중복이_아닌_링크_수정으로_해시가_달라지지_않는다
 # ---------------------------------------------------------------- 5. 레지스트리·예시
 def test_5_새_명령이_없고_예시가_성공한다(tmp_path):
     reg = registry.load()
-    assert len(reg) == 417
+    assert len(reg) == 426   # 이 PR 은 명령을 더하지 않았다. 명령 9개를 더한 W2 예순 번째 PR 이 기대 개수를 417 -> 426 으로 고쳤다
     assert "duplicates_inherited" in (reg["cad.copy_to_view"].func.__doc__ or "") and "duplicated_by" in reg["cad.list"].summary
     for n in ("cad.copy_to_view", "cad.list", "cad.link", "cad.set"):
         for ex in reg[n].examples:

@@ -1135,6 +1135,27 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
             ok[eid] = parsed[eid]
         else:
             skip(eid, "프로젝트 단위 정의의 id 가 고정 id 가 아니다")
+    # 위상 목록(W2 예순 번째 PR, VIEW-22): 프로젝트에 하나뿐이고 id 가 고정이다(phases.ID). 새 요소 기준 뷰(work_view)는 되살린 뷰여야 한다(아니면 기준만 뗀다).
+    # 뷰의 위상 이름(phase)이 되살린 목록에 없으면 그 키만 뗀다(뷰는 마지막 위상을 따른다)
+    from dobim_core import phases as PHS
+    for eid in sorted(e for e, d in parsed.items() if d["kind"] == "phases"):
+        if eid != PHS.ID:
+            skip(eid, "위상 목록 정의의 id 가 고정 id 가 아니다")
+            continue
+        d = parsed[eid]
+        wv = d["params"].get("work_view")
+        if wv is not None and ok.get(wv, {}).get("kind") != "view":
+            plan.warnings.append(f"{eid[:22]}: 새 요소 위상의 기준 뷰를 되살리지 못해 기준을 뗀다")
+            d["params"] = {k: v for k, v in d["params"].items() if k != "work_view"}
+            if PHS.params_error(d["params"]) is not None:   # 기준을 떼니 기본 목록이 됐다: 정규형이 아니라 되살리지 않는다
+                skip(eid, "기준을 뗀 위상 목록이 기본 목록과 같다")
+                continue
+        ok[eid] = d
+    pnames = PHS.names_of(ok[PHS.ID]["params"] if PHS.ID in ok else None)
+    for eid in sorted(e for e, d in ok.items() if d["kind"] == "view" and "phase" in d["params"]):
+        if ok[eid]["params"]["phase"] not in pnames:
+            plan.warnings.append(f"{eid[:22]}: 뷰의 위상 이름이 위상 목록에 없어 뷰의 위상 지정을 뗀다")
+            ok[eid]["params"] = {k: v for k, v in ok[eid]["params"].items() if k != "phase"}
     # 공유 좌표(W2 마흔다섯 번째 PR, COL-06): 프로젝트에 하나뿐이고 id 가 고정이다(coords.ID). 다른 id 의 정의는 어느 쪽이 원본인지 알 수 없어 되살리지 않는다
     from dobim_core import coords as PCO
     for eid in sorted(e for e, d in parsed.items() if d["kind"] == "pcoords"):
