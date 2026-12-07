@@ -394,6 +394,20 @@ async def run_parity(work: Path | None = None) -> dict:
     base_hashes = s.eng.hashes()
     s.eng.ifc.write(str(work / "import-example.ifc"))   # ifc.import 예시의 입력(기준 프로젝트를 내보낸 IFC): 양쪽 작업 폴더에 같은 파일을 둔다
     s.close()
+    # ifc.import 의 IFC4X3_ADD2 예시 입력(W2 쉰아홉 번째 PR): 같은 IFC 를 ifcopenshell 이전기로 IFC4X3_ADD2 로 올린 것. 양쪽 작업 폴더에 같은 파일을 둔다
+    import contextlib
+    import io as _io
+
+    import ifcopenshell
+    import ifcopenshell.util.schema as _US
+    f4 = ifcopenshell.open(str(work / "import-example.ifc"))
+    f43 = ifcopenshell.file(schema="IFC4X3_ADD2")
+    mig = _US.Migrator()
+    mig.preprocess(f4, f43)
+    with contextlib.redirect_stdout(_io.StringIO()):
+        for ent in f4:
+            mig.migrate(ent, f43)
+    f43.write(str(work / "import-example-x3.ifc"))
     # 병합 예시(S8)의 상대 프로젝트: 기준 프로젝트에서 갈라져 몇 가지 바꾼 복사본. 양쪽 작업 폴더에 같은 파일을 둔다(읽기 전용으로만 쓰인다)
     other_src = work / "other_src.dobim"
     other_src.unlink(missing_ok=True)
@@ -406,6 +420,7 @@ async def run_parity(work: Path | None = None) -> dict:
         shutil.copy(other_src, w / "other.dobim")
     for w in (wa, wb):
         shutil.copy(work / "import-example.ifc", w / "import-example.ifc")
+        shutil.copy(work / "import-example-x3.ifc", w / "import-example-x3.ifc")
     from dobim_core import commands_cad
     for w in (wa, wb):   # cad.link 예시(W2 마흔일곱 번째 PR, IO-11)의 입력: 직접 만든 최소 DXF(층 WALL 의 선 하나). 양쪽 작업 폴더에 같은 바이트로 둔다
         (w / "cad-example.dxf").write_bytes(commands_cad.EXAMPLE_DXF.encode("utf-8"))
