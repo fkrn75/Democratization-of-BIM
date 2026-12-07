@@ -4806,6 +4806,9 @@ def _warn_cad(ctx, vid) -> None:
     from dobim_core import drafting as DRF
     for _id, name, path, st, why in ctx.g.q(DRF.view_cad_status, vid):
         ctx.warn(f"CAD 링크 '{name}'({path})를 그리지 않았다[{st}]: {why}" + (" - cad.reload 로 원본을 다시 읽으세요" if st == "stale" else ""))
+    from dobim_core import cadlink as CL   # 종속 뷰에 직접 둔 링크가 이어받는 부모 링크와 같은 그림이면 같은 선이 두 번 그려진다고 알린다(W2 쉰여덟 번째 PR, 그림은 바꾸지 않는다)
+    for own, hit in CL.view_duplicates(ctx.st, vid).items():
+        ctx.warn(CL.duplicate_text(ctx.st, own, hit))
 
 
 def _render_view(ctx, vid, detail=False, hidden=False, hier=False):

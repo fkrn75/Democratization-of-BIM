@@ -115,7 +115,8 @@ Value = Union[StrictBool, StrictInt, StrictFloat, StrictStr, ExprVal]   # 속성
 class Param(M):
     kind: Literal["type", "instance"]
     type: Literal["number", "int", "bool", "enum", "text"] = "number"
-    unit: Literal["mm", "deg", "none"] | None = None
+    # 수 매개변수의 단위(내부 값의 단위): mm 길이·deg 각도·mm2 면적(제곱 mm)·mm3 체적(세제곱 mm, W2 쉰여덟 번째 PR)·none 단위 없음. 식은 단위를 보지 않고 수로 계산한다
+    unit: Literal["mm", "deg", "mm2", "mm3", "none"] | None = None
     default: Scalar
     min: Union[StrictInt, StrictFloat, None] = None
     max: Union[StrictInt, StrictFloat, None] = None

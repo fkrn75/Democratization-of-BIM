@@ -9,6 +9,7 @@
 - cad.copy_to_view  링크를 다른 뷰로 복사한다(W2 쉰세 번째 PR). 배치(중심 맞춤·오프셋·회전)는 link·set 이 정하고 view.duplicate 의 with_links 가 상세 복제에서 링크를 복사한다(baseline.md 112절).
 - 회전 기준점(W2 쉰일곱 번째 PR, baseline.md 116절): link·set 의 pivot(origin·center·[x, y] 원본 도면 좌표)이 회전의 중심을 고른다. 생략하면 이전과 같다(맞춰진 기준점).
 - 종속 뷰(W2 쉰여섯 번째 PR, baseline.md 115절)는 부모 뷰의 링크를 배치 그대로 이어받아 자기 자르기 안만 선분 단위로 자른 선을 보여 준다(따로 링크하지 않는다). 링크의 clip 은 링크를 둔 뷰 자신의 자르기로 자르고, view.dependent.detach 가 이어받던 링크를 clip 링크로 복사한다. cad.list 는 inherited_by·inherited 로 상속 관계를 알린다.
+- 직접 링크 중복 경고(W2 쉰여덟 번째 PR, baseline.md 117절): 종속 뷰에 부모에게서 이어받는 링크와 같은 그림(원본 해시·단위·맞춤·층·오프셋·회전·기준점이 같다)의 링크가 직접 있으면 같은 선이 두 번 그려진다. cad.list 는 duplicates_inherited·duplicated_by 와 경고로, cad.link·cad.set·cad.copy_to_view 는 경고(복사는 duplicates_inherited 도)로, 도면 내보내기는 경고로 알린다. 거절하지 않고 그림도 바꾸지 않는다.
 모든 변경은 커맨드 로그에 남아 되돌리기·다시하기·병합·IFC 왕복(DoBIM_Defs)을 그대로 탄다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -144,6 +145,22 @@ def _range_check(cad: cadio.Cad, p: dict, eff) -> list | None:
         raise DobimError("CONSTRAINT", f"도면 좌표가 뷰 좌표 상한(±{CL.COORD_MAX:g} mm)을 넘는다(범위 {_round(box, 0)})", path="/pivot" if "pivot" in p else "/align",
                          hint="측량 좌표처럼 원점이 먼 도면은 align=shared(coords.set 으로 공유 좌표를 정해 둔다)로 링크하거나 CAD 에서 원점 근처로 옮겨 다시 저장하세요")
     return None if box is None else _round(box)
+
+
+def _warn_dups(ctx, link_id: str) -> list:
+    """방금 만들거나 고친 링크가 종속 뷰의 이어받는 링크와 같은 그림이면(원본 해시·단위·맞춤·층·오프셋·회전·기준점이 같다: CL.same_drawing) 경고하고 겹치는 상대 링크 id 목록을 돌려준다.
+    링크가 종속 뷰의 직접 링크면 이어받는 부모 링크가, 부모 뷰의 링크면(종속 뷰에 같은 직접 링크가 있을 때) 그 직접 링크들이 상대다. 거절하지 않는다(의도한 겹침일 수 있다).
+    그림은 바꾸지 않는다. 겹침이 없으면 아무것도 하지 않고 빈 목록(응답은 이전과 같다)."""
+    dm = CL.duplicate_map(ctx.st)
+    if not dm:
+        return []
+    if link_id in dm:
+        ctx.warn(CL.duplicate_text(ctx.st, link_id, dm[link_id]))
+        return list(dm[link_id])
+    mine = sorted(own for own, hit in dm.items() if link_id in hit)
+    for own in mine[:3]:
+        ctx.warn(CL.duplicate_text(ctx.st, own, [link_id]))
+    return mine
 
 
 def _warn_cad_read(ctx, cad: cadio.Cad) -> None:
@@ -282,6 +299,7 @@ def cad_link(ctx, a: CadLink):
     ctx.put_el(a.id, row("cadlink", "", "cad.link", p))
     ctx.rel("annot_of", a.id, a.view, True)
     _warn_cad_read(ctx, cad)
+    _warn_dups(ctx, a.id)   # 종속 뷰에 부모가 이어받는 링크와 같은 링크를 직접 두면 같은 선이 두 번 그려진다(W2 쉰여덟 번째 PR)
     vis = sum(1 for pr in cad.prims if CL.layer_visible(cad, p, pr[1]))
     if not vis:
         ctx.warn("보일 항목이 없다(층이 모두 꺼져 있거나 고른 층에 읽을 수 있는 엔티티가 없다)")
@@ -399,6 +417,7 @@ def cad_set(ctx, a: CadSet):
     _check(p)
     box = _range_check(cad, p, _eff(ctx.st)) if cad is not None else None
     ctx.put_el(a.id, dict(r, params=p))
+    _warn_dups(ctx, a.id)   # 고친 링크가 이어받는 링크(또는 종속 뷰의 직접 링크)와 같아지면 알린다(W2 쉰여덟 번째 PR)
     return {"id": a.id, "name": p["name"], "unit": p["unit"], "align": p["align"], "layers": p.get("layers"), "extents_mm": box,
             **({"offset": p["offset"]} if "offset" in p else {}), **({"rotation": p["rotation"]} if "rotation" in p else {}), **({"pivot": p["pivot"]} if "pivot" in p else {}),
             **({"clip": True} if "clip" in p else {})}
@@ -426,7 +445,7 @@ class CadList(A):
 
 
 @command("cad.list", kind="query", risk="read", group="cad",
-         summary="CAD 링크 목록(뷰·경로·단위·정렬·보일 층)과 원본 상태(ok·missing·stale·error·denied)",
+         summary="CAD 링크 목록(뷰·경로·단위·정렬·보일 층)과 원본 상태(ok·missing·stale·error·denied). 종속 뷰에 부모가 이어받는 링크와 같은 링크가 직접 있으면(같은 선이 두 번 그려진다) duplicates_inherited·duplicated_by 로 알리고 경고한다",
          args=CadList, idempotent=True, since="0.47", examples=[{}, {"view": F.V1}, {"view": F.VX1}])
 def cad_list(ctx, a: CadList):
     ids = sorted(i for i, r in _links(ctx.st).items() if a.view is None or r["params"]["view"] == a.view)
@@ -434,6 +453,15 @@ def cad_list(ctx, a: CadList):
     inherited = []
     if a.view is not None and a.view in ctx.st.el and ctx.st.el[a.view]["kind"] == "view" and "dependent_of" in ctx.st.el[a.view]["params"]:
         inherited = sorted(i for i, r in _links(ctx.st).items() if r["params"]["view"] == ctx.st.el[a.view]["params"]["dependent_of"])   # 이 종속 뷰가 부모에게서 이어받는 링크
+    dm = CL.duplicate_map(ctx.st)   # 종속 뷰에 직접 둔 링크 -> 같은 그림인 이어받는 부모 링크(W2 쉰여덟 번째 PR): 겹침이 없으면 빈 dict 라 응답은 이전과 같다
+    dup_by: dict = {}
+    for own, hit in dm.items():
+        for h in hit:
+            dup_by.setdefault(h, []).append(own)
+    related = sorted({i for i in ids if i in dm} | {o for i in ids for o in dup_by.get(i, ())})
+    if related:
+        ctx.warn(f"종속 뷰의 CAD 링크 {len(related)}개가 부모 뷰에서 이어받는 링크와 같은 원본·배치라 같은 선이 두 번 그려진다: {', '.join(related[:5])}"
+                 f"{' 외' if len(related) > 5 else ''}(항목의 duplicates_inherited·duplicated_by 로 짝을 본다. 의도한 겹침이 아니면 cad.unlink 로 하나를 지우세요)")
     after = _dec_cursor(a.cursor, "id")
     start = 0 if after is None else next((k for k, e in enumerate(ids) if e == after), -1) + 1
     rows = []
@@ -455,6 +483,10 @@ def cad_list(ctx, a: CadList):
             item["clip"] = True
         if p["view"] in heirs:
             item["inherited_by"] = len(heirs[p["view"]])
+        if i in dm:   # 이 링크는 종속 뷰가 부모에게서 이어받는 링크와 같은 그림이다(같은 선이 두 번 그려진다)
+            item["duplicates_inherited"] = dm[i][:8]
+        if i in dup_by:   # 이 링크와 같은 그림의 직접 링크가 종속 뷰에 있다
+            item["duplicated_by"] = dup_by[i][:8]
         if cad is not None and st == "ok":
             item["prims"] = sum(1 for pr in cad.prims if CL.layer_visible(cad, p, pr[1]))
             if placed:
@@ -545,7 +577,9 @@ def cad_copy_to_view(ctx, a: CadCopyToView):
     """규칙:
     - 같은 뷰로는 복사하지 않는다(같은 파일을 한 뷰에 두 번 놓으려면 cad.link 를 다시 부른다). 복사본은 원본과 따로 고친다
     - align=shared 링크는 평면·배치도 뷰로만 복사한다. 프로젝트 256개·뷰마다 32개 상한
-    - 원본 파일이 ok 가 아니어도 링크 기록은 복사하고 경고한다(복사본도 그리지 않는다. cad.reload 로 맞춘다)"""
+    - 원본 파일이 ok 가 아니어도 링크 기록은 복사하고 경고한다(복사본도 그리지 않는다. cad.reload 로 맞춘다)
+    - 종속 뷰는 부모 뷰의 링크를 이미 이어받는다. 이어받는 링크와 같은 그림(원본 해시·단위·맞춤·층·오프셋·회전·기준점이 같다)이면 거절하지 않고 경고하며
+      응답에 duplicates_inherited(겹치는 부모 링크 id)를 싣는다(의도한 이중 배치일 수 있다. 그림은 바꾸지 않는다)"""
     r = _link(ctx, a.id)
     p = r["params"]
     if a.view == p["view"]:
@@ -563,4 +597,5 @@ def cad_copy_to_view(ctx, a: CadCopyToView):
     st, why, _cad = CL.file_state(ctx.eng.workspace, p)
     if st != "ok":
         ctx.warn(f"원본이 {st} 이라 복사본도 그리지 않는다: {limits.clip_chars(why, 100)}")
-    return {"id": h.id, "source": a.id, "view": a.view, "name": q["name"]}
+    dup = _warn_dups(ctx, h.id)   # 종속 뷰는 부모의 링크를 이미 이어받는다: 같은 링크의 복사본이면 같은 선이 두 번 그려진다. 거절하지 않고 경고와 duplicates_inherited 로 알린다
+    return {"id": h.id, "source": a.id, "view": a.view, "name": q["name"], **({"duplicates_inherited": dup} if dup else {})}

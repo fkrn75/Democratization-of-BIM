@@ -44,8 +44,13 @@ DIM_KINDS = {
     "LENGTH": ("length", {"MILLIMETERS": "mm", "CENTIMETERS": "cm", "METERS": "m", "INCHES": "in", "FEET": "ft"}),
     "ANGLE": ("angle", {"DEGREES": "deg", "RADIANS": "rad"}),
     "AREA": ("area", {"SQUARE_MILLIMETERS": "mm2", "SQUARE_CENTIMETERS": "cm2", "SQUARE_METERS": "m2", "SQUARE_INCHES": "in2", "SQUARE_FEET": "ft2"}),
-    "VOLUME": ("volume", {"CUBIC_MILLIMETERS": "mm3", "CUBIC_CENTIMETERS": "cm3", "CUBIC_METERS": "m3", "CUBIC_INCHES": "in3", "CUBIC_FEET": "ft3"}),
+    # 체적은 Revit 유형 카탈로그가 쓰는 LITERS·CUBIC_YARDS 도 읽는다(W2 쉰여덟 번째 PR). 두 단위는 punits(프로젝트 단위 설정)에 없어 아래 _EXTRA_FACTORS 가 환산 계수를 가진다
+    "VOLUME": ("volume", {"CUBIC_MILLIMETERS": "mm3", "CUBIC_CENTIMETERS": "cm3", "CUBIC_METERS": "m3", "CUBIC_INCHES": "in3", "CUBIC_FEET": "ft3",
+                          "CUBIC_YARDS": "yd3", "LITERS": "l"}),
 }
+# punits.UNITS 에 없는 단위의 환산 계수(내부 단위 mm³ 당). 1 yd = 914.4 mm 정확값이라 914.4³ = 764554857.984, 1 L = 1 dm³ = 1e6 mm³
+_EXTRA_FACTORS = {("volume", "yd3"): 764554857.984, ("volume", "l"): 1.0e6}
+PARAM_UNIT_OF = {"LENGTH": "mm", "ANGLE": "deg", "AREA": "mm2", "VOLUME": "mm3"}   # 차원 머리글 종류 -> 그 값이 들어가는 레시피 수 매개변수의 unit
 PLAIN_KINDS = ("NUMBER", "INTEGER", "YESNO", "TEXT", "OTHER")
 KINDS = tuple(DIM_KINDS) + PLAIN_KINDS
 
@@ -53,6 +58,13 @@ _NUM = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 _INT = re.compile(r"^[+-]?\d+$")
 _YES = {"yes": True, "true": True, "1": True, "no": False, "false": False, "0": False}
 NUM_CHARS_MAX = 40        # 숫자 칸 길이 상한(거대 지수 거절)
+
+
+def unit_factor(kind: str, unit: str) -> float:
+    """차원 머리글(종류·단위) -> 내부 단위(mm·도·mm²·mm³) 환산 계수. 계수는 punits.UNITS 한 곳(없는 단위만 _EXTRA_FACTORS)."""
+    measure, table = DIM_KINDS[kind]
+    u = table[unit]
+    return _EXTRA_FACTORS[(measure, u)] if (measure, u) in _EXTRA_FACTORS else PU.UNITS[measure][u]
 
 
 def issue(code: str, message: str, **where) -> dict:
@@ -135,13 +147,13 @@ def _column(index: int, cell: str) -> Column:
     col.name, col.kind = parts[0], parts[1].upper()
     col.unit = parts[2].upper() if len(parts) == 3 else ""
     if col.kind in DIM_KINDS:
-        measure, table = DIM_KINDS[col.kind]
+        table = DIM_KINDS[col.kind][1]
         if not col.unit:
             col.error = issue("unit_required", f"{col.kind} 는 단위가 필요하다(예: {col.name}##{col.kind}##{next(iter(table))})", column=index, name=col.name)
         elif col.unit not in table:
             col.error = issue("unknown_unit", f"알 수 없는 {col.kind} 단위다: {_clip(col.unit, 30)}(허용: {', '.join(table)})", column=index, name=col.name)
         else:
-            col.factor = PU.UNITS[measure][table[col.unit]]
+            col.factor = unit_factor(col.kind, col.unit)
     elif col.kind in PLAIN_KINDS:
         if col.unit:
             col.error = issue("unit_not_allowed", f"{col.kind} 는 단위를 쓰지 않는다: {_clip(col.unit, 30)}", column=index, name=col.name)
@@ -320,12 +332,8 @@ def cell_value(col: Column, s: str, param: Param | None):
 def compat(col: Column, p: Param) -> str | None:
     """머리글 종류와 레시피 매개변수가 맞는가. 맞지 않으면 이유 문장."""
     t, u = p.type, p.unit
-    if col.kind == "LENGTH":
-        ok = t == "number" and u == "mm"
-    elif col.kind == "ANGLE":
-        ok = t == "number" and u == "deg"
-    elif col.kind in ("AREA", "VOLUME"):
-        return f"레시피 매개변수에는 {col.kind} 단위가 없다({col.name} 은 {t}·{u})"
+    if col.kind in PARAM_UNIT_OF:   # 길이 mm·각도 deg·면적 mm2·체적 mm3 수 매개변수(W2 쉰여덟 번째 PR: 면적·체적 매개변수가 생겼다)
+        ok = t == "number" and u == PARAM_UNIT_OF[col.kind]
     elif col.kind == "NUMBER":
         ok = (t == "number" and u == "none") or t == "int"
     elif col.kind == "INTEGER":
@@ -334,12 +342,17 @@ def compat(col: Column, p: Param) -> str | None:
         ok = t == "bool"
     elif col.kind == "TEXT":
         ok = t in ("text", "enum")
-    else:   # OTHER: 길이·각도(mm·deg 수)는 단위가 필요해 이 종류로 받지 않는다
-        ok = not (t == "number" and u in ("mm", "deg"))
+    else:   # OTHER: 길이·각도·면적·체적(mm·deg·mm2·mm3 수)은 단위가 필요해 이 종류로 받지 않는다
+        ok = not (t == "number" and u in PARAM_UNIT_OF.values())
     if ok:
         return None
     want = {"number": f"수({u})", "int": "정수", "bool": "참거짓", "enum": "열거", "text": "문자"}[t]
-    hint = "LENGTH·ANGLE 머리글과 단위를 쓰세요" if t == "number" and u in ("mm", "deg") else "종류를 맞추세요"
+    if t == "number" and u in ("mm", "deg"):
+        hint = "LENGTH·ANGLE 머리글과 단위를 쓰세요"
+    elif t == "number" and u in ("mm2", "mm3"):
+        hint = "AREA·VOLUME 머리글과 단위를 쓰세요"
+    else:
+        hint = "종류를 맞추세요"
     return f"{col.name} 의 머리글 종류 {col.kind} 가 레시피 매개변수({want})와 맞지 않는다. {hint}"
 
 
@@ -414,6 +427,11 @@ def row_values(row: Row, bound: list[Bound]) -> tuple[dict, dict | None]:
 EOLS = {"crlf": "\r\n", "lf": "\n"}
 LENGTH_UNITS = tuple(DIM_KINDS["LENGTH"][1])
 ANGLE_UNITS = tuple(DIM_KINDS["ANGLE"][1])
+AREA_UNITS = tuple(DIM_KINDS["AREA"][1])
+VOLUME_UNITS = tuple(DIM_KINDS["VOLUME"][1])
+# 면적·체적 열의 기본 머리글 단위는 길이(MILLIMETERS)와 같이 내부 단위(mm²·mm³)다: 값이 내부 값 그대로라 환산 오차가 없고 정수 mm² 는 정수로 나온다
+AREA_UNIT_DEFAULT = "SQUARE_MILLIMETERS"
+VOLUME_UNIT_DEFAULT = "CUBIC_MILLIMETERS"
 _NAT = re.compile(r"(\d+)")
 
 
@@ -435,9 +453,10 @@ def dim_text(v: float, factor: float) -> str | None:
     """내부 값(mm·도)을 머리글 단위의 값 글자로. 읽었을 때 v 가 그대로 나오는 가장 짧은 글자를 찾는다(자릿수 0~15).
     소수 9자리를 넘는 값은 읽기가 9자리로 반올림하므로 그 값과 가장 가까운 글자를 쓴다(왕복 확인이 어긋남으로 알린다). 칸에 쓸 수 없으면 None."""
     fd = Decimal(repr(factor))
+    top = max(16, 10 + math.ceil(math.log10(factor)))   # 읽기가 소수 9자리 mm 로 반올림하므로 큰 단위(m³: 1e9)는 단위 값에 9 + log10(계수) 자리가 필요하다. 길이·각도·mm²~ft² 는 계수가 작아 16 그대로(바이트 불변)
     for target in (v, round(v, 9)):
         q = None
-        for nd in range(16):
+        for nd in range(top):
             with localcontext() as c:
                 c.prec = 60   # 기본 28자리면 큰 값·15자리 소수에서 quantize 가 실패한다
                 if q is None:
@@ -479,12 +498,17 @@ def value_text(col_kind: str, factor: float | None, v, ftin: int | None = None) 
     return str(v)
 
 
-def header_of(name: str, p: Param, length_unit: str, angle_unit: str) -> tuple[str, str, str]:
-    """레시피 유형 매개변수 -> (머리글 칸 글자, 종류, 단위)."""
+def header_of(name: str, p: Param, length_unit: str, angle_unit: str, area_unit: str = AREA_UNIT_DEFAULT,
+              volume_unit: str = VOLUME_UNIT_DEFAULT) -> tuple[str, str, str]:
+    """레시피 유형 매개변수 -> (머리글 칸 글자, 종류, 단위). 면적(mm2)·체적(mm3) 수는 AREA·VOLUME 머리글(W2 쉰여덟 번째 PR)."""
     if p.type == "number" and p.unit == "mm":
         kind, unit = "LENGTH", length_unit
     elif p.type == "number" and p.unit == "deg":
         kind, unit = "ANGLE", angle_unit
+    elif p.type == "number" and p.unit == "mm2":
+        kind, unit = "AREA", area_unit
+    elif p.type == "number" and p.unit == "mm3":
+        kind, unit = "VOLUME", volume_unit
     elif p.type == "number":
         kind, unit = "NUMBER", ""
     elif p.type == "int":
@@ -509,11 +533,14 @@ def name_problem(name: str) -> str | None:
 
 def export_text(r: Recipe, rows: list[tuple], *, length_unit: str = "MILLIMETERS", angle_unit: str = "DEGREES",
                 newline: str = "crlf", length_format: str = "decimal", denominator: int = FTIN_DENOM_DEFAULT,
-                params: dict[str, Param] | None = None, stats: dict | None = None) -> tuple[str, list[dict], list[dict], list[str]]:
+                params: dict[str, Param] | None = None, stats: dict | None = None, area_unit: str = AREA_UNIT_DEFAULT,
+                volume_unit: str = VOLUME_UNIT_DEFAULT) -> tuple[str, list[dict], list[dict], list[str]]:
     """유형 (이름, 타입 값) 목록 -> (카탈로그 텍스트, 열 요약, 쓰지 못한 유형, 왕복에서 값이 달라지는 유형 이름).
     타입 값은 레시피로 완전하게 채워(resolve_values) 쓴다. 이름이 쓸 수 없거나 칸을 쓸 수 없는 유형은 건너뛰고 이유를 알린다.
     마지막에 만든 텍스트를 위 읽기 규칙으로 실제로 다시 읽어 값이 같은지 본다(문자의 앞뒤 공백·빈 문자·9자리 넘는 소수 등).
 
+    면적(mm2)·체적(mm3) 수 매개변수는 AREA(area_unit)·VOLUME(volume_unit) 열로 쓴다(W2 쉰여덟 번째 PR). 값 글자·반올림·손실 확인은 길이 칸과 같은 규칙(dim_text:
+    읽었을 때 처음 값이 나오는 가장 짧은 십진 글자, 소수 9자리를 넘는 값은 lossy)이다. 그런 매개변수가 없는 레시피의 파일은 이전과 같은 바이트다.
     length_format=feet_inches 면 길이 칸을 피트·인치 분수 표기(분모 상한 denominator)로 쓴다(W2 쉰다섯 번째 PR, 근사는 ftin_text). 이때 `stats` 사전에
     `inexact`(분수로 반올림되어 값이 달라진 길이 칸 수)·`max_error_mm`(그 최대 차이)를 채운다. 기본(decimal)의 바이트는 이전과 같다.
     여러 version(W2 쉰다섯 번째 PR): 행이 (이름, 타입 값, 그 유형의 레시피) 셋이면 그 레시피로 값을 풀고, params(열 정의 합집합)에 없는 매개변수의 칸은 비운다
@@ -522,8 +549,8 @@ def export_text(r: Recipe, rows: list[tuple], *, length_unit: str = "MILLIMETERS
     pm = r.params if params is None else params
     ftin = denominator if length_format == "feet_inches" else None
     names = sorted(k for k, p in pm.items() if p.kind == "type")
-    heads = [header_of(k, pm[k], length_unit, angle_unit) for k in names]
-    factors = [PU.UNITS[DIM_KINDS[h[1]][0]][DIM_KINDS[h[1]][1][h[2]]] if h[1] in DIM_KINDS else None for h in heads]
+    heads = [header_of(k, pm[k], length_unit, angle_unit, area_unit, volume_unit) for k in names]
+    factors = [unit_factor(h[1], h[2]) if h[1] in DIM_KINDS else None for h in heads]
     skipped: list[dict] = []
     out_rows: list[tuple[str, list[str], dict | None]] = []
     inexact, max_err = 0, 0.0

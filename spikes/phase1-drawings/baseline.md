@@ -5733,3 +5733,85 @@ Revit 의 유형 카탈로그는 길이 값을 `3'-0 1/2"`·`2' 6"`·`30 1/4"` �
 - 회전 기준점은 `origin`·`center`·원본 도면 좌표 한 점이고, 뷰에서 찍은 점이나 모델 요소의 점(링크 선의 끝점 스냅)을 받는 인자는 없다. GUI 가 뷰 좌표의 점을 쓰려면 맞춤의 역변환으로 원본 도면 좌표를 구해 `pivot` 에 넣어야 한다(`cad.list` 의 `pivot_view` 는 반대 방향, 뷰 좌표만 알려 준다). `pivot` 은 `rotation` 이 있을 때만 둘 수 있어 회전을 없애면 기준점도 사라진다(다시 돌릴 때 기준점을 다시 줘야 한다). 기준점은 링크 하나에 하나이고 층별 기준점은 없다.
 - 선택 기능 3(카탈로그 면적·체적 열, 114.9)은 하지 않았다. 종속 뷰에 `cad.copy_to_view` 로 직접 둔 링크의 중복(115.11)·사각형이 아닌 자르기·IFC4X3 외래 파일 가져오기(113.9)·`IfcMapConversion` 의 여러 위치(Revit 위치)도 그대로 남아 있다.
 - 다음 PR 제안: 카탈로그 면적·체적 열 읽기(114.9), 종속 뷰의 직접 링크 중복 경고(115.11), IFC4X3 외래 파일 가져오기(113.9).
+
+
+## 117. W2 쉰여덟 번째 PR: 카탈로그 면적·체적 열 114.9 후속, 종속 뷰 직접 링크 중복 경고 115.11 후속, `coords.get` 도·분·초 출력 116.9 — 면적(mm2)·체적(mm3) 매개변수와 AREA·VOLUME 열, 이어받는 링크와 같은 링크를 직접 두면 알린다 (2026-12-07, 브랜치 phase2/w2-catalog-area-volume)
+
+창호·설비 패밀리 카탈로그에는 `glass_area##AREA##SQUARE_FEET`·`tank##VOLUME##LITERS` 같은 면적·체적 열이 흔한데, 105절이 머리글은 읽어도 레시피 매개변수에 맞추지 못했고(레시피에 면적·체적 매개변수가 없었다) 108절 내보내기는 그런 열을 쓰지 못했다. 또 #131(115절)에서 종속 뷰가 부모의 CAD 링크를 이어받게 된 뒤, 같은 링크를 `cad.copy_to_view` 로 종속 뷰에 직접 복사해 둔 프로젝트는 같은 선이 두 번 그려지는데 사용자가 알 방법이 없었다(115.11 한계). 먼저 확인한 내용: 레시피 `Param.unit` 은 `mm`·`deg`·`none` 뿐이고(`family/recipe.py`, 108.8·114.9 가 적은 한계), `family/catalog.py` 의 `compat` 은 AREA·VOLUME 열을 "레시피 매개변수에는 AREA 단위가 없다" 로 거절했다. 종속 뷰의 직접 링크가 이어받는 링크와 같은지 보는 코드는 없었다(`drafting.view_cad_status` 는 원본 상태만, `cad.list` 는 `inherited_by`·`inherited` 만 알렸다). 그래서 기능 1·2 를 한다. 선택 기능 3(116.9 의 `coords.get` 도·분·초 출력)도 하나로 더했다. 시험은 `tests/test_w2_catalog_area_volume.py`·`tests/test_w2_dup_inherited_links.py`·`tests/test_w2_coords_get_dms.py`(합성 데이터: 시험 안에서 만든 카탈로그·DXF·IFC, 저장소에 실제 도면·현장 파일을 두지 않는다).
+
+### 117.1 기존 규약 조사 (코드 확인)
+- **면적·체적은 읽기만 되었다**: 카탈로그 머리글 종류 `AREA`·`VOLUME`(단위 `SQUARE_*`·`CUBIC_*`)은 105절부터 `_column` 이 읽고 `dim_value` 가 `punits.UNITS` 의 `area`·`volume` 계수(mm²·mm³ 당)로 환산했다. 레시피 없이 읽는 `plain_row_values` 는 이미 면적·체적을 mm²·mm³ 로 돌려줬다. 막힌 곳은 레시피에 맞추는 `compat` 한 줄뿐이었다.
+- **레시피 수 매개변수의 `unit`**: `mm`(길이)·`deg`(각도)·`none`. 식 계산·범위 검사(`coerce_param`)·유형 값 표준형(`canon`)은 단위를 보지 않고 수로 다룬다(`family/` 에서 `unit` 을 읽는 곳은 `recipe.py` 의 검증과 `catalog.py` 뿐이다). 단위를 더해도 평가·해시·IFC 경로는 같다.
+- **내보내기 규칙(108.2·114.3)**: 열은 유형 매개변수 이름 순, 값은 "읽었을 때 처음 값이 그대로 나오는 가장 짧은 십진 글자"(`dim_text`, 자릿수 0~15), 만든 텍스트를 읽기 규칙으로 되읽어 다른 유형은 `lossy`.
+- **종속 뷰의 이어받기(115절)**: 종속 뷰 행은 `dependent_of`·`crop` 을 가지고, `viewdep_q.parent_cad_ids` 는 종속 뷰에 자르기가 있고 부모가 뷰일 때만 부모의 링크 id 를 돌려준다. 그림은 `drafting.view_drafts` 가 이어받은 링크(`cad_items_in`)와 직접 둔 링크(`cad_items`)를 id 순으로 섞어 낸다. 링크 저장 행은 정규형(없는 값은 키가 없다, `layers` 는 정렬된 목록)이다(106·112절).
+- **`coords.get` 의 위경도는 십진 도뿐이다**(116.9): 입력은 116절이 도·분·초 글을 받지만 출력에는 글이 없다. `coords.parse_dms` 가 있고 그 역이 없었다.
+
+### 117.2 기능 1: 면적·체적 수 매개변수와 카탈로그 AREA·VOLUME 열
+**레시피**: 수 매개변수의 `unit` 에 `mm2`(면적, 내부 값은 제곱 mm)·`mm3`(체적, 세제곱 mm)를 더했다(`Literal["mm", "deg", "mm2", "mm3", "none"]`, 수가 아닌 매개변수는 여전히 `none` 만). 생략하면 `mm` 그대로. 기본 라이브러리 레시피에는 이런 매개변수가 없어(시험: 모든 `unit` 값이 `mm`·`deg`·`none`) 기존 패밀리의 값·해시·IFC 는 이번 변경과 무관하다. 사양 문서(`s4-families/SPEC.md`)도 갱신했다.
+
+**받는 단위 이름**(Revit 유형 카탈로그가 쓰는 이름 기준, 시험이 환산 계수를 정의에서 따로 구한 유리수와 대조해 고정한다):
+
+| 종류 | 단위 이름(대소문자 무관) | mm²·mm³ 당 |
+|---|---|---|
+| AREA | `SQUARE_MILLIMETERS` · `SQUARE_CENTIMETERS` · `SQUARE_METERS` · `SQUARE_INCHES` · `SQUARE_FEET` | 1 · 100 · 1e6 · 645.16 · 92903.04 |
+| VOLUME | `CUBIC_MILLIMETERS` · `CUBIC_CENTIMETERS` · `CUBIC_METERS` · `CUBIC_INCHES` · `CUBIC_FEET` · `CUBIC_YARDS` · `LITERS` | 1 · 1000 · 1e9 · 16387.064 · 28316846.592 · 764554857.984 · 1e6 |
+
+이 가운데 `CUBIC_YARDS`·`LITERS` 는 이번에 더했다(105절은 앞의 5개 체적 단위만 읽었다). 두 단위는 프로젝트 단위 설정(`punits`, 103절)에 없어 `catalog.py` 의 `_EXTRA_FACTORS` 가 계수를 갖고(1 yd = 914.4 mm 라 914.4³, 1 L = 1 dm³), 나머지는 `punits.UNITS` 의 같은 표를 쓴다. 1 in = 25.4 mm 정확값이라 모든 계수가 십진 정확값이고, 환산은 114.2 의 십진 칸과 같은 `Decimal` 곱셈 + 소수 9자리 반올림이다(`1.1 m²` = 1100000.0, 부동소수 잡음 없음). 모르는 단위(`SQUARE_YARDS`·`GALLONS`·`CUBIC_KILOMETERS`)·짝이 어긋난 단위(AREA 에 `LITERS`)는 `unknown_unit` 머리글 오류(그 열만, 오류 문장이 받는 단위 목록을 알린다)이고 단위가 없으면 `unit_required` 다.
+
+**레시피와 맞추기(`compat`)**: 머리글 종류 -> 그 값이 들어갈 수 매개변수의 `unit` 표(`PARAM_UNIT_OF`: LENGTH mm·ANGLE deg·AREA mm2·VOLUME mm3)로 일반화했다. AREA 는 `mm2` 수 매개변수에만, VOLUME 은 `mm3` 에만 묶인다. 길이·각도·단위 없는 수(NUMBER)·정수·참거짓·문자·열거와 서로 어긋나면(시험 18쌍) **그 열만 `kind_mismatch`** 이고 `family.catalog.load` 는 기존 규칙대로 아무것도 만들지 않고 `FAMILY_INVALID` 로 거절한다(`unknown=ignore` 는 종류 불일치를 무시하지 않는다). 안내문은 `mm2`·`mm3` 매개변수에는 "AREA·VOLUME 머리글과 단위를 쓰세요", `mm`·`deg` 에는 기존 "LENGTH·ANGLE ..." 를 그대로 권한다. **행·칸 오류는 그 행만** 이다: 단위 글자가 붙은 칸(`12 m2`·`12m2`)·피트 기호(`3'`, 114 의 분수 표기는 길이 칸만)·숫자가 아닌 글·지수 거대값·40자 초과·±1e15 밖(`CUBIC_METERS` 1000001)·레시피 범위 밖은 그 행만 `bad_value` 이고 다른 행은 계속 읽는다. 빈 칸은 값에 넣지 않는다(레시피 기본값, 105절 규칙). 이전과 달라진 것은 AREA·VOLUME 열의 불일치 문장이 "레시피 매개변수에는 AREA 단위가 없다" 에서 위의 종류 불일치 문장으로 바뀐 것뿐이다(이전에는 어떤 매개변수에도 맞출 수 없었다).
+
+**내보내기**: `family.catalog.export` 에 `area_unit`(5가지, 기본 `SQUARE_MILLIMETERS`)·`volume_unit`(7가지, 기본 `CUBIC_MILLIMETERS`)을 더했다. 레시피의 `mm2` 수 매개변수는 `이름##AREA##<area_unit>`, `mm3` 는 `이름##VOLUME##<volume_unit>` 열로 쓴다.
+- **기본 단위는 내부 단위(mm²·mm³)**: 길이 `unit` 의 기본이 `MILLIMETERS`(내부 단위)인 것과 같은 선택이다. 값이 내부 값 그대로라 환산 오차가 없고 정수 mm² 는 정수 글자로 나온다. Revit 이 흔히 쓰는 `SQUARE_METERS`·`LITERS` 로 쓰려면 옵션을 준다(길이와 같은 방식).
+- **글자·반올림·손실 규칙은 길이 십진 칸과 같다(114절)**: `dim_text`(읽었을 때 처음 값이 나오는 가장 짧은 십진 글자, 지수 표기 없음·끝의 0 제거·40자 이하), 소수 9자리 mm²·mm³ 를 넘는 값은 가장 가까운 글자로 쓰고 왕복 확인이 `lossy` 와 경고 문장으로 알린다(시험: 1.23456789012 mm² -> 읽으면 1.23456789). 한 가지만 일반화했다: 계수가 큰 단위는 소수 9자리 mm³ 를 되읽으려면 단위 값에 `9 + log10(계수)` 자리가 필요하다(`CUBIC_METERS` 1e9 는 18자리). 자릿수 상한을 `max(16, 10 + ceil(log10(계수)))` 로 했고, 길이·각도·mm²~ft² 의 계수는 모두 이 식에서 16 이라 **기존 단위의 글자는 한 자도 달라지지 않는다**(시험: `dim_text(900.0, 1000.0) == "0.9"`·무작위 왕복). 이 일반화가 없으면 12345.6789012 mm³ 를 `CUBIC_METERS` 로 쓸 수 없어 그 유형이 `value_unwritable` 로 건너뛰어졌다(시험이 고정).
+- **피트·인치 표기와 함께**: `length_format=feet_inches` 는 길이 칸만 바꾸고 면적·체적 칸은 십진이다. 근사 알림 `ftin` 은 길이 칸만 센다. `versions=all` 에서 같은 이름이 한 version 은 길이·다른 version 은 면적이면 기존 `param_conflict` 규칙으로 건너뛴다(머리글 종류가 다르다).
+- **응답 키**: `area_unit`·`volume_unit` 은 내보낸 열에 그런 종류가 있을 때만 붙는다. 면적·체적 열이 없는 패밀리는 이 옵션을 무시하고(`angle_unit` 이 각도 열 없는 패밀리에서 그런 것과 같다) 파일 바이트와 응답 키가 이전과 같다(시험: `GOLD_MM` 바이트·응답 키 집합).
+- **왕복**: 읽기 -> 내보내기 -> 읽기가 같은 유형 값을 낸다(시험: AREA 5가지 × VOLUME 7가지 단위 35조합 전부에서 `list` 값 == 프로젝트 값이고 `load` 가 모두 `unchanged`, 해시 불변). 단위를 바꿔 쓰고 읽어도 다른 프로젝트에서 같은 유형 id·같은 모델 해시이고, 같은 값을 다른 단위로 불러오면 `reused` 다(유형은 내용 주소). Revit 모양(`SQUARE_FEET`·`CUBIC_FEET`) 입력의 mm 값이 정확한 유리수 계산과 같다. 저장하고 다시 열어도 같은 바이트다.
+
+**IFC 매핑**: 새 개체·속성·바이트 경로 없음. 면적·체적 매개변수는 레시피가 속성셋 값으로 쓸 때에만(`{"expr": "glass_area"}`) 내부 값(mm²·mm³)이 수로 실린다 — 길이 매개변수가 mm 값을 수로 싣는 것과 같은 방식이다(시험: 합성 레시피 `DoBIM_Quantities` 의 `GlassArea` 1800000.0·`TankVolume` 200000000.0). IFC4·IFC2X3 검증 오류 0, 내보내기 -> 가져오기 해시 3종 같음·재내보내기 바이트 같음. 면적·체적 매개변수가 없는 프로젝트는 카탈로그 작업(`list`·`load`·`export` 옵션)을 해도 IFC 바이트와 모델 해시가 그대로다(시험). IFC 의 단위 체계(`IfcAreaMeasure`·`IfcVolumeMeasure` 속성 형식으로 싣기)는 하지 않았다(117.9).
+
+### 117.3 기능 2: 종속 뷰 직접 링크 중복 경고 (`cadlink.same_drawing`·`duplicate_map`)
+종속 뷰가 부모에게서 이어받는 링크와 **같은 그림**을 그리는 링크가 그 종속 뷰에 직접 있으면 같은 선이 두 번 그려진다. 이를 알린다. **거절하지 않고(의도한 이중 배치도 있을 수 있다) 그림도 바꾸지 않는다**(이중 그림 제거는 이번 범위 밖: 시험이 상속 항목과 직접 항목이 모두 그대로 그려지는 것을 고정한다).
+
+**"같은 링크"의 정의**: 그림 모양을 정하는 값이 모두 같을 때 — 원본 해시 `sha256`·`unit`·`align`·`layers`·`offset`·`rotation`·`pivot`(`cadlink.SAME_KEYS`, 키가 둘 다 없는 것도 같다). **보지 않는 것**: 이름(그림이 아니다), 경로(같은 해시면 같은 내용이다: 시험에서 같은 바이트의 다른 파일은 같은 링크, 내용이 다르면 아니다), 바이트·`rev`(해시의 결과), `clip`(이어받은 선은 어차피 종속 뷰 자르기로 잘리고 직접 링크는 `clip` 이어도 같은 구역이 겹친다), 속한 뷰. 저장 행이 정규형이라(없는 값은 키가 없고 `layers` 는 정렬된 목록, `[0, 0]` 오프셋은 키 없음) 키별 비교로 충분하다. 한 값만 달라도 같지 않다(시험: 오프셋 둘·회전·단위 둘·맞춤·층 셋·회전 기준점). **뜻은 같지만 쓴 모양이 다른 것은 같다고 보지 않는다** — 회전 기준점 `origin` 과 맞춤 기준점(생략), 모든 층을 뜻하는 층 목록과 `layers` 키 없음. 이런 경우 경고를 덜 낼 뿐 잘못 내지는 않는다(후보: 원본 파일을 읽어 실제 보이는 층 집합과 기준점 위치로 비교 — 파일을 읽어야 해서 질의가 비싸지고 원본이 없을 때 판정이 갈려 택하지 않았다). 비교 상대는 **종속 뷰가 이어받는 링크만**이다(`parent_view_of`: `viewdep_q.parent_cad_ids` 와 같은 조건 — 종속 뷰에 자르기가 있고 부모가 뷰), 그래서 부모가 다르거나 종속 뷰가 아닌 뷰의 같은 링크는 중복이 아니다.
+
+**알리는 곳**(겹침이 있을 때만, 없으면 아래 응답은 모두 이전과 같다):
+
+| 명령·경로 | 알림 |
+|---|---|
+| `cad.copy_to_view`(종속 뷰로) | 경고 한 문장 + 응답 키 `duplicates_inherited`(겹치는 부모 링크 id 목록) |
+| `cad.link`(종속 뷰에 직접) | 경고 |
+| `cad.set`(고친 링크가 같아지거나, 부모 링크를 고쳐 직접 링크와 같아질 때) | 경고(부모 쪽을 고치면 상대 직접 링크 최대 3개) |
+| `cad.list` | 항목 키 `duplicates_inherited`(직접 링크 쪽: 짝인 부모 링크 id)·`duplicated_by`(부모 링크 쪽: 같은 그림의 직접 링크 id, 각 8개까지) + 겹치는 링크 수·id 를 담은 경고 한 문장(뷰로 거른 목록도 관련 쌍이 있으면) |
+| 도면 내보내기(`view.export` 의 SVG·DXF·PDF·PNG) | 종속 뷰마다 직접 링크 하나당 경고 한 문장. 부모 뷰를 내보낼 때는 경고하지 않는다(중복이 그려지는 곳은 종속 뷰) |
+
+경고 문장은 링크 이름(30자까지)과 id 로 어느 링크가 어느 링크와 겹치는지 알리고 `cad.unlink` 로 하나를 지우도록 안내한다(이어받는 링크가 여럿이면 3개까지 쓰고 `외`). 알림은 **저장 상태에서 계산**한다(`duplicate_map`·`view_duplicates` 는 `st.el` 만 읽는 순수 함수라 그래프 질의·캐시·정의 텍스트·해시와 무관하다): 부모 링크를 지우거나(더는 겹치지 않음)·종속 뷰를 분리하거나(`view.dependent.detach`, 더는 이어받지 않음)·실행 취소를 하면 바로 사라지고, 저장하고 다시 열어도 같다. 도면 내보내기 경고는 기존 원본 상태 경고(`_warn_cad`, 링크가 없는 프로젝트는 이 함수가 바로 돌아온다)의 뒤에 붙는다.
+
+### 117.4 선택 기능: `coords.get` 위경도 도·분·초 출력 (`coords.format_dms`)
+`coords.get` 에 선택 인자 `dms`(기본 거짓)를 더했다. 참이면 `latitude_dms`·`longitude_dms` 를 도·분·초 글(`37°33'59.4"N`, 위치가 없으면 `null`)로도 돌려준다. 십진 도 `latitude`·`longitude` 는 그대로이고 **`dms` 를 주지 않으면 응답 키·값이 이전과 같다**(시험). `coords.format_dms` 는 116절 `parse_dms` 의 역이다: 반구 문자로 부호를 쓰고(위도 N·S, 경도 E·W; 0 도·반올림해 0 이 되는 값은 N·E), 초는 십진 계산(`Decimal`)으로 소수 10자리까지 쓰며 끝의 0 을 뗀다(`59.4`·`0`·`7.68`). 소수 12자리 도 × 3600 = 최대 소수 10자리 초라 **환산에 반올림이 없다**: 소수 12자리 이내의 십진 도는 글을 거쳐 `parse_dms` 로 되읽어도 같은 값이다(시험: 위도·경도 무작위 3000건 + 알려진 값 표, `coords.get dms` 글을 `coords.set` 에 넣으면 같은 저장 행·같은 모델 해시). 반대 방향(글 -> 십진 도 -> 글)은 글이 12자리 십진 도로 떨어지는 값(`37°33'59.4"`)에서만 같은 글이다(`37°33'59"` 는 12자리 반올림 때문에 `59.0000000004` 초가 된다). 읽기만 하므로 프로젝트·이력은 바뀌지 않는다.
+
+### 117.5 명령 변화 (새 명령 없음: 레지스트리 417개 그대로, CLI·MCP 같음)
+- `family.catalog.export`: 인자 `area_unit`·`volume_unit`(예시 1개 추가, 응답 키 `area_unit`·`volume_unit` 은 그런 열이 있을 때만). `family.catalog.list`: 예시 1개 추가(면적·체적 열), 규칙 문장에 면적·체적 읽기 규칙. `cad.copy_to_view`: 응답 키 `duplicates_inherited`(겹칠 때만)와 경고. `cad.list`: 항목 키 `duplicates_inherited`·`duplicated_by`(겹칠 때만)와 경고. `cad.link`·`cad.set`: 경고. `coords.get`: 인자 `dms`(예시 1개 추가). `tools/parity.py` 는 모든 예시를 CLI·MCP 로 실행해 비교한다(새 준비 이름 없음: 기존 `_FTY1`·`_V1`·`_CL1` 준비 그대로).
+- GUI: `actions.json` 의 `family.catalog`·`family.catalog.export`·`project.coords` 라벨 문구만(항목·명령 목록 그대로). 사양 문서 `s4-families/SPEC.md` 의 `unit` 행.
+
+### 117.6 하위호환·IFC
+- **면적·체적 열이 없는 카탈로그**: 읽기 결과·내보낸 파일 바이트·응답 키가 이전과 같다(시험: 기준 바이트 `GOLD_MM`·응답 키 집합 `==`, 면적·체적 옵션을 줘도 같은 파일). 기본 라이브러리 레시피에 면적·체적 매개변수가 없어 기존 유형의 값·해시·IFC 바이트도 같다. 읽기에서 달라지는 입력은 AREA·VOLUME 열 + 레시피뿐이고(이전에는 항상 `kind_mismatch`), `LITERS`·`CUBIC_YARDS` 머리글이 이제 받아진다(이전에는 `unknown_unit`).
+- **경고 대상이 없는 프로젝트**: 링크가 없거나·종속 뷰가 없거나·종속 뷰에 직접 링크가 없거나·같지 않은 직접 링크만 있으면 `cad.list`·`cad.link`·`cad.set`·`cad.copy_to_view` 의 응답 키와 경고, 그림 항목·SVG·DXF 와 모델 해시가 이전과 같다(시험). 경고는 저장 상태를 쓰지 않고(해시·이력·정의 텍스트 무관) 그림도 바꾸지 않는다. 기준 도면 `run_baseline.py --sheets` 183 파일이 main bbcb4f5 와 바이트 같음(117.7).
+- **`coords.get`**: `dms` 를 주지 않으면 응답이 이전과 같다.
+- IFC 출력 코드(`ifc_model`·`ifc_georef`)와 도면 경로 파일은 한 줄도 바꾸지 않았다. 의도한 변화는 (1) 레시피가 면적·체적 매개변수를 속성으로 쓸 때 그 값이 내부 값(mm²·mm³)으로 실리는 것(새 매개변수를 만들어야만 생긴다), (2) 위 응답 키·경고·인자 — 뿐이다.
+- 코드 변경 범위: `family/recipe.py`(`unit` 허용값)·`family/catalog.py`(`unit_factor`·`PARAM_UNIT_OF`·`compat`·`header_of`·`export_text`·`dim_text` 자릿수)·`commands_catalog.py`(인자·응답·예시)·`cadlink.py`(끝에 함수 추가)·`commands_cad.py`·`commands.py`(`_warn_cad` 끝 3줄)·`coords.py`(`format_dms`)·`commands_coords.py`·`s12-gui/gui/actions.json`·`s4-families/SPEC.md`·시험 3개.
+
+### 117.7 검증
+- 새 시험(합성 데이터): `tests/test_w2_catalog_area_volume.py`(함수 40개, 매개변수 포함 126건: 기준·단위표 12가지 정확값 대조와 무작위 유리수 환산·머리글 오류 13가지·레시피 맞춤 18쌍·행·칸 오류 14가지·내보내기 바이트 고정과 단위 35조합 왕복·lossy·큰 단위 자릿수·무작위 왕복·피트·인치와 함께·여러 version·옵션 검사·다른 프로젝트 같은 id·해시·Revit 모양 입력·저장 다시 열기·IFC4·IFC2X3 검증 오류 0과 왕복·예시·동작 표), `tests/test_w2_dup_inherited_links.py`(함수 30개, 41건: 기준 7가지(링크·종속 뷰·직접 링크가 없거나 다른 링크면 키·경고 불변, 그림 항목 불변, 부모 뷰 출력 불변)·같은 링크 판정 표(이름·clip 만 같고 나머지 하나만 달라도 다름)·알리는 곳(copy_to_view·link·set·list·내보내기 4형식·dry_run)·여러 링크·여러 종속 뷰·부모 쪽 보기·되돌리기·분리·부모 삭제·저장 다시 열기), `tests/test_w2_coords_get_dms.py`(함수 13개, 31건: 기준·알려진 값 표·무작위 왕복 3000건·`coords.set` 왕복 해시·스키마). 새 시험을 이전 트리(main bbcb4f5)에 그대로 돌리면 100여 건이 실패한다(`repro-base.txt`: 새 기능이 없던 이전 동작의 재현).
+- 영향 시험 묶음(카탈로그 4개·CAD 링크 3개·종속 뷰 링크·위경도 입력·`test_registry`·`test_lint_and_licenses`·`test_gui_b0`·`test_protocol`)은 수정 없이 통과(코드 수정 뒤 개별 실행, exit 0). **고친 기존 시험 0건**: 기존 시험의 기대·기준값(C-4 코퍼스·골든·스키마·예시)은 바꾸지 않았다. `family.catalog.export` 의 JSON 스키마에 속성이 늘었지만 기존 시험은 스키마 전체를 고정하지 않는다.
+- 마지막 코드 커밋 ba2fbd3(origin/main bbcb4f5 기준)에서 run-all 한 번(2026-12-07 08:48 시작, 12:38 종료, 병행 실행 없음, 시작 전 DoBIM python 0개): s1-core 전체(test_slow 제외) 통과(`tests exit 0`), test_slow 통과(C-4 회귀 코퍼스 기준값 그대로, `slow exit 0`), parity 불일치 0·통과(`commands_in_registry` 417 = `commands_executed_with_examples` 417: 새 예시 3개 포함, `parity exit 0`), parity_g 통과, 로컬 외래 표본(test_foreign_drawings·test_foreign_occlusion) 저장소 밖 기준선과 같음, s10-headless 통과, 기준 도면 `run_baseline.py --sheets` 183 파일이 main bbcb4f5 와 바이트 같음(`diff exit 0`, `files: 183`). 실패·재시작 없이 한 번에 통과했다.
+- 탐색용(합격 기록 아님): 코드 커밋 전에 새 시험·영향 시험 묶음을 돌렸고 코드 커밋 뒤 `tools/parity.py` 를 한 번 돌려(불일치 0, 417/417) 확인했다. 새 시험을 처음 돌렸을 때 실패는 시험 쪽 기대값 실수(피트·인치와 함께 쓸 때 근사 알림이 길이 칸 셋을 세는 것, 도로 정확히 떨어지지 않는 값의 초 환산, 불리언 인자의 느슨한 변환)와 도우미 호출 인자 실수뿐이었고 구현은 바뀌지 않았다.
+
+### 117.8 bench 를 하지 않은 근거
+그림·IFC·열기 경로를 바꾸지 않아 bench 를 생략한다(`bench-skip-names.txt`). 바꾼 코어 파일은 `family/recipe.py`·`family/catalog.py`·`commands_catalog.py`(카탈로그 명령을 부를 때만 실행)·`cadlink.py`(끝에 함수만 추가, 기존 함수 무수정)·`commands_cad.py`·`commands.py`(`_warn_cad` 끝 3줄)·`coords.py`·`commands_coords.py` 이고, 도면 경로 파일(`drawing.py`·`drafting.py`·`annot.py`·`scene.py`·`queries.py`·`kinds.py`·`viewdep_q.py`)·IFC 투영(`ifc_model.py` 등)은 한 줄도 바꾸지 않았다. 도면을 내보낼 때 닿는 곳은 `_warn_cad` 뿐이고 이 함수는 CAD 링크가 없는 프로젝트(5만 요소 합성 모델·외래 혼합 모델 포함)에서 맨 앞에서 돌아와 새 줄에 닿지 않는다. 링크가 있는 프로젝트에서도 새 줄은 뷰 한 개의 `view_duplicates` 한 번이다: 종속 뷰가 아니면 부모 찾기에서 끝나고(0.5 µs), 링크 256개·종속 뷰 8개에서 종속 뷰 하나를 보는 데 49 µs(`micro-warn.txt`). 전체 프로젝트를 훑는 `duplicate_map` 은 `cad.list`·`cad.link`·`cad.set`·`cad.copy_to_view` 에서만 호출한다(링크 없음 0.1 µs, 한 뷰 32개 상한을 넘는 최악 모형 256개·종속 뷰 8개에서 21 ms). 출력 불변은 기준 도면 183 파일 바이트 비교(117.7)와 시험(링크가 없는 프로젝트·종속 뷰의 그림 항목·SVG·DXF 불변)으로 확인한다.
+
+### 117.9 한계(다음 PR)
+- 면적·체적 열은 읽기·내보내기뿐이다. IFC 로는 면적·체적 매개변수 값을 속성에 내부 값(mm²·mm³)의 수로 싣는 기존 방식 그대로이고, `IfcAreaMeasure`·`IfcVolumeMeasure` 속성 형식·프로젝트 단위(`units.set` area·volume)로 환산해 쓰는 일은 하지 않았다. 면적·체적 칸에는 분수·기호 표기가 없고(길이 칸의 피트·인치 표기 114절만), `SQUARE_YARDS`·`GALLONS`·`CUBIC_KILOMETERS` 같은 단위는 읽지 않는다. 내보내기 기본 머리글 단위는 내부 단위(mm²·mm³)이고 프로젝트 단위 설정을 따르는 옵션은 없다.
+- 직접 링크 중복은 알리기만 한다: 이중 그림 제거·`cad.dedupe` 같은 정리 명령은 없다. "같은 링크" 판정은 저장 키의 일치라서 뜻은 같지만 쓴 모양이 다른 것(회전 기준점 `origin` 과 맞춤 기준점, 모든 층 목록과 층 키 없음)은 중복으로 보지 않는다. 종속 뷰끼리·부모의 부모는 없으므로(종속 뷰는 종속 뷰의 부모가 될 수 없다) 비교는 부모 한 단계뿐이다. `cad.reload` 로 원본이 바뀌어 해시가 달라지거나 같아지는 경우는 알림 대상이 아니다(`cad.list` 가 다음에 알린다).
+- `coords.get` 도·분·초 출력은 영문 반구 문자(N·S·E·W)와 ASCII 기호뿐이고 형식·소수 자릿수를 고르는 인자는 없다. `coords.georef` 의 출력은 그대로다.
+- 사각형이 아닌 자르기·IFC4X3 외래 파일 가져오기(113.9)·`IfcMapConversion` 의 여러 위치(Revit 위치)도 그대로 남아 있다.
+- 다음 PR 제안: IFC4X3 외래 파일 가져오기(113.9), 면적·체적 매개변수의 IFC 속성 형식(`IfcAreaMeasure`·`IfcVolumeMeasure`), 이어받는 링크와 겹치는 직접 링크 정리 명령.
