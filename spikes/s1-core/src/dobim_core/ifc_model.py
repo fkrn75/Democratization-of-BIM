@@ -81,6 +81,77 @@ def check_value(value) -> None:
         raise DobimError("CONSTRAINT", bad, path="/value")
 
 
+class PsetWriter:
+    """프로젝트를 열 때 속성셋을 요소마다 새로 만드는 일괄 쓰기기(W2 예순한 번째 PR, 위상 후속).
+
+    `IfcModel.set_prop` 은 속성 하나마다 `add_pset`·`edit_pset` API 를 거친다(소유자 기록 조회·스키마 이름 해석·속성 형식 추정이 매번 돈다). 위상을 쓴 5만 요소
+    모델은 속성 효과가 3만여 개라 열기 시간이 16초 늘었다. 이 클래스는 같은 엔티티(속성셋 -> 관계 -> 값 -> 속성 순)를 같은 순서·같은 속성으로 직접 만들어
+    STEP 번호와 내용이 API 경로와 같다(시험이 고정). 같은 결과를 보장할 수 없는 경우는 `add` 가 False 를 돌려주고 아무것도 바꾸지 않아 호출 쪽이 예전 경로로 간다:
+    IFC4 가 아니거나, 소유자 기록이 만들어지는 파일(사람·조직과 응용이 모두 있다), 되돌리기 기록 중, 템플릿이 있는 속성셋(속성 형식이 템플릿을 따른다), 형식을 모르는
+    값(글·실수·불·정수만), 이미 같은 이름의 속성이 걸려 있거나 물건·문맥이 아닌 요소(타입 객체)."""
+
+    _TYPES = {str: "IfcLabel", float: "IfcReal", bool: "IfcBoolean", int: "IfcInteger"}   # edit_pset 의 get_primary_measure_type 과 같은 규칙(템플릿 없음)
+    # IFC4 의 속성 번호: IfcPropertySet(GlobalId 0, Name 2, HasProperties 4), IfcRelDefinesByProperties(GlobalId 0, RelatedObjects 4, RelatingPropertyDefinition 5),
+    # IfcPropertySingleValue(Name 0, NominalValue 2). 비어 있는 속성(소유자 기록·설명 등)은 설정하지 않아도 STEP 의 `$` 로 같다. 시험이 API 경로와 글자까지 같음을 확인한다.
+
+    def __init__(self, model: "IfcModel"):
+        f = model.f
+        self.f = f
+        self.ents = model.ents
+        self.templates: dict[str, bool] = {}   # 속성셋 이름 -> 템플릿 없음(True)
+        self.classes: dict[str, bool] = {}   # IFC 클래스 이름 -> 속성셋을 걸 수 있는 물건·문맥인가
+        self.ok = (f.schema_identifier == "IFC4" and f.transaction is None and not f.by_type("IfcPersonAndOrganization")
+                   and not f.by_type("IfcApplication") and hasattr(ifcopenshell.entity_instance, "set_attribute_value_py"))
+
+    def _plain(self, pset: str) -> bool:
+        got = self.templates.get(pset)
+        if got is None:
+            import ifcopenshell.util.pset as upset
+            got = self.templates[pset] = upset.get_template(self.f.schema_identifier).get_by_name(pset) is None
+        return got
+
+    def add(self, eid: str, pset: str, items: list) -> bool:
+        """요소 eid 에 속성셋 pset 을 items([(속성, 값), ...], 속성 이름순)로 만든다. 만들었으면 True, 못 하면 False(아무것도 바꾸지 않았다)."""
+        if not self.ok:
+            return False
+        kinds = []
+        for _, v in items:
+            t = self._TYPES.get(type(v))
+            if t is None:
+                return False
+            check_value(v)
+            kinds.append(t)
+        e = self.ents[eid]
+        cls = e.is_a()
+        ok = self.classes.get(cls)
+        if ok is None:   # 클래스마다 한 번만 묻는다(is_a(이름) 은 스키마 조회라 요소마다 부르면 느리다)
+            ok = self.classes[cls] = e.is_a("IfcObject") or e.is_a("IfcContext")
+        if not ok or not self._plain(pset):   # 타입 객체(HasPropertySets)는 예전 경로
+            return False
+        for r in e.IsDefinedBy or ():
+            d = getattr(r, "RelatingPropertyDefinition", None)
+            if d is not None and getattr(d, "Name", None) == pset:
+                return False
+        cr, new = self.f.create, ifcopenshell.guid.new
+        ps = cr("IfcPropertySet")
+        ps.set_attribute_value_py(0, new())
+        ps.set_attribute_value_py(2, pset)
+        rel = cr("IfcRelDefinesByProperties")
+        rel.set_attribute_value_py(0, new())
+        rel.set_attribute_value_py(4, [e])
+        rel.set_attribute_value_py(5, ps)
+        props = []
+        for (name, v), t in zip(items, kinds):
+            val = cr(t)
+            val.set_attribute_value_py(0, v)
+            p = cr("IfcPropertySingleValue")
+            p.set_attribute_value_py(0, name)
+            p.set_attribute_value_py(2, val)
+            props.append(p)
+        ps.set_attribute_value_py(4, props)
+        return True
+
+
 INTENT_PSET = "DoBIM_Intent"   # 투영이 소유하는 예약 속성셋. 정본(의도 저장소)에서 매번 다시 쓴다
 IFC_CLASS = FIXED_IFC_CLASS   # 코어가 직접 정하는 종류의 IFC 클래스(정본은 kinds.py). 패밀리·외래 요소는 행의 ifc_class 를 쓴다
 _NS = uuid.UUID("5d0b1a50-0000-4a00-8000-0d0b1a5000b1")
@@ -1076,6 +1147,11 @@ class IfcModel:
                     break
             got[kind] = ok
         return got[kind]
+
+    def pset_writer(self) -> PsetWriter | None:
+        """열기 때 속성셋을 일괄로 만드는 쓰기기(PsetWriter). 이 파일에서 쓸 수 없으면 None(호출 쪽이 set_prop 으로 간다)."""
+        w = PsetWriter(self)
+        return w if w.ok else None
 
     def set_prop(self, eid: str, pset: str, prop: str, value, measure: str | None = None) -> None:
         """속성 하나를 쓴다. 실패하면 원래 값으로 복원하고 예외를 다시 던진다(삭제 뒤 실패해도 속성이 사라지지 않는다).

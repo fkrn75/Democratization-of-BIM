@@ -869,10 +869,27 @@ class Engine:
             owned = {e[1] for e in gen_eff if e[0] == "el" and e[3] is not None and e[3]["kind"] in VD.DEF_KINDS} if gen_eff is not None else set()
             self.ifc.adopt_defs(owned)
         self.ifc.set_appearance(self.appearance_map(), restyle=False)   # 재료를 만들기 전에 외관 정의 표를 놓는다(처음부터 맞는 스타일로 만든다)
-        for (eid, pset, prop), v in sorted(psets.items(), key=lambda kv: kv[0]):
+        # 속성 효과는 (요소, 속성셋) 단위로 묶어 쓴다. 새 속성셋은 일괄 쓰기기(IfcModel.pset_writer)가 같은 엔티티를 같은 순서로 직접 만들어
+        # 속성 하나마다 API 를 도는 시간(위상 모델 열기 +16s)을 줄인다. 쓰기기가 맡지 못하는 묶음(측정 형식·템플릿 속성셋·이미 있는 속성셋·삭제 등)은 예전 경로 그대로다
+        items = sorted(psets.items(), key=lambda kv: kv[0])
+        writer = self.ifc.pset_writer()
+        n, i = len(items), 0
+        while i < n:
+            eid, pset = items[i][0][0], items[i][0][1]
+            j = i + 1
+            while j < n and items[j][0][0] == eid and items[j][0][1] == pset:
+                j += 1
+            group, i = items[i:j], j
+            if eid not in self.ifc.ents:
+                continue
             # 외래 기반에는 가져온 속성이 이미 있으므로 삭제(None)도 적용한다. 빈 파일에서 시작하는 일반 프로젝트는 건너뛴다
-            if (v is not None or base) and eid in self.ifc.ents:
-                self.ifc.set_prop(eid, pset, prop, v, measure=self.prop_measure(eid, pset, prop))
+            todo = [(k[2], v, self.prop_measure(eid, pset, k[2])) for k, v in group if v is not None or base]
+            if not todo:
+                continue
+            if writer is not None and all(m is None for _, _, m in todo) and writer.add(eid, pset, [(p, v) for p, v, _ in todo]):
+                continue
+            for prop, v, m in todo:
+                self.ifc.set_prop(eid, pset, prop, v, measure=m)
         for eid, name in sorted(mats.items()):
             if (name is not None or base) and eid in self.ifc.ents:
                 self.ifc.set_material(eid, name)
