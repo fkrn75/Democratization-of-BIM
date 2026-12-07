@@ -1152,9 +1152,10 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
                 continue
         ok[eid] = d
     pnames = PHS.names_of(ok[PHS.ID]["params"] if PHS.ID in ok else None)
-    for eid in sorted(e for e, d in ok.items() if d["kind"] == "view" and "phase" in d["params"]):
+    for eid in sorted(e for e, d in ok.items() if d["kind"] in ("view", "vtemplate") and "phase" in d["params"]):   # 뷰 템플릿이 정한 뷰 위상(W2 예순한 번째 PR)도 같다
         if ok[eid]["params"]["phase"] not in pnames:
-            plan.warnings.append(f"{eid[:22]}: 뷰의 위상 이름이 위상 목록에 없어 뷰의 위상 지정을 뗀다")
+            plan.warnings.append(f"{eid[:22]}: 뷰의 위상 이름이 위상 목록에 없어 뷰의 위상 지정을 뗀다" if ok[eid]["kind"] == "view"
+                                 else f"{eid[:22]}: 뷰 템플릿의 위상 이름이 위상 목록에 없어 템플릿의 위상 지정을 뗀다")
             ok[eid]["params"] = {k: v for k, v in ok[eid]["params"].items() if k != "phase"}
     # 공유 좌표(W2 마흔다섯 번째 PR, COL-06): 프로젝트에 하나뿐이고 id 가 고정이다(coords.ID). 다른 id 의 정의는 어느 쪽이 원본인지 알 수 없어 되살리지 않는다
     from dobim_core import coords as PCO

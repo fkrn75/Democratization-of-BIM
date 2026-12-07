@@ -64,8 +64,9 @@ def _usage(ctx, name: str) -> dict:
     cre = sorted(e for e, (c, _d) in marks.items() if c == name)
     dem = sorted(e for e, (_c, d) in marks.items() if d == name)
     views = sorted(v for v in ctx.st.by_kind.get("view", ()) if ctx.st.el[v]["params"].get("phase") == name)
+    tmpl = sorted(t for t in ctx.st.by_kind.get("vtemplate", ()) if ctx.st.el[t]["params"].get("phase") == name)   # 뷰 템플릿이 정하는 뷰 위상(W2 예순한 번째 PR, 120절)
     p = PH.row_params(ctx.st)
-    return {"created": cre, "demolished": dem, "views": views, "work": p is not None and p.get("work_phase") == name}
+    return {"created": cre, "demolished": dem, "views": views, "templates": tmpl, "work": p is not None and p.get("work_phase") == name}
 
 
 def _phaseable(ctx, eid: str) -> dict:
@@ -147,11 +148,14 @@ def phase_rename(ctx, a: PhaseRename):
         ctx.set_prop(eid, PH.PSET, PH.P_CREATED, a.new_name)
     for eid in use["demolished"]:
         ctx.set_prop(eid, PH.PSET, PH.P_DEMOLISHED, a.new_name)
-    for v in use["views"]:   # 종속 뷰의 복사본도 같은 값을 가지므로 모두 직접 바꾼다
+    for v in use["views"] + use["templates"]:   # 종속 뷰의 복사본도 같은 값을 가지므로 모두 직접 바꾼다. 뷰 템플릿이 정한 뷰 위상도 같다
         r = ctx.st.el[v]
         ctx.put_el(v, dict(r, params={**r["params"], "phase": a.new_name}))
-    return {"changed": True, "phases": [a.new_name if n == a.name else n for n in names],
-            "elements": len(set(use["created"]) | set(use["demolished"])), "views": len(use["views"])}
+    out = {"changed": True, "phases": [a.new_name if n == a.name else n for n in names],
+           "elements": len(set(use["created"]) | set(use["demolished"])), "views": len(use["views"])}
+    if use["templates"]:   # 뷰 템플릿이 그 위상을 정한 프로젝트에만 나오는 키(위상을 쓰지 않는 템플릿의 응답은 그대로)
+        out["templates"] = len(use["templates"])
+    return out
 
 
 # ================================================================ phase.delete
@@ -170,12 +174,13 @@ def phase_delete(ctx, a: PhaseDelete):
         raise DobimError("PHASE_IN_USE", f"첫 위상은 지울 수 없다: {a.name}(위상 속성이 없는 요소가 모두 첫 위상에 속한다)", path="/name",
                          hint="이름을 바꾸려면 phase.rename 을 쓴다", details={"phase": a.name, "first": True})
     use = _usage(ctx, a.name)
-    if use["created"] or use["demolished"] or use["views"] or use["work"]:
+    if use["created"] or use["demolished"] or use["views"] or use["templates"] or use["work"]:
         raise DobimError("PHASE_IN_USE", f"위상 {a.name} 을 쓰는 곳이 있다: 생성 위상 {len(use['created'])}개·철거 위상 {len(use['demolished'])}개 요소, 뷰 {len(use['views'])}개"
-                         + (", 새 요소 기준" if use["work"] else ""), path="/name",
+                         + (f", 뷰 템플릿 {len(use['templates'])}개" if use["templates"] else "") + (", 새 요소 기준" if use["work"] else ""), path="/name",
                          hint="phase.set 으로 요소의 위상을 바꾸고 view.phase.set 으로 뷰의 위상을 바꾸고 phase.work.set 으로 기준을 바꾼 뒤 지우세요",
                          details={"phase": a.name, "created": len(use["created"]), "demolished": len(use["demolished"]), "views": len(use["views"]), "work": use["work"],
-                                  "sample": sorted(set(use["created"]) | set(use["demolished"]))[:SAMPLE_MAX]})
+                                  "sample": sorted(set(use["created"]) | set(use["demolished"]))[:SAMPLE_MAX],
+                                  **({"templates": len(use["templates"])} if use["templates"] else {})})
     p = PH.row_params(ctx.st) or {}
     rest = [n for n in names if n != a.name]
     _put_list(ctx, rest, p.get("work_view"), p.get("work_phase"))
@@ -271,7 +276,8 @@ def phase_work_set(ctx, a: PhaseWorkSet):
 # ================================================================ view.phase.set
 class ViewPhaseSet(A):
     forbid_null = True
-    id: Id = Field(description="평면·단면·입면·배치도 뷰 id(종속 뷰는 부모 뷰에서 정한다)")
+    id: Id = Field(description="평면·단면·입면·배치도 뷰 id(종속 뷰는 부모 뷰에서 정한다) 또는 뷰 템플릿 id(템플릿이 위상·필터를 가지면 따르는 뷰는 그 값을 쓴다. "
+                               "템플릿이 정한 키를 따르는 뷰에서는 못 고친다)")
     phase: Name | None = Field(None, description="뷰의 위상 이름. 요소의 상태(기존·신설·철거·미래)가 이 위상을 기준으로 판정된다. 정하지 않으면(위상 필터만 주면) 마지막 위상")
     filter: PhaseFilter | None = Field(None, description="위상 필터: all(전체 보기: 기존·신설·철거를 모두, 기존은 회색·철거는 파선), new(신설만), existing_new(기존+신설: 철거 숨김), "
                                                        "demolition(철거 표시: 기존+철거, 신설 숨김). 정하지 않으면(위상만 주면) all")
@@ -286,7 +292,16 @@ class ViewPhaseSet(A):
         return self
 
 
+def _template_params(st, vp):
+    """뷰 params 가 따르는 뷰 템플릿의 params(없거나 지워진 템플릿이면 None)."""
+    tr = st.el.get(vp.get("template"))
+    return tr["params"] if tr is not None and tr["kind"] == "vtemplate" else None
+
+
 def _phase_view(ctx, vid):
+    r = ctx.st.el.get(vid)
+    if r is not None and r["kind"] == "vtemplate":   # 뷰 템플릿(W2 예순한 번째 PR, 120절): 템플릿이 위상·필터를 가지면 따르는 뷰가 그 값을 쓴다
+        return r
     r = ctx.row(vid, "view")
     if r["params"]["type"] in ("legend", "drafting"):
         raise DobimError("CONSTRAINT", "범례 뷰·제도 뷰는 모델을 그리지 않아 위상을 쓰지 않는다", path="/id")
@@ -296,14 +311,28 @@ def _phase_view(ctx, vid):
     return r
 
 
+def _template_forces(ctx, r, a) -> None:
+    """뷰가 따르는 템플릿이 정한 키를 바꾸려 하면 거절한다(가시성·필터·스타일과 같은 문장 규약: 템플릿이 정한다). 템플릿이 정하지 않은 키는 뷰 자신의 값이라 고칠 수 있다."""
+    tp = _template_params(ctx.st, r["params"])
+    if tp is None:
+        return
+    want = {"phase": a.phase is not None or a.clear, "phase_filter": a.filter is not None or a.clear}
+    forced = [k for k in PH.VIEW_KEYS if k in tp and want[k]]
+    if forced:
+        raise DobimError("CONSTRAINT", f"이 뷰는 뷰 템플릿을 따르고 템플릿이 위상 설정({', '.join(forced)})을 정한다: 템플릿에서 고친다", path="/id",
+                         hint=f"템플릿 {r['params']['template']} 에 같은 커맨드를 쓰거나 view.template.apply 에 template=null 을 주어 템플릿을 뗀다")
+
+
 @command("view.phase.set", kind="mutation", risk="write", group="view.phase",
-         summary="뷰의 위상과 위상 필터를 정한다(clear 면 지운다). 위상 설정이 있는 뷰는 요소를 기존(회색)·신설·철거(파선)로 판정해 필터가 거른 것은 숨기고 그린다. 설정이 없는 뷰는 이전과 같다",
-         args=ViewPhaseSet, since="0.60", examples=[{"id": F.V1, "phase": "신설", "filter": "existing_new"}, {"id": F.V1, "clear": True}])
+         summary="뷰(또는 뷰 템플릿)의 위상과 위상 필터를 정한다(clear 면 지운다). 템플릿이 정한 키는 따르는 뷰가 그 값을 쓴다. 위상 설정이 있는 뷰는 요소를 기존(회색)·신설·철거(파선)로 판정해 필터가 거른 것은 숨기고 그린다. 설정이 없는 뷰는 이전과 같다",
+         args=ViewPhaseSet, since="0.60", examples=[{"id": F.V1, "phase": "신설", "filter": "existing_new"}, {"id": F.V1, "clear": True}, {"id": F.VT1, "phase": "철거", "filter": "demolition"}])
 def view_phase_set(ctx, a: ViewPhaseSet):
     r = _phase_view(ctx, a.id)
     names = _names(ctx)
     if a.phase is not None and a.phase not in names:
         raise _unknown(a.phase, names, "/phase")
+    if r["kind"] == "view":
+        _template_forces(ctx, r, a)
     p = dict(r["params"])
     if a.clear:
         p.pop("phase", None)
@@ -314,6 +343,9 @@ def view_phase_set(ctx, a: ViewPhaseSet):
         if a.filter is not None:
             p["phase_filter"] = a.filter
     ctx.put_el(a.id, dict(r, params=p))
+    if r["kind"] == "vtemplate":   # 따르는 뷰(종속 뷰 포함)는 템플릿을 직접 읽어 따라온다: 뷰 행은 바뀌지 않는다
+        return {"id": a.id, "phase": p.get("phase"), "filter": p.get("phase_filter"), "active": "phase" in p or "phase_filter" in p,
+                "views": sorted(v for v in ctx.st.by_kind.get("view", ()) if ctx.st.el[v]["params"].get("template") == a.id)}
     from dobim_core import viewdep as VDP   # 종속 뷰는 부모의 설정을 복사본으로 따른다: 있으면 같은 트랜잭션에서 맞춘다(없으면 아무 효과도 없다)
     VDP.sync(ctx, a.id)
     return {"id": a.id, "phase": p.get("phase"), "filter": p.get("phase_filter"), "active": "phase" in p or "phase_filter" in p}
@@ -348,9 +380,13 @@ def phase_status(ctx, a: PhaseStatus):
             continue
         counts[judge(e)[2]] += 1
     shown = sum(n for s, n in counts.items() if s in shows)
+    vp = ctx.st.el[a.view]["params"]
+    tp = _template_params(ctx.st, vp)
+    eff = PH.view_keys(vp, tp)
     out = {"view": a.view, "active": ph is not None, "phase": names[vi], "phase_index": vi,
-           "phase_source": "view" if ph is not None and ctx.st.el[a.view]["params"].get("phase") in names else "last",
-           "filter": flt, "filter_label": PH.FILTER_LABEL[flt], "filter_source": "view" if "phase_filter" in ctx.st.el[a.view]["params"] else "default",
+           "phase_source": ("template" if tp is not None and "phase" in tp else "view") if ph is not None and eff[0] in names else "last",   # 템플릿이 위상을 정하면 출처가 템플릿이다(120절)
+           "filter": flt, "filter_label": PH.FILTER_LABEL[flt],
+           "filter_source": "template" if tp is not None and "phase_filter" in tp else ("view" if "phase_filter" in vp else "default"),
            "counts": counts, "shown": shown, "hidden": sum(counts.values()) - shown}
     if a.ids is not None:
         items = []

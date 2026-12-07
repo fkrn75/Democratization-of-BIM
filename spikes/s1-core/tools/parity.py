@@ -206,7 +206,7 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "annot.dim.format.set": [_V1, _DL1], "annot.dim.format.get": [_V1, _DL1, _DF1],   # 치수 형식 덮어쓰기·피트-인치 분수(W2 마흔네 번째 PR, DATA-07 후속)
        "coords.get": [_CRD1, _LL1], "coords.transform": [_CRD1],   # 공유 좌표·기준점(W2 마흔다섯 번째 PR, COL-06)
        "cad.link": [_V1], "cad.reload": [_V1, _CAD1], "cad.set": [_V1, _CAD1], "cad.unlink": [_V1, _CAD1], "cad.list": [_V1, _CAD1, _VX1], "cad.explode": [_V1, _CAD1],   # DXF 가져오기·링크 CAD(W2 마흔일곱 번째 PR, IO-11)
-       "phase.delete": [_PH1], "phase.rename": [_PH1], "phase.list": [_V1, _PH1, _PH2], "phase.set": [_PH1], "phase.work.set": [_PH1], "phase.status": [_V1, _PH1, _PH2, ("view.phase.set", {"id": F.V1, "phase": "철거"})], "view.phase.set": [_V1, _PH1],   # 위상 기초(W2 예순 번째 PR, VIEW-22)
+       "phase.delete": [_PH1], "phase.rename": [_PH1], "phase.list": [_V1, _PH1, _PH2], "phase.set": [_PH1], "phase.work.set": [_PH1], "phase.status": [_V1, _PH1, _PH2, ("view.phase.set", {"id": F.V1, "phase": "철거"})], "view.phase.set": [_V1, _PH1, _VT1],   # 위상 기초(W2 예순 번째 PR, VIEW-22)
        "cad.copy_to_view": [_V1, _V2, _CAD1],
        "cad.dedupe": [_V1, _CAD1, _VX1, _CAD2]}   # CAD 링크 배치·뷰 사이 복사(W2 쉰세 번째 PR): 복사할 링크와 복사해 둘 단면 뷰; 겹치는 직접 링크 정리(W2 예순 번째 PR)
 ERROR_CASES = [

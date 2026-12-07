@@ -335,7 +335,9 @@ _STYLE_OK = lambda v: v in STYLE_STORED   # noqa: E731
 
 
 def _vtemplate_params(p):
-    return _check_opt("vtemplate", p, {"name": _name}, {"vg": vg_ok, "filters": vg_filters_ok, "scale": lambda v: type(v) is int and 1 <= v <= 1000, "style": _STYLE_OK})
+    return _check_opt("vtemplate", p, {"name": _name}, {"vg": vg_ok, "filters": vg_filters_ok, "scale": lambda v: type(v) is int and 1 <= v <= 1000, "style": _STYLE_OK,
+                                                        "phase": lambda v: PHA.view_keys_error({"phase": v}) is None,   # 뷰 위상·위상 필터(W2 예순한 번째 PR, 120절): 템플릿이 가지면 따르는 뷰는 이 값을 쓴다(없으면 뷰 자신의 값)
+                                                        "phase_filter": lambda v: PHA.view_keys_error({"phase_filter": v}) is None})
 
 
 _VG_VIEW_KEYS = ("vg", "filters", "template", "style", "phase", "phase_filter")   # phase·phase_filter: 뷰 위상·위상 필터(W2 예순 번째 PR, VIEW-22, phases.py). 템플릿과 무관하게 뷰 자신의 값이다
