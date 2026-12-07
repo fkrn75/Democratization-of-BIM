@@ -5815,3 +5815,90 @@ Revit 의 유형 카탈로그는 길이 값을 `3'-0 1/2"`·`2' 6"`·`30 1/4"` �
 - `coords.get` 도·분·초 출력은 영문 반구 문자(N·S·E·W)와 ASCII 기호뿐이고 형식·소수 자릿수를 고르는 인자는 없다. `coords.georef` 의 출력은 그대로다.
 - 사각형이 아닌 자르기·IFC4X3 외래 파일 가져오기(113.9)·`IfcMapConversion` 의 여러 위치(Revit 위치)도 그대로 남아 있다.
 - 다음 PR 제안: IFC4X3 외래 파일 가져오기(113.9), 면적·체적 매개변수의 IFC 속성 형식(`IfcAreaMeasure`·`IfcVolumeMeasure`), 이어받는 링크와 겹치는 직접 링크 정리 명령.
+
+## 118. W2 쉰아홉 번째 PR: 외래 IFC4X3 파일 가져오기 113.9 후속, 면적·체적 매개변수의 IFC 측정 형식 117.9 후속 — IFC4X3_ADD2 파일을 IFC4 로 낮춰 가져오고, 면적(mm2)·체적(mm3) 매개변수 속성을 IfcAreaMeasure·IfcVolumeMeasure 로 싣는다 (2026-12-07, 브랜치 phase2/w2-ifc4x3-foreign)
+
+토목·인프라 쪽 도구와 최근 건축 도구는 IFC4X3(ISO 16739-1:2024) 파일을 낸다. 건축 요소(벽·슬래브·기둥·보·문·창·공간·층)는 IFC4 와 거의 같은데 스키마 이름이 달라 `ifc.import` 가 통째로 거절했다(`UNSUPPORTED_SCHEMA`, 113.9). 또 117절이 레시피 매개변수에 면적(mm2)·체적(mm3) 단위를 만들었지만 속성셋으로 내보낼 때는 내부 값(mm²·mm³)을 단위 없는 수로 실었다(117.9). 먼저 확인한 내용: `ifc.import` 는 IFC2X3(IFC4 로 올려서)·IFC4 만 받고 IFC4X3 은 `plan_import` 의 스키마 판정에서 거절한다(`commands.ifc_import`·`foreign.plan_import`), 설치된 ifcopenshell(0.9.0.post1)은 FILE_SCHEMA 이름 `IFC4X3_ADD2` 만 연다(118.1), DoBIM 이 만드는 IFC 의 `IfcUnitAssignment` 에는 이미 면적(제곱미터)·체적(세제곱미터) 단위가 있다(118.5), 레시피 `unit` 은 `mm`·`deg`·`mm2`·`mm3`·`none`. 그래서 기능 1·2 를 모두 한다. 선택 기능 3(겹치는 직접 링크 정리 명령)은 하지 않았다(118.10). 시험은 `tests/test_w2_ifc4x3_import.py`·`tests/test_w2_area_volume_measure.py`(합성 데이터: 시험 안에서 만든 IFC, 저장소에 `.ifc` 를 두지 않는다).
+
+### 118.1 기존 규약 조사 (코드 확인)
+- **설치된 ifcopenshell 이 여는 IFC4X3 이름**: `IFC4X3_ADD2` 한 가지(대소문자 무관). `IFC4X3`·`IFC4X3_ADD1`·`IFC4X3_TC1`·`IFC4X3_RC4`·`IFC4X1` 은 모두 `SchemaError: Unsupported schema` 로 열리지 않는다(시험이 고정). 새 외부 의존성·버전 올림은 하지 않았으므로 받는 이름은 `IFC4X3_ADD2` 뿐이다(`ifc4x3.ACCEPTED`).
+- **이전기**: `ifcopenshell.util.schema.Migrator` 는 IFC4X3 -> IFC4 속성 대응표를 갖고 있고, IFC4 에 없는 클래스(116종: `IfcAlignment`·`IfcRoad`·`IfcBridge`·`IfcRailway`·`IfcFacilityPart`·`IfcLinearPlacement`·`IfcKerb`·`IfcPavement`·`IfcMapConversionScaled`·`IfcSectionedSolid`·곡선 세그먼트 등)를 만나면 `NotImplementedError` 를 낸다. 개체를 하나씩 올리다 실패하면 관계·배치가 반쯤 만들어진 채 남는다(그냥 반복하면 잘못된 IFC4 가 된다).
+- 공간 구조: `IfcBuilding` 은 IFC4X3 에서 `IfcFacility` 의 하위 타입이고 `IfcBuildingStorey` 는 `IfcSpatialStructureElement` 의 하위 타입이다(선언 확인). 건축 요소가 건물·층에 담기는 방식은 IFC4 와 같다. `IfcFacilityPart`·`IfcRoadPart` 같은 시설 부분은 IFC4 에 없다.
+- IFC2X3 외래 파일 가져오기(`ifc2x3.to_ifc4` 로 올림)가 같은 모양의 선례다: 외래 기반으로는 올린 IFC4 를 보존한다.
+
+### 118.2 기능 1: IFC4X3_ADD2 외래 파일 가져오기 (`ifc4x3.to_ifc4`)
+**방식**: `ifc.import` 가 머리글 `FILE_SCHEMA` 이름이 IFC4X 계열이면 파일을 연 뒤 IFC4 로 낮추고(`dobim_core/ifc4x3.py`) 이후는 IFC4 외래 가져오기와 같은 길로 간다(원본 보존·authored/foreign/detached 판정·지리 참조). 외래 기반(`foreign_base`)에 보존하는 것은 낮춘 IFC4 이므로 내보내기·왕복·도면·IFC2X3 내보내기 코드는 한 줄도 바뀌지 않았다. 내보내기 스키마는 바꾸지 않았다(IFC4X3 내보내기는 이번 범위 밖: `IfcExport.schema` 는 `IFC4`·`IFC2X3` 그대로).
+
+**받는 이름**: `IFC4X3_ADD2`. 다른 IFC4X 이름(`IFC4X3`·`IFC4X3_ADD1`·`IFC4X3_TC1`·`IFC4X3_RC*`·`IFC4X1`)은 `UNSUPPORTED_SCHEMA`(exit 2, `path: /source`, 메시지에 파일의 이름과 받는 이름, `hint`)로 거절하고 프로젝트 파일을 남기지 않는다. 이전에는 이런 파일이 `IMPORT_INVALID`("IFC 를 읽을 수 없다(SchemaError)")였다(의도한 변화: 이유가 더 분명하다). 열 수 없는 `IFC4X3_ADD2` 파일은 여전히 `IMPORT_INVALID`.
+
+**건너뛰기와 경고(조용히 버리지 않는다)**:
+| 대상 | 처리 | 경고 |
+|---|---|---|
+| IFC4 에 클래스가 없는 개체(`IfcAlignment`·`IfcRoad`·`IfcBridge`·`IfcRoadPart`·`IfcFacilityPart`·`IfcKerb`·`IfcPavement`·`IfcLinearPlacement`·`IfcPointByDistanceExpression`·`IfcGeographicCRS`·곡선 형상 등) | 건너뜀 | `IFC4 에 없는 IFC4X3 전용 {클래스} {n}개를 건너뛰었다`(개수 많은 순, 10종까지 줄마다 쓰고 나머지는 `클래스 {k}종 {n}개를 더 건너뛰었다` 한 줄) |
+| 그런 개체를 참조하는 개체(선형 배치를 쓰는 벽, 시설 부분의 좌표계를 가리키는 변환 등) | 건너뜀(참조를 지우면 위치가 조용히 어긋나므로 요소째 뺀다) | 제품·유형 같은 `IfcRoot`: `IFC4X3 전용 개체(정렬·선형 배치·곡선 형상 등)를 참조해 {클래스} {n}개를 건너뛰었다`, 그 밖의 하위 개체: `IFC4X3 전용 개체를 참조하는 하위 개체 {n}개도 함께 건너뛰었다({클래스 개수 5종까지})` |
+| 관계(`IfcRelationship`) | 대상 목록에서 건너뛴 개체를 빼고, 필수 쪽이 건너뛴 개체이거나 대상 목록이 비면 관계를 뺀다 | 도로 부분처럼 IFC4 에 없는 공간 구조에 담겨 있던 **남는 요소**(포함·집합 관계): `소속 공간 구조(도로·교량·시설 부분 등)가 IFC4 에 없어 {관계 클래스} 의 대상 {n}개가 소속을 잃었다(요소는 그대로 가져온다)` |
+| 건너뛴 개체만 쓰던 하위 개체(그 제품의 표현·배치) | 함께 뺀다(제품 없는 표현은 IFC4 규칙 위반) | 따로 알리지 않는다(주 개체의 경고에 포함) |
+| 클래스는 IFC4 에 있지만 값·열거가 맞지 않아 이전기가 실패하는 개체 | 올리다 만 것을 치우고 건너뜀 | `{클래스} {n}개를 IFC4 로 올리지 못해 건너뛰었다(값이나 열거가 IFC4 에 없다)` |
+응답 맨 앞 경고는 `IFC4X3_ADD2 파일을 IFC4 로 낮춰 가져왔다(외래 기반은 낮춘 IFC4: IFC4 에 없는 IFC4X3 전용 개체는 건너뛴다)`(IFC2x3 의 같은 줄과 짝), 응답 `schema` 는 파일의 이름(`IFC4X3_ADD2`, IFC2x3 이면 `IFC2X3` 인 것과 같다). 건너뛴 것이 없으면 경고는 그 한 줄뿐이다. 소속을 잃은 요소는 외래 요소로 그대로 들어온다(건물·층에 담기지 않고 도면 층 기준에서 빠질 뿐이다).
+
+**공간 구조 규칙(시험으로 고정)**: 대지 > 건물(`IfcFacility` 하위 타입) > 층 > 요소, 대지 없는 건물(프로젝트 > 건물)은 같은 내용의 IFC4 파일과 층별 포함 관계·외래 요소 분류·모든 뷰의 선분 해시가 같다. 건물 안에 `IfcFacilityPart` 가 있고 요소가 그 부분에 담겨 있으면 부분은 건너뛰고 요소는 소속을 잃은 채 가져온다(경고).
+
+**지리 참조(113절 규칙 그대로)**:
+- `IfcMapConversion`·`IfcProjectedCRS`·진북·`IfcSite` 위경도는 IFC4 와 속성이 같아 그대로 올라가고, `coords.georef`·`coords.adopt`·`ifc.import adopt_georef` 결과(좌표·진북·위경도·`adoptable`·채택 응답·모델 해시)가 IFC4 파일과 같다(시험: 같은 GlobalId 를 쓰는 IFC4 파일과 이전기로 올린 IFC4X3 파일 비교, 개체 번호만 다르다).
+- **`IfcMapConversionScaled`(IFC4 에 없는 하위 타입)**: 건너뛰지 않는다. 낮춘 IFC4 원본 바이트의 자료 구역 끝에 `#번호=IFCMAPCONVERSIONSCALED(...)` 줄로 낮춘 파일 번호로 다시 써 둔다(IFC4 스키마는 그 줄을 열 때 버리지만 113.4 의 문자열 수준 읽기 `ifc_georef.scan_scaled` 가 읽는다). 그래서 IFC4X3 파일의 축별 배율 변환이 `coords.georef` 목록에 `class: IfcMapConversionScaled`·`factors` 로 나오고 113.4 의 균등 배율 1 채택·그 밖의 거절 규칙이 그대로 적용된다(113.9 의 첫 한계가 풀린다). 좌표계를 낮출 수 없으면 건너뛰고 경고한다.
+- IFC4X3 전용 좌표계(`IfcGeographicCRS`)를 쓰는 `IfcMapConversion` 은 건너뛰고(위 표) 나머지 변환은 그대로다.
+- 내보낼 때: 외래 기반이 낮춘 IFC4 이므로 IFC4 내보내기에는 `IfcMapConversionScaled` 줄이 남지 않는다(113.6 의 IFC4 확장 줄과 같다: 채택하지 않으면 사라지고 채택하면 DoBIM 이 표준 `IfcMapConversion` 으로 쓴다).
+
+### 118.3 기능 2: 면적·체적 매개변수의 IFC 측정 형식 (`Engine.prop_kind`·`Ctx.family_prop`)
+**IFC 단위(바꾸지 않는다)**: DoBIM 이 만드는 IFC 의 `IfcUnitAssignment` 는 길이 밀리미터·면적 제곱미터(`IfcSIUnit AREAUNIT SQUARE_METRE`)·체적 세제곱미터(`VOLUMEUNIT CUBIC_METRE`)를 이미 갖는다(`IfcModel` 생성 때 고정: 시험이 단위 집합을 고정). 그래서 `IfcUnitAssignment` 에 단위를 더하지 않는다: **면적·체적 매개변수가 없는 프로젝트의 IFC 바이트·해시는 바뀔 수 없다**(단위 지정 코드를 건드리지 않았다).
+
+**규칙**: 레시피의 속성셋 값이 면적(`mm2`)·체적(`mm3`) 수 매개변수를 **그대로 가리키면**(`{"expr": "glass_area"}`) 그 속성은 IFC 에 `IfcAreaMeasure`·`IfcVolumeMeasure` 로 실리고 값은 프로젝트 단위로 환산한다: 내부 mm² -> m²(÷10⁶), mm³ -> m³(÷10⁹). 환산은 십진 이동(`Decimal.scaleb`)이라 부동소수 잡음이 없다(1800000.0 -> 1.8, 1800000.123457 -> 1.800000123457). 유형 속성셋(`on: type`)·인스턴스 속성셋(`on: instance`) 모두. 계산식(`glass_area * 2`)·리터럴·길이·단위 없는 수·정수·문자는 이전과 같다(단위 없는 수, 계산식은 내부 값 그대로).
+- **형식과 값은 속성 이름이 아니라 상태에서 정한다**: 요소 행(패밀리 유형·인스턴스) -> 레시피 -> `(on, 속성셋, 속성)` 이 순수 참조인지(`prop_kind`, 레시피 사전은 엔진이 캐시). 효과 로그의 속성 값은 환산된 수(m²·m³)이고 형식은 효과를 적용할 때(`Engine._apply_effect`)와 로그에서 투영을 다시 만들 때(`_rebuild_ifc`) 같은 함수가 정하므로 실행 취소·다시 하기·저장 뒤 다시 열기·병합이 모두 같은 결과를 낸다(시험).
+- **패밀리가 평가한 값만 환산한다**: 패밀리를 놓거나 고치거나 유형을 불러오는 길(`family.register`·`family.place`·`family.set`·`family.catalog.load` 의 덮어쓰기)이 `Ctx.family_prop` 으로 쓴다. 사용자가 `pset.set` 으로 직접 쓴 값은 IFC 속성 값(프로젝트 단위) 그대로이고, 이미 측정 형식인 속성은 같은 형식을 유지한다. 요소 복사(`element.copy`)는 읽은 값(이미 m²)을 그대로 복사하고 같은 규칙으로 형식이 정해진다.
+- **프로젝트 단위 판정(`IfcModel.measure_unit_ok`)**: 프로젝트 면적·체적 단위가 SI 제곱미터·세제곱미터(접두어 없음)일 때만 위 규칙을 쓴다. DoBIM 프로젝트와 같은 단위의 외래 기반은 쓰고, **면적 단위가 없거나 다른 단위(제곱피트·접두어 붙은 단위)인 외래 기반은 이전과 같이 단위 없는 수(내부 값 mm²·mm³)로 싣는다**(IFC 에 틀린 단위의 값이 실리지 않는다: 시험이 제곱피트·단위 없음 두 가지를 고정). 외래 파일의 단위를 DoBIM 이 바꾸지 않는다.
+- **되읽기**: 우리 IFC 를 내보내 다시 가져오면 해시 3종이 같고 재내보내기 바이트가 같다. 가져온 프로젝트에서 인스턴스 값을 바꿔도 같은 측정 형식이 유지된다(시험). 외래 IFC 의 `IfcAreaMeasure`·`IfcVolumeMeasure` 속성은 읽을 때 값을 바꾸지 않는다(`element.get` 이 3.5·0.25 그대로: 단위 환산은 하지 않는다. 외래 속성의 단위는 그 파일의 단위 지정이다).
+- IFC4·IFC2X3 검증 오류 0(IFC2X3 에도 `IfcAreaMeasure`·`IfcVolumeMeasure` 가 있어 이전기가 그대로 옮긴다).
+
+**의도한 IFC 출력 변화**: 레시피가 면적·체적 매개변수를 순수 참조로 속성에 싣는 프로젝트의 그 속성만 `IfcReal`(mm²·mm³) -> `IfcAreaMeasure`·`IfcVolumeMeasure`(m²·m³) 로 바뀐다(새 매개변수를 만들어야만 생긴다: 기본 라이브러리 레시피에는 면적·체적 매개변수가 없다). 그 밖의 프로젝트는 IFC 바이트·해시가 같다(118.6).
+
+### 118.4 명령 변화 (새 명령 없음: 레지스트리 417개 그대로, CLI·MCP 같음)
+- `ifc.import`: 요약 문구(IFC2x3 는 올려서, IFC4X3_ADD2 는 낮춰서, IFC4X3 전용 개체는 건너뛰고 경고)·예시 1개 추가(`import-example-x3.ifc`: `tools/parity.py` 가 기준 IFC 를 이전기로 IFC4X3_ADD2 로 올려 양쪽 작업 폴더에 같은 파일로 둔다. 새 준비 이름 없음). 응답 `schema` 에 `IFC4X3_ADD2` 가 나올 수 있다. 오류: 받지 않는 IFC4X 이름은 `UNSUPPORTED_SCHEMA`.
+- 인자·응답 키 추가 없음. GUI 동작 표(`actions.json`)에는 `ifc.import` 항목이 없어 바꾸지 않았다. 사양 문서 `s4-families/SPEC.md` 의 `unit` 행에 측정 형식 규칙 한 줄.
+
+### 118.5 IFC 매핑·하위호환
+- **IFC2X3·IFC4 외래 가져오기와 우리 IFC 내보내기**: `ifc.import` 의 IFC2X3·IFC4 분기, `plan_import`, `ifc_model`·`ifc_georef` 의 읽기·쓰기, 내보내기 코드는 바뀌지 않았다. 바뀐 `ifc_model.set_prop`·`Engine._apply_effect`·`_rebuild_ifc` 는 `measure` 가 주어질 때만 갈라지고(`prop_kind` 가 None 이면 이전 호출과 같은 인자) 면적·체적 순수 참조가 없는 프로젝트는 호출 경로가 같다. 출력 불변은 기준 도면 183 파일 바이트 비교와 `cmp-import.py`(탐색용, 118.7)로 확인했다.
+- IFC4X3 파일은 낮춘 IFC4 를 외래 기반으로 보존하므로 이후 모든 동작(도면·내보내기·왕복)은 IFC4 외래 프로젝트와 같다. 이전기로 이중 변환한 파일이라 외래 기반 바이트(`ifc` 해시)는 원래 IFC4 파일의 것과 다를 수 있지만 모델 상태·파생 해시(`state`·`derived`)와 도면은 같다(시험). DoBIM 저작 요소(`DoBIM_Intent`)는 IFC4 -> IFC4X3 -> 가져오기를 거쳐도 저작으로 되살고 해시 3종이 같다(시험).
+- 코드 변경 범위: `ifc4x3.py`(신규)·`commands.py`(`ifc.import` 분기·예시·요약)·`engine.py`(`prop_kind`·`prop_measure`·`Ctx.family_prop`·효과 적용·`_rebuild_ifc`)·`ifc_model.py`(`measure_unit_ok`·`set_prop(measure=)`)·`commands_family.py`·`commands_catalog.py`(패밀리 평가 값 쓰기 6곳이 `family_prop` 로)·`tools/parity.py`(준비)·`s4-families/SPEC.md`·시험.
+
+### 118.6 검증
+최종 코드 커밋 `5722d20`(기능 1 `dac553b`·기능 2 `5722d20`)에서 run-all 을 처음부터 한 번 돌렸다(중간에 한 번 끊겼던 실행은 기록으로 쓰지 않고 버렸다: 병행 실행 중단으로 CLI 하위 프로세스가 종료코드 0xC0000142·빈 출력으로 죽은 일시 실패였고, 코드와 무관하다). 로그 수정 시각은 모두 코드 커밋(13:28) 이후다.
+
+| 항목 | 결과 |
+|---|---|
+| 전체 시험(`--ignore=tests/test_slow.py tests`) | `tests exit 0` |
+| `tests/test_slow.py` | `slow exit 0` |
+| `tools/parity.py`(MCP·CLI 패리티) | `parity exit 0`, 레지스트리 417개·예시 실행 417개, `"mismatches": []`, `"pass": true` |
+| `tools/parity_g.py` | `parity_g exit 0` |
+| 기준 도면(`run_baseline.py --sheets`) main(02f7733) 대 브랜치 | `diff exit 0`, `files: 183`(183 파일 바이트 같음) |
+| 외래 로컬 시험(`test_foreign_drawings`·`test_foreign_occlusion`) | `foreign-local exit 0` |
+| s10 headless 시험 | `s10 exit 0` |
+
+- 새 시험: `tests/test_w2_ifc4x3_import.py` 22개·`tests/test_w2_area_volume_measure.py` 10개 모두 통과(전체 시험에 포함). IFC4·IFC2X3 검증 오류 0, 왕복 해시는 시험이 고정한다.
+- 탐색용 `cmp-import.py`(같은 입력을 main 과 브랜치에서 처리해 응답·해시 3종·IFC4·IFC2X3 내보내기 바이트·도면을 찍어 비교): 출력 14줄이 모두 같다(IFC2X3·IFC4 외래 가져오기와 우리 IFC 내보내기 바이트 불변).
+- 새 명령 없음: 레지스트리 417개 그대로. `ifc.import` 예시 한 개(`import-example-x3.ifc`)만 더했다.
+
+### 118.7 bench
+IFC 열기·내보내기 경로(`Engine._apply_effect`·`_rebuild_ifc`·`ifc_model.set_prop`)를 바꿨으므로 bench 를 했다(이전 PR 과 같은 방식: 같은 노트북, main 02f7733(`base/`)과 브랜치를 번갈아 각 3회·새 프로세스, 시작 전 DoBIM python·bash 0개 `python-before-bench.txt`).
+- **5만 요소 합성 모델**(`results.txt`, 끝 DONE): 중앙값 main -> 브랜치 평면 11.94 -> 11.16s(-6.5%)·단면 22.70 -> 22.29s(-1.8%)·입면 32.31 -> 31.35s(-3.0%)·반사 천장 평면 11.42 -> 10.46s(-8.4%)·면적 평면 gross 13.11 -> 12.22s(-6.8%)·legal 14.72 -> 14.11s(-4.1%). **+10% 이내**(모두 같거나 빠르다), 5만 요소 뷰 최대 32.7s(입면, main 도 32.7s: 30초를 넘는 입면은 main 과 같아 상대 비교로 본다). 선분 수·SVG 바이트가 모든 뷰에서 main 과 같다(평면 31944·2,460,681B, 단면 3342·251,410B, 입면 1583·97,333B, 반사 천장 4492·522,304B, gross 32699·2,381,199B, legal 32132·2,349,937B).
+- **외래 혼합 모델**(w2au 폴더의 형식 2 파일, 저장 캐시 있음, `results-mixed.txt`, 끝 DONE): 첫 뷰 중앙값 평면 17.66 -> 16.82s(-4.7%)·단면 25.57 -> 25.56s(-0.1%)·입면 29.41 -> 28.60s(-2.8%), 선분 수·SVG 바이트 같음(평면 32651·2,714,711B, 단면 2304·198,267B, 입면 1454·89,551B: `svg plan/section/elevation same`). **프로젝트 열기 시간** 중앙값: 평면 9.04 -> 8.73s(-3.5%)·단면 8.89 -> 8.85s(-0.5%)·입면 8.87 -> 8.78s(-0.9%). 브랜치 단면 한 번(33.0s·열기 16.6s)이 튀었으나 다른 두 번은 25.5s·8.8s 라 중앙값에 영향이 없다(같은 노트북의 일시 지연: 되풀이되지 않았다).
+- 이유: 새 분기는 패밀리 인스턴스·유형 행의 속성 효과에서만 `prop_kind` 를 한 번 더 부르고(다른 요소 종류는 행 종류 검사 한 번으로 돌아온다), 레시피에 면적·체적 순수 참조가 없으면 `measure=None` 으로 이전 호출과 같다. IFC4X3 낮추기는 `ifc.import` 가 IFC4X 파일을 받았을 때만 실행된다(5만 요소·외래 혼합 모델은 IFC4 라 닿지 않는다).
+
+### 118.8 고친 기존 시험
+- `tests/test_w2_catalog_area_volume.py::test_7_IFC4_IFC2X3_검증_오류_0_면적_체적_속성은_내부_값으로_실린다_왕복`(함수 이름은 그대로): 117 이 "면적·체적 속성은 내부 값 1800000.0·200000000.0 을 단위 없는 수로 싣는다"를 고정했는데 이번 변경의 의도(118.3)로 그 속성은 `IfcAreaMeasure` 1.8·`IfcVolumeMeasure` 0.2(m²·m³)로 실린다. 단언을 새 기대값(값과 측정 형식 이름)으로 바꿨다. 나머지 단언(검증 오류 0·IFC2X3 검증·왕복 해시·재내보내기 바이트)은 그대로다. C-4 코퍼스·골든·스키마·예시 기준값은 바꾸지 않았다.
+
+### 118.9 한계(다음 PR)
+- IFC4X3 **내보내기**는 하지 않았다(내보내기 스키마는 `IFC4`·`IFC2X3`). IFC4X3 의 정렬·도로·교량·철도 개체는 읽어 보여 주지도 않고 건너뛰며 알릴 뿐이다. 받는 이름은 설치된 ifcopenshell 이 여는 `IFC4X3_ADD2` 뿐이다(`IFC4X3_ADD1`·`TC1` 등은 거절).
+- IFC4X3 의 `IfcQuantityNumber`(IFC4 `IfcQuantityCount` 대응) 같은 이름 바뀐 클래스는 대응 없이 건너뛴 개체로 알린다(그 수량 집합을 쓰던 속성 정의는 함께 건너뛴다). 값·열거가 IFC4 와 맞지 않는 개체는 개수만 알리고 건너뛴다.
+- 면적·체적 측정 형식은 패밀리가 평가한 순수 참조 값에만 적용한다(계산식·사용자 직접 입력·요소 복사는 아니다). 프로젝트 단위가 제곱미터·세제곱미터가 아닌 외래 기반은 이전과 같이 단위 없는 수다(그 단위로 환산해 싣는 일은 하지 않았다). 외래 IFC 의 측정 형식 속성 값은 단위 환산 없이 읽는다.
+- 선택 기능 3(이어받는 링크와 겹치는 직접 링크 정리 명령 `cad.dedupe`)은 시간 관계로 하지 않았다: 117.9 의 한계 그대로다.
+- 다음 PR 제안: 겹치는 직접 링크 정리 명령, IFC4X3 내보내기 옵션(`schema: IFC4X3_ADD2`), 외래 프로젝트 단위로 환산해 싣는 면적·체적 속성.
