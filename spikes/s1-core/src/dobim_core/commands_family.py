@@ -250,7 +250,7 @@ def _make_type(ctx, tid: str, recipe: dict, r, plan, tv: dict, name: str | None)
                      "params": {"name": name, "recipe": recipe, "recipe_hash": rhash, "type_values": tv}})
     for pset, props in sorted(ev["psets"]["type"].items()):
         for prop, v in sorted(props.items()):
-            ctx.set_prop(tid, pset, prop, v)
+            ctx.family_prop(tid, pset, prop, v)
 
 
 def _warn_same_id(ctx, r, rhash: str) -> None:
@@ -941,7 +941,7 @@ def family_place(ctx, a: FamilyPlace):
         ctx.rel("on_level", a.id, a.level, True)
     for pset, props in sorted(ev["psets"]["instance"].items()):
         for prop, v in sorted(props.items()):
-            ctx.set_prop(a.id, pset, prop, v)
+            ctx.family_prop(a.id, pset, prop, v)
     return {"id": a.id, "type": tid, "type_created": bool(made) if a.type is None else False}
 
 
@@ -994,7 +994,7 @@ def family_set(ctx, a: FamilySet):
     ctx.put_el(a.id, dict(r_, params=np_))
     for pset, props in sorted(ev["psets"]["instance"].items()):
         for prop, v in sorted(props.items()):
-            ctx.set_prop(a.id, pset, prop, v)
+            ctx.family_prop(a.id, pset, prop, v)
     return {"id": a.id}
 
 
@@ -1056,7 +1056,7 @@ def family_set_type(ctx, a: FamilySetType):
     ctx.rel("of_type", a.id, tid, True)
     for pset, props in sorted(ev["psets"]["instance"].items()):
         for prop, v in sorted(props.items()):
-            ctx.set_prop(a.id, pset, prop, v)
+            ctx.family_prop(a.id, pset, prop, v)
     return {"id": a.id, "type": tid, "from": old, "type_created": made}
 
 

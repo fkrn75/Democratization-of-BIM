@@ -56,7 +56,7 @@
 |---|---|
 | `kind` | `"type"` 또는 `"instance"` (필수) |
 | `type` | `number`(기본) / `int` / `bool` / `enum` / `text` |
-| `unit` | `mm` / `deg` / `mm2` / `mm3` / `none`. number 의 기본은 `mm`, 나머지는 `none` (길이는 항상 mm, 각도는 deg, 면적은 제곱 mm, 체적은 세제곱 mm. 식은 단위를 보지 않고 수로 계산한다) |
+| `unit` | `mm` / `deg` / `mm2` / `mm3` / `none`. number 의 기본은 `mm`, 나머지는 `none` (길이는 항상 mm, 각도는 deg, 면적은 제곱 mm, 체적은 세제곱 mm. 식은 단위를 보지 않고 수로 계산한다. `mm2`·`mm3` 수 매개변수를 `{"expr": 이름}` 로 **그대로** 가리키는 속성셋 값은 IFC 에 `IfcAreaMeasure`·`IfcVolumeMeasure` 로, m²·m³ 로 환산해 실린다(프로젝트 면적·체적 단위가 SI 제곱미터·세제곱미터일 때. 계산식·리터럴은 이전처럼 단위 없는 수)) |
 | `default` | 기본값(필수). type 에 맞는 값 |
 | `min`, `max` | number/int 의 범위. **가능하면 항상 쓴다** — 검증기가 범위 극단에서 형상이 깨지는지 시험한다 |
 | `values` | enum 의 허용 문자열 목록(필수, 32개 이하, 중복 없음). default 는 이 중 하나 |

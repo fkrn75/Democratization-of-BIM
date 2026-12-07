@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import bisect
+import decimal
 import hashlib
 import json
 import secrets
@@ -426,6 +427,15 @@ class Ctx:
         self.emit(["pset", eid, pset, prop, old, value])
         return True
 
+    def family_prop(self, eid: str, pset: str, prop: str, value) -> bool:
+        """패밀리 레시피가 평가한 속성 값을 쓴다(W2 쉰아홉 번째 PR). 레시피가 면적(mm2)·체적(mm3) 매개변수를 그대로 가리키는 속성이면 내부 값(mm²·mm³)을
+        프로젝트 단위(m²·m³)로 환산해 싣는다: IFC 에는 IfcAreaMeasure·IfcVolumeMeasure 로 실린다(형식은 효과를 적용할 때 정한다: Engine.prop_measure).
+        그 밖의 속성·단위가 맞지 않는 프로젝트는 set_prop 과 같다."""
+        k = self.eng.prop_kind(eid, pset, prop)
+        if k is not None and isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = float(decimal.Decimal(repr(value)).scaleb(-6 if k == "area" else -9))   # 십진 이동이라 부동소수 잡음이 없다(1800000.0 -> 1.8)
+        return self.set_prop(eid, pset, prop, value)
+
     def set_material(self, eid: str, name) -> bool:
         if not self._in_ifc(eid):
             if name is None:
@@ -673,6 +683,49 @@ class Engine:
         self.timing["fmesh"] = time.perf_counter() - t0
         return self.fmesh_source
 
+    def prop_kind(self, eid: str, pset: str, prop: str) -> str | None:
+        """속성이 면적("area")·체적("volume") 측정 형식으로 실려야 하는가(W2 쉰아홉 번째 PR). 패밀리 인스턴스·유형의 속성이 레시피에서 면적(mm2)·체적(mm3)
+        수 매개변수를 **그대로 가리키는**({"expr": 매개변수 이름}) 속성이고, 프로젝트 면적·체적 단위가 SI 제곱미터·세제곱미터일 때만 값을 낸다(아니면 None: 이전처럼 단위 없는 수).
+        상태(요소 행·레시피)와 IFC 단위만의 함수라 로그에서 다시 만들어도 같다."""
+        row = self.st.el.get(eid)
+        if row is None or row["kind"] not in ("finst", "ftype"):
+            return None
+        if row["kind"] == "ftype":
+            tp, on = row["params"], "type"
+        else:
+            t = self.st.el.get(row["params"].get("type"))
+            if t is None:
+                return None
+            tp, on = t["params"], "instance"
+        rc = tp.get("recipe")
+        if rc is None:
+            return None
+        cache = self.__dict__.setdefault("_mspec", {})
+        hit = cache.get(id(rc))
+        if hit is None or hit[0] is not rc:
+            spec = {}
+            try:
+                from dobim_core.family import evaluate as FE
+                from dobim_core.family.recipe import ExprVal
+                r, _plan = FE.load_recipe(rc)
+                for pn, ps in r.psets.items():
+                    for k, v in ps.props.items():
+                        p = r.params.get(v.expr.strip()) if isinstance(v, ExprVal) else None
+                        if p is not None and p.type == "number" and p.unit in ("mm2", "mm3"):
+                            spec[(ps.on, pn, k)] = "area" if p.unit == "mm2" else "volume"
+            except Exception:   # 읽을 수 없는 레시피는 이전처럼 단위 없는 수로 둔다
+                spec = {}
+            if len(cache) > 512:
+                cache.clear()
+            hit = cache[id(rc)] = (rc, spec)
+        kind = hit[1].get((on, pset, prop))
+        return kind if kind is not None and self.ifc.measure_unit_ok(kind) else None
+
+    def prop_measure(self, eid: str, pset: str, prop: str) -> str | None:
+        """prop_kind 의 IFC 측정 형식 이름(IfcAreaMeasure·IfcVolumeMeasure). 해당 없으면 None."""
+        k = self.prop_kind(eid, pset, prop)
+        return None if k is None else ("IfcAreaMeasure" if k == "area" else "IfcVolumeMeasure")
+
     def georef_scaled(self) -> list:
         """가져온 원본 IFC 에서 스키마가 모르는 IfcMapConversionScaled 줄을 문자열 수준으로 찾는다(W2 쉰네 번째 PR, ifc_georef.scan_scaled): ifcopenshell 은 IFC4 파일
         안의 그 줄을 열 때 버리므로 엔티티 API 로는 보이지 않는다. 원본(foreign_base)은 바뀌지 않아 결과를 한 번만 만든다. 열기·가져오기 경로에서는 부르지 않는다
@@ -810,7 +863,7 @@ class Engine:
         for (eid, pset, prop), v in sorted(psets.items(), key=lambda kv: kv[0]):
             # 외래 기반에는 가져온 속성이 이미 있으므로 삭제(None)도 적용한다. 빈 파일에서 시작하는 일반 프로젝트는 건너뛴다
             if (v is not None or base) and eid in self.ifc.ents:
-                self.ifc.set_prop(eid, pset, prop, v)
+                self.ifc.set_prop(eid, pset, prop, v, measure=self.prop_measure(eid, pset, prop))
         for eid, name in sorted(mats.items()):
             if (name is not None or base) and eid in self.ifc.ents:
                 self.ifc.set_material(eid, name)
@@ -878,7 +931,7 @@ class Engine:
                     self._sql(f"관계 {kind}", "DELETE FROM relation WHERE kind=? AND src=? AND dst=?", (kind, src, dst))
         elif t == "pset":
             try:   # 실패한 효과는 effects 에 들어가지 않아 롤백되지 않는다: 오염으로 표시해 로그에서 다시 만들게 한다
-                self.ifc.set_prop(e[1], e[2], e[3], e[5])
+                self.ifc.set_prop(e[1], e[2], e[3], e[5], measure=self.prop_measure(e[1], e[2], e[3]))
             except BaseException as ex:
                 self._taint(f"속성 {e[2]}/{e[3]}", ex)
                 raise
