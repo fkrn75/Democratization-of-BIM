@@ -800,11 +800,12 @@ def plan_bbox(g, v, w):
     return _bbox_pts(pts) if pts else None
 
 
-def _nbr_index(g, bbfn, v):
+def _nbr_index(g, bbfn, v, plan=False):
     """뷰 하나의 벽 경계 상자 격자 색인(과업 ⑤ 성능: 이웃 판정이 벽 수의 제곱으로 늘던 것을 칸 조회로 줄인다).
     값: (범위 벽들(scope_walls 순서), 경계 상자들, {칸: (번호, ...)}, {벽: 번호}, 칸이 너무 많은 상자 번호들).
-    상자는 자기가 걸친 칸마다 들어간다. 두 상자가 NBR_PAD 여유로 겹치면 공통 점이 있고 그 점의 칸을 둘 다 가지므로 후보에서 빠지지 않는다."""
-    walls = g.q(occ_scope, v, "walls")
+    상자는 자기가 걸친 칸마다 들어간다. 두 상자가 NBR_PAD 여유로 겹치면 공통 점이 있고 그 점의 칸을 둘 다 가지므로 후보에서 빠지지 않는다.
+    위상·옵션이 숨기는 벽은 이웃에서 뺀다(단면·입면은 W2 예순세 번째 PR, 평면은 plan=True 로 예순네 번째 PR)."""
+    walls = g.q(occ_scope, v, "walls", True) if plan else g.q(occ_scope, v, "walls")   # 인자가 같은 질의는 같은 노드(sec/elev 의 기존 호출과 노드를 나눠 갖지 않는다)
     boxes, cells, big = [], {}, []
     for i, o in enumerate(walls):
         bb = g.q(bbfn, v, o)
@@ -850,7 +851,7 @@ def _nbrs(g, bbfn, idxfn, v, w):
 
 
 def plan_nbr_index(g, v):
-    return _nbr_index(g, plan_bbox, v)
+    return _nbr_index(g, plan_bbox, v, True)   # 평면 이웃 합침도 숨은 벽을 뺀다(W2 예순네 번째 PR): 숨은 벽이 보이는 벽의 이음매 윤곽을 지우지 않는다
 
 
 def plan_nbrs(g, v, w):
@@ -5509,15 +5510,16 @@ def _hidden_pred(g, v):
     return hid
 
 
-def occ_scope(g, v, k):
+def occ_scope(g, v, k, plan=False):
     """가림·이웃 판정에 쓰는 요소 목록: 뷰의 scope_<k> 에서 위상 필터·디자인 옵션이 숨기는 요소를 뺀 것(W2 예순세 번째 PR, baseline.md 122절).
     숨은 요소는 그려지지 않으므로 뒤의 선을 가리지 않고 이웃·절단 윤곽 합집합에도 끼지 않는다. 단면·입면(과 외래 가림 자료를 쓰는 모든 뷰의 외래 요소)만 거른다.
+    plan=True 면 평면에서도 거른다(W2 예순네 번째 PR: 평면 이웃 벽 합침 plan_nbr_index 만 쓴다. 평면의 다른 쓰임은 가림이 없어 거르지 않는다).
     숨길 것이 없으면(위상·옵션을 쓰지 않은 뷰 포함) scope 목록 객체를 그대로 돌려준다: 이전 경로와 같다. 뷰마다 한 번 계산해 캐시한다."""
     es = g.q(globals()["scope_" + k], v)
     if not es:
         return es
     cfg = g.q(view_cfg, v)
-    if cfg is None or (cfg[0] not in ("sec", "elev") and k != "foreign"):
+    if cfg is None or (cfg[0] not in ("sec", "elev") and k != "foreign" and not (plan and cfg[0] == "plan")):
         return es
     hid = _hidden_pred(g, v)
     if hid is None:

@@ -296,12 +296,35 @@ def test_3_요약과_집기와_스냅도_숨은_요소를_쓰지_않는다(tmp_p
 
 
 def test_3_숨은_요소의_장면_밖_효과_뷰별_수치는_바뀌지_않는다(tmp_path):
-    """dopt.status·phase.status 의 숨은 요소 수는 원본 장면을 센다(GUI 장면과 따로)."""
-    s = build(tmp_path / "a.dobim", "wall", "option")
-    st = ok(s.run("dopt.status", {"view": VE}))
-    assert st["hidden"] >= 1 if "hidden" in st else True
-    s.close()
-
+    """dopt.status·phase.status 의 숨은 요소 수는 원본 장면(view_scene)을 센다: GUI 장면(shown_scene)이 숨은 요소를 빼도 이 수치는 그대로다.
+    (W2 예순네 번째 PR: 예전 단언은 `hidden >= 1 if "hidden" in st else True` 라 숨은 수·보이는 수가 틀려도 통과했다. 세 뷰의 정확한 수와
+    '장면은 줄고 수치는 같다'를 고정한다.)"""
+    from dobim_core import kinds as K
+    from dobim_core import scene as SC
+    for how in HOWS:
+        s = build(tmp_path / f"{how}.dobim", "wall", how)
+        s.eng.sync()
+        g = s.eng.g
+        for v in (VP, VE, VS):
+            rows = [t for t in g.q(SC.view_scene, v) if t[0] not in K.VG_ANNO_CATS and t[0] != "view"]
+            raw_ids = {t[1] for t in g.q(SC.view_scene, v)}
+            assert FE in raw_ids and BW in raw_ids and len(rows) == 2, (how, v)   # 원본 장면은 숨은 요소를 그대로 가진다(시험 전제: 벽 둘)
+            assert {t[1] for t in g.q(VG.shown_scene, v)} == raw_ids - {FE}, (how, v)   # GUI 장면은 숨은 요소만 뺀다
+            if how == "option":
+                st = ok(s.run("dopt.status", {"view": v}))
+                assert (st["shown"], st["hidden"]) == (1, 1), (how, v, st)           # 장면에서 빠진 FE 도 숨은 수에 센다
+            else:
+                st = ok(s.run("phase.status", {"view": v}))
+                assert (st["shown"], st["hidden"]) == (1, 1) and sum(st["counts"].values()) == 2, (how, v, st)
+        # 숨김을 걷어도 합계(보임 + 숨김)는 같고 전부 보임으로 옮겨 간다
+        if how == "option":
+            ok(s.run("view.dopt.set", {"id": VE, "set": SET, "option": B}))
+            st = ok(s.run("dopt.status", {"view": VE}))
+        else:
+            ok(s.run("view.phase.set", {"id": VE, "clear": True}))
+            st = ok(s.run("phase.status", {"view": VE}))
+        assert (st["shown"], st["hidden"]) == (2, 0), (how, st)
+        s.close()
 
 # ---------------------------------------------------------------- 4. 배치도
 def build_site(path, how, dx=0):
