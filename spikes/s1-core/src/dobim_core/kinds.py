@@ -22,6 +22,7 @@ from dobim_core import cadlink as CL
 from dobim_core import coords as PCO
 from dobim_core import curtain as CW
 from dobim_core import detailcomp as DCP
+from dobim_core import dopts as DOP
 from dobim_core import foundations as FD
 from dobim_core import gparams as GP
 from dobim_core import guidegrid as GG
@@ -337,10 +338,11 @@ _STYLE_OK = lambda v: v in STYLE_STORED   # noqa: E731
 def _vtemplate_params(p):
     return _check_opt("vtemplate", p, {"name": _name}, {"vg": vg_ok, "filters": vg_filters_ok, "scale": lambda v: type(v) is int and 1 <= v <= 1000, "style": _STYLE_OK,
                                                         "phase": lambda v: PHA.view_keys_error({"phase": v}) is None,   # 뷰 위상·위상 필터(W2 예순한 번째 PR, 120절): 템플릿이 가지면 따르는 뷰는 이 값을 쓴다(없으면 뷰 자신의 값)
-                                                        "phase_filter": lambda v: PHA.view_keys_error({"phase_filter": v}) is None})
+                                                        "phase_filter": lambda v: PHA.view_keys_error({"phase_filter": v}) is None,
+                                                        "design_options": lambda v: DOP.view_key_error(v) is None})   # 뷰의 디자인 옵션 선택(W2 예순두 번째 PR, 121절): 템플릿이 가지면 따르는 뷰는 이 값을 쓴다
 
 
-_VG_VIEW_KEYS = ("vg", "filters", "template", "style", "phase", "phase_filter")   # phase·phase_filter: 뷰 위상·위상 필터(W2 예순 번째 PR, VIEW-22, phases.py). 템플릿과 무관하게 뷰 자신의 값이다
+_VG_VIEW_KEYS = ("vg", "filters", "template", "style", "phase", "phase_filter", "design_options")   # phase·phase_filter: 뷰 위상·위상 필터(W2 예순 번째 PR, VIEW-22, phases.py). 템플릿과 무관하게 뷰 자신의 값이다. design_options: 뷰의 디자인 옵션 선택(W2 예순두 번째 PR, dopts.py)
 # 뷰의 선택 파라미터(없으면 키 자체가 없다): crop 잘라내기(부위 상세 뷰), dims 승강기·계단 치수 자동 표기(평면·단면), finish 입면의 외부 마감 해치·재료 문자(입면),
 # vg·filters·template 가시성·그래픽 재정의·필터·템플릿(W1 1-C, 모든 종류)
 # parent 콜아웃 뷰의 부모 뷰 id(W1 1-C 2차, VIEW-06): 부모와 같은 종류이고 crop 이 콜아웃 범위다(부모 뷰에 콜아웃 기호로 그린다)
@@ -378,7 +380,8 @@ def matchlines_ok(v) -> bool:
 _VIEW_OPT_CHECK = {"with_site": _TRUE, "crop": _crop_ok, "dims": _TRUE, "finish": _TRUE, "vg": vg_ok, "filters": vg_filters_ok, "template": id_ok, "style": _STYLE_OK, "parent": id_ok,
                    "dependent_of": id_ok, "matchlines": matchlines_ok, "rcp": _TRUE, "area": lambda v: v in AREA_SCHEMES, "workplane": id_ok,
                    "discipline": VB.discipline_ok, "subdiscipline": VB.text_ok, "view_group": VB.text_ok,
-                   "phase": lambda v: PHA.view_keys_error({"phase": v}) is None, "phase_filter": lambda v: PHA.view_keys_error({"phase_filter": v}) is None}
+                   "phase": lambda v: PHA.view_keys_error({"phase": v}) is None, "phase_filter": lambda v: PHA.view_keys_error({"phase_filter": v}) is None,
+                   "design_options": lambda v: DOP.view_key_error(v) is None}
 
 
 def _view_params(p):
@@ -3150,6 +3153,11 @@ def _phases_params(p):
     return PHA.params_error(p)
 
 
+def _doptions_params(p):
+    """옵션 세트 목록 행(W2 예순두 번째 PR, VIEW-23, dopts.params_error): name = doptions + 세트 목록 sets([{name, options, main}]). 세트가 없는 목록은 저장하지 않는다."""
+    return DOP.params_error(p)
+
+
 def _keysched_params(p):
     """키 일람표 행(W2 서른아홉 번째 PR, DOC-11, keyscheds.params_error): 이름·대상 범주·키 열 이름·열 목록·키 행 목록 + 선택 assign(키별 요소 id 목록, 쓸 때만 키가 있다)."""
     return KS.params_error(p)
@@ -3277,6 +3285,9 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     # 위상 목록(W2 예순 번째 PR, VIEW-22): 순서 있는 위상 이름. 프로젝트당 하나(고정 id phases.ID), 기본(위상 하나)이면 행이 없다. work_view 는 새 요소가 생성 위상을 따라 받는 뷰라 뷰(order 6) 뒤에 만든다.
     # 요소의 위상은 행이 아니라 속성셋 Phasing 이다(phases.py). 비 IFC 의도 요소(정의는 DoBIM_Defs)
     ElementKind("phases", False, None, False, 7, _phases_params, refs=(("work_view", "id", None),), ref_kinds=(("work_view", ("view",)),)),
+    # 디자인 옵션 세트 목록(W2 예순두 번째 PR, VIEW-23): 세트마다 옵션 이름 목록과 주 옵션. 프로젝트당 하나(고정 id dopts.ID), 세트가 없으면 행이 없다. 참조가 없는 비 IFC 의도 요소(정의는 DoBIM_Defs).
+    # 요소의 소속 옵션은 행이 아니라 속성셋 DesignOption 이다(dopts.py)
+    ElementKind("doptions", False, None, False, 7, _doptions_params),
 )}
 
 NON_IFC_KINDS = frozenset(k for k, v in ELEMENT_KINDS.items() if not v.ifc)      # 신원·속성셋·재료가 없는 의도 요소(뷰 정의, 치수·태그)
@@ -3421,7 +3432,7 @@ def _keys_el(e):
 EFFECTS: dict[str, EffectKind] = {x.name: x for x in (
     EffectKind("el", True, _keys_el),
     EffectKind("rel", False, lambda e: {("rel_out", e[1], e[2]), ("rel_in", e[1], e[3])}),
-    EffectKind("pset", False, lambda e: {("pset", e[1]), ("phasing",)} if e[2] == PHA.PSET else {("pset", e[1])}),   # 위상 속성(W2 예순 번째 PR)은 요소 전체의 위상 표를 읽는 질의(viewphase.phase_map)의 입력도 바꾼다
+    EffectKind("pset", False, lambda e: {("pset", e[1]), ("phasing",)} if e[2] == PHA.PSET else {("pset", e[1]), ("dopts",)} if e[2] == DOP.PSET else {("pset", e[1])}),   # 위상 속성(W2 예순 번째 PR)은 요소 전체의 위상 표를 읽는 질의(viewphase.phase_map)의, 옵션 속성(W2 예순두 번째 PR)은 옵션 표(viewopt.option_map)의 입력도 바꾼다
     EffectKind("mat", True, lambda e: {("mat", e[1])}),
     # 외래 부속 스냅숏(S2)은 IFC 쪽 부속일 뿐 파생값의 입력이 아니다: 그래프 키가 없다(적용도 아무 키를 건드리지 않는다)
     EffectKind("att", True, lambda e: set()),

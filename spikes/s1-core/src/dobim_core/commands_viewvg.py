@@ -16,6 +16,7 @@ from pydantic import Field, model_validator
 
 from dobim_core import fixture as F
 from dobim_core import kinds as K
+from dobim_core import dopts as DOP
 from dobim_core import phases as PHS
 from dobim_core import viewstyle as VS
 from dobim_core.commands import A, Id, IdArg, Name, _fresh_id, command, row
@@ -255,7 +256,7 @@ def _freeze(ctx, vid, tp):
     for k in ("vg", "filters", "style"):
         if tp.get(k):
             p[k] = tp[k]
-    for k in PHS.VIEW_KEYS:   # 템플릿이 정한 뷰 위상·위상 필터(W2 예순한 번째 PR, 120절)도 복사한다(템플릿이 정하지 않은 키는 뷰 자신의 값이 그대로 남는다)
+    for k in PHS.VIEW_KEYS + (DOP.VIEW_KEY,):   # 템플릿이 정한 뷰 위상·위상 필터(W2 예순한 번째 PR, 120절)·디자인 옵션 선택(W2 예순두 번째 PR, 121절)도 복사한다(템플릿이 정하지 않은 키는 뷰 자신의 값이 그대로 남는다)
         if k in tp:
             p[k] = tp[k]
     ctx.put_el(vid, dict(r, params=p))
@@ -292,6 +293,9 @@ def view_template_create(ctx, a: TemplateCreate):
         for k, x in zip(PHS.VIEW_KEYS, PHS.view_keys(vr["params"], ctx.st.el[_t]["params"] if _t is not None else None)):   # 뷰 위상·위상 필터(W2 예순한 번째 PR, 120절): 지금 적용되는 값을 복사한다(위상 설정이 없는 뷰는 키가 없다)
             if x is not None:
                 p[k] = x
+        _do = DOP.view_key(vr["params"], ctx.st.el[_t]["params"] if _t is not None else None)   # 디자인 옵션 선택(W2 예순두 번째 PR, 121절)도 지금 적용되는 값을 복사한다(없으면 키가 없다)
+        if _do is not None:
+            p[DOP.VIEW_KEY] = dict(_do)
     if a.scale is not None:
         p["scale"] = a.scale
     _fresh_id(ctx, a, "vtemplate")
@@ -378,7 +382,7 @@ def view_template_apply(ctx, a: TemplateApply):
         VDP.sync(ctx, a.view)
         return {"view": a.view, "template": None}
     tp = ctx.row(a.template, "vtemplate")["params"]
-    p = {k: v for k, v in vp.items() if k not in ("vg", "filters", "style") and not (k in PHS.VIEW_KEYS and k in tp)}   # 뷰 자신의 설정은 템플릿이 덮는다(떼면 템플릿 것을 복사한다). 위상 키는 템플릿이 정한 것만 덮는다(120절)
+    p = {k: v for k, v in vp.items() if k not in ("vg", "filters", "style") and not (k in PHS.VIEW_KEYS + (DOP.VIEW_KEY,) and k in tp)}   # 뷰 자신의 설정은 템플릿이 덮는다(떼면 템플릿 것을 복사한다). 위상·디자인 옵션 키는 템플릿이 정한 것만 덮는다(120·121절)
     p["template"] = a.template
     if "scale" in tp:
         p["scale"] = tp["scale"]
@@ -399,5 +403,5 @@ def view_template_list(ctx, a: TemplateList):
         p = ctx.st.el[t]["params"]
         out.append({"id": t, "name": p["name"], "scale": p.get("scale"), "categories": sorted(p.get("vg", {})),
                     "filters": [f["name"] for f in p.get("filters", [])], "views": _users(ctx.st, t), **({"style": p["style"]} if "style" in p else {}),
-                    **{k: p[k] for k in PHS.VIEW_KEYS if k in p}})   # 템플릿이 정한 뷰 위상·위상 필터(W2 예순한 번째 PR): 정한 템플릿에만 나온다
+                    **{k: p[k] for k in PHS.VIEW_KEYS + (DOP.VIEW_KEY,) if k in p}})   # 템플릿이 정한 뷰 위상·위상 필터(W2 예순한 번째 PR)·디자인 옵션 선택(W2 예순두 번째 PR): 정한 템플릿에만 나온다
     return {"items": out}

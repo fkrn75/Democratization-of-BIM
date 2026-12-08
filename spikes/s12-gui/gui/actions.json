@@ -116,6 +116,8 @@
     {"id": "sheet.guide", "label": "시트 안내 격자(이름 있는 격자를 만들고 시트마다 지정: 뷰포트를 격자선에 붙이고 다른 시트의 뷰포트와 같은 자리에 맞춤. 격자는 출력에 나오지 않고 미리보기에만 보임. 만들기·고치기·지우기·목록, 시트 지정·해제, 뷰포트 맞춤)", "commands": ["guidegrid.create", "guidegrid.set", "guidegrid.delete", "guidegrid.list", "guidegrid.assign", "guidegrid.unassign", "sheet.viewport.align"]},
     {"id": "project.phases", "label": "위상(단계: 기존·신설·철거 목록 보기·더하기·이름 바꾸기·지우기, 요소의 생성·철거 위상 정하기, 새 요소가 받을 위상, 뷰 기준 판정 개수)", "commands": ["phase.list", "phase.add", "phase.rename", "phase.delete", "phase.set", "phase.work.set", "phase.status"]},
     {"id": "view.phase", "label": "뷰 위상·위상 필터(뷰가 기준으로 삼을 위상과 전체 보기·신설만·기존+신설·철거 표시: 기존은 회색, 철거는 파선으로 그린다. 뷰 템플릿에 정하면 따르는 뷰가 그 값을 쓴다. 위상 필터가 숨기는 요소의 태그·치수는 그리지 않는다)", "commands": ["view.phase.set"]},
+    {"id": "project.doptions", "label": "디자인 옵션(같은 자리의 대안: 로비 배치 A·B 같은 옵션 세트와 옵션을 만들고 이름 바꾸기·주 옵션 바꾸기·지우기, 요소를 옵션에 넣고 빼기, 뷰 기준 판정 개수. 옵션에 넣은 요소는 뷰가 그 옵션을 골랐을 때만 보이고 주 모델은 늘 보인다)", "commands": ["dopt.list", "dopt.set.add", "dopt.set.rename", "dopt.set.delete", "dopt.add", "dopt.rename", "dopt.main", "dopt.delete", "dopt.assign", "dopt.unassign", "dopt.status"]},
+    {"id": "view.dopt", "label": "뷰의 디자인 옵션 선택(세트마다 뷰가 보일 옵션을 고른다. 정하지 않으면 주 옵션. 뷰 템플릿에 정하면 따르는 뷰가 그 값을 쓴다. 보이지 않는 옵션 요소의 태그·치수는 그리지 않는다)", "commands": ["view.dopt.set"]},
     {"id": "draft.layers", "label": "층 패널", "commands": ["draft.layer.list", "draft.layer.set", "draft.layer.delete"]},
     {"id": "edit.delete", "label": "지우기", "commands": ["element.delete", "draft.delete"]},
     {"id": "edit.undo", "label": "되돌리기", "command": "history.undo"},

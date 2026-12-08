@@ -488,6 +488,7 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
         _ok(b.run("units.set", {"measure": "length", "unit": "m", "decimals": 2, "symbol": True}, project=p))   # 프로젝트 단위·정밀도(W2 마흔한 번째 PR, DATA-07)
         _ok(b.run("coords.set", {"east": 210000000.0, "north": 450000000.0, "elevation": 35000.0, "north_angle": 12.5, "crs": "EPSG:5186"}, project=p))   # 공유 좌표(W2 마흔다섯 번째 PR, COL-06): 공유 좌표 한 행
         _ok(b.run("phase.add", {"name": "철거"}, project=p))   # 위상 기초(W2 예순 번째 PR, VIEW-22): 위상 목록 한 행(위상 속성은 속성셋이라 행이 아니다)
+        _ok(b.run("dopt.set.add", {"name": "로비 배치", "options": ["A안", "B안"]}, project=p))   # 디자인 옵션 기초(W2 예순두 번째 PR, VIEW-23): 옵션 세트 목록 한 행(요소 소속은 속성셋이라 행이 아니다)
         _ok(b.run("guidegrid.create", {"name": "격자", "spacing": 10}, project=p))   # 시트 안내 격자(W2 마흔세 번째 PR, DOC-03): 격자 종류 한 행과 시트의 guide_grid 지정
         _ok(b.run("guidegrid.assign", {"grid": "격자", "sheets": [F.SH1]}, project=p))
         from dobim_core import commands_cad

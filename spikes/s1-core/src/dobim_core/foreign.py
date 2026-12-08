@@ -1157,6 +1157,22 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
             plan.warnings.append(f"{eid[:22]}: 뷰의 위상 이름이 위상 목록에 없어 뷰의 위상 지정을 뗀다" if ok[eid]["kind"] == "view"
                                  else f"{eid[:22]}: 뷰 템플릿의 위상 이름이 위상 목록에 없어 템플릿의 위상 지정을 뗀다")
             ok[eid]["params"] = {k: v for k, v in ok[eid]["params"].items() if k != "phase"}
+    # 디자인 옵션 세트 목록(W2 예순두 번째 PR, VIEW-23): 프로젝트에 하나뿐이고 id 가 고정이다(dopts.ID). 뷰·뷰 템플릿의 design_options 에서 되살린 목록에 없는 세트·옵션 항목은 떼고 경고한다
+    from dobim_core import dopts as DOS
+    for eid in sorted(e for e, d in parsed.items() if d["kind"] == "doptions"):
+        if eid == DOS.ID:
+            ok[eid] = parsed[eid]
+        else:
+            skip(eid, "디자인 옵션 세트 정의의 id 가 고정 id 가 아니다")
+    osets = {n: o for n, o, _m in DOS.sets_of(ok[DOS.ID]["params"] if DOS.ID in ok else None)}
+    for eid in sorted(e for e, d in ok.items() if d["kind"] in ("view", "vtemplate") and DOS.VIEW_KEY in d["params"]):
+        sel = ok[eid]["params"][DOS.VIEW_KEY]
+        keep = {s: o for s, o in sel.items() if o in osets.get(s, ())}
+        if len(keep) != len(sel):
+            plan.warnings.append(f"{eid[:22]}: 뷰의 디자인 옵션 선택 중 옵션 세트 목록에 없는 항목 {len(sel) - len(keep)}개를 뗀다" if ok[eid]["kind"] == "view"
+                                 else f"{eid[:22]}: 뷰 템플릿의 디자인 옵션 선택 중 옵션 세트 목록에 없는 항목 {len(sel) - len(keep)}개를 뗀다")
+            rest = {k: v for k, v in ok[eid]["params"].items() if k != DOS.VIEW_KEY}
+            ok[eid]["params"] = {**rest, **({DOS.VIEW_KEY: keep} if keep else {})}
     # 공유 좌표(W2 마흔다섯 번째 PR, COL-06): 프로젝트에 하나뿐이고 id 가 고정이다(coords.ID). 다른 id 의 정의는 어느 쪽이 원본인지 알 수 없어 되살리지 않는다
     from dobim_core import coords as PCO
     for eid in sorted(e for e, d in parsed.items() if d["kind"] == "pcoords"):

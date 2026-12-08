@@ -18,6 +18,7 @@ from dobim_core import drawing as D
 from dobim_core import kinds as K
 from dobim_core import queries as Q
 from dobim_core import scene as SC
+from dobim_core import viewopt as OPV
 from dobim_core import viewphase as PHV
 
 CLS_W = {"cut": 0.50, "cutn": 0.35, "proj": 0.18, "symbol": 0.25, "hatch": 0.09}   # 등급의 기본 굵기(drawing_export.STYLE 과 같다)
@@ -103,9 +104,10 @@ def el_override(g, v, kind, eid):
     같은 키(색)는 사용자 재정의가 이기고, 위상 필터가 보이지 않게 정한 요소는 사용자 재정의와 상관없이 숨긴다(재정의로 되살릴 수 없다)."""
     s = g.q(view_settings, v)
     ph = PHV.override_of(g, v, eid)
-    if s is None and ph is None:
+    ho = g.q(OPV.hidden_set, v)   # 디자인 옵션(W2 예순두 번째 PR, VIEW-23): 이 뷰가 고르지 않은 옵션의 요소는 위상·재정의와 상관없이 숨긴다(재정의로 되살릴 수 없다). 숨길 요소가 없으면 None
+    if s is None and ph is None and ho is None:
         return None
-    if ph is not None and not ph[0]:
+    if (ph is not None and not ph[0]) or (ho is not None and eid in ho):
         return (("hidden", True),)
     vg, fl = s if s is not None else ({}, ())
     o = dict(ph[1]) if ph is not None else {}
@@ -141,7 +143,7 @@ def vg_view(g, v, hier=False):
     hier 이면 비내력벽 절단선을 "cutn" 으로 나눈다(view_lines_hier 와 같은 규칙)."""
     s = g.q(view_settings, v)
     ph = g.q(PHV.view_phase, v)
-    if s is None and ph is None:
+    if s is None and ph is None and g.q(OPV.hidden_set, v) is None:   # 디자인 옵션이 숨기는 요소가 있는 뷰도 재정의가 걸린 뷰로 본다(W2 예순두 번째 PR)
         return None
     vg = s[0] if s is not None else {}
     scale = Q.el(g, v)["params"]["scale"] if ph is not None else 1.0   # 철거 파선 마디는 뷰 축척을 곱한 모델 mm 다
