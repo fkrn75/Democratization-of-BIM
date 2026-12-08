@@ -54,7 +54,7 @@ def _names_ok(v, hi) -> bool:
 
 def params_error(p) -> str | None:
     """doptions 행 params 의 문제(없으면 None). 세트가 하나도 없는 목록은 정규형이 아니라 거절한다(그런 프로젝트는 행이 없다)."""
-    if not isinstance(p, dict) or p.get("name") != NAME or set(p) != {"name", "sets"}:
+    if not isinstance(p, dict) or p.get("name") != NAME or not {"name", "sets"} <= set(p) or not set(p) <= {"name", "sets", "work"}:
         return "doptions 의 파라미터 이름이 다르다"
     sets = p["sets"]
     if not isinstance(sets, list) or not 1 <= len(sets) <= SETS_MAX:
@@ -70,13 +70,31 @@ def params_error(p) -> str | None:
             return f"옵션 세트의 옵션은 서로 다른 이름 1~{OPTIONS_MAX}개여야 한다"
         if s["main"] not in s["options"]:
             return "옵션 세트의 주 옵션이 옵션 목록에 없다"
+    if "work" in p:   # 작업 옵션(W2 예순세 번째 PR): 없으면 키가 없다(새 요소는 주 모델에 속한다)
+        w = p["work"]
+        if not isinstance(w, dict) or set(w) != {"set", "option"}:
+            return "doptions.work 는 set·option 만 가진다"
+        if not any(s["name"] == w["set"] and w["option"] in s["options"] for s in sets):
+            return "doptions.work 의 세트·옵션이 목록에 없다"
     return None
 
 
-def params_of(sets) -> dict | None:
-    """저장 params(정규형). 세트가 없으면 None(행이 없다). sets 는 [{name, options, main}] (순서는 그대로)."""
+def params_of(sets, work=None) -> dict | None:
+    """저장 params(정규형). 세트가 없으면 None(행이 없다). sets 는 [{name, options, main}] (순서는 그대로).
+    work 는 작업 옵션 (세트 이름, 옵션 이름) 또는 None(없음 = 새 요소는 주 모델): 없으면 키 자체를 두지 않아 옵션만 쓴 프로젝트의 저장 바이트가 이전과 같다."""
     sets = [{"name": s["name"], "options": list(s["options"]), "main": s["main"]} for s in sets]
-    return {"name": NAME, "sets": sets} if sets else None
+    if not sets:
+        return None
+    out = {"name": NAME, "sets": sets}
+    if work is not None:
+        out["work"] = {"set": work[0], "option": work[1]}
+    return out
+
+
+def work_of(params):
+    """작업 옵션 (세트 이름, 옵션 이름) 또는 None. 행이 없거나 정하지 않았으면 None."""
+    w = params.get("work") if params is not None else None
+    return (w["set"], w["option"]) if w else None
 
 
 def view_key_error(v) -> str | None:
@@ -135,10 +153,24 @@ def enforce(ctx, name: str) -> None:
     if not ctx.effects or name.startswith(("history.", "merge.")):
         return
     touched = {e[1] for e in ctx.effects if e[0] == "pset" and e[2] == PSET}
+    st = ctx.st
+    work = work_of(row_params(st)) if st.do else None   # 작업 옵션(W2 예순세 번째 PR): 없으면(옵션을 쓰지 않은 프로젝트 포함) 새 요소는 주 모델이라 이전과 같다
+    if work is not None and not name.startswith(("dopt.", "phase.")):
+        from dobim_core import phases as PH
+        if PH.stamps(name):   # 새 요소를 처음부터 만드는 커맨드(위상의 생성 위상 표시와 같은 규칙): 복사·분할로 나온 요소는 원본의 속성이 따라오는 대로 둔다
+            ok_kinds = PH.phaseable_kinds()
+            born = [e[1] for e in ctx.effects if e[0] == "el" and e[2] is None and e[3] is not None]
+            for eid in born:
+                r = st.el.get(eid)
+                if r is None or r["kind"] not in ok_kinds or r["kind"] == "foreign":
+                    continue
+                if ctx.eng.ifc.get_psets(eid).get(PSET, {}).get(P_SET) is None:   # 복사해 온 소속이 있으면 그대로 둔다
+                    ctx.set_prop(eid, PSET, P_SET, work[0])
+                    ctx.set_prop(eid, PSET, P_OPTION, work[1])
+                    touched.add(eid)
     if not touched:
         return
     from dobim_core.errors import DobimError
-    st = ctx.st
     sets = sets_of(row_params(st))
     opts = {n: o for n, o, _m in sets}
     for eid in sorted(touched):

@@ -8,7 +8,8 @@
     ("fill", 요소 id, "VG", 색, 다각형)으로 옮긴다. 이 항목은 2D 작도 항목과 같은 모양이라 SVG·PDF·PNG·DXF·시트가 그대로 그린다.
   - 재정의가 없는 요소는 이전처럼 등급 선분으로 남는다(merge_lines 로 다시 합친다).
 재정의 = 범주 재정의(vg[종류]) 위에 걸리는 필터 재정의를 덮는다. 필터는 목록의 위가 우선이다(Revit 의 필터 순서와 같다).
-알려진 한계: 숨긴 요소도 다른 요소의 가림 판정에는 남는다(가림은 요소별 질의가 이미 계산했다). 단면·입면의 문 선분은 벽 선분에 섞여 있어 벽을 따른다.
+알려진 한계: 범주·필터(VG)로 숨긴 요소도 다른 요소의 가림 판정에는 남는다(가림은 요소별 질의가 이미 계산했다). 위상·디자인 옵션이 숨긴 요소는 W2 예순세 번째 PR 부터
+가림·이웃 판정에서 뺀다(drawing.occ_scope). 단면·입면의 문 선분은 벽 선분에 섞여 있어 벽을 따른다.
 모든 함수는 그래프 질의(g.q)라 바뀐 요소·뷰만 다시 계산된다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -138,6 +139,18 @@ def annot_kind(it) -> str:
     return "dim" if it[0] in ("dim", "adim") else (it[0] if it[0] == "tag" else it[2])
 
 
+def shown_scene(g, v):
+    """GUI 가 쓰는 뷰 장면(view.scene·view.pick·geom.snap): scene.view_scene 에서 위상 필터·디자인 옵션이 숨기는 요소의 행을 뺀 것(W2 예순세 번째 PR).
+    내보내기 그림(vg_view)과 같은 판정이다: 주석·작도(dim·tag·draft)와 뷰 단위 그림은 그대로 두고 요소 행만 거른다. 범주 숨김·필터 재정의(VG)는 이전처럼
+    걸지 않는다(원본을 낸다). 숨김 설정이 없거나 숨는 요소가 없으면 view_scene 값을 그대로 돌려준다(이전 경로와 같다)."""
+    sc = g.q(SC.view_scene, v)
+    hid = D._hidden_pred(g, v)
+    if hid is None:
+        return sc
+    out = tuple(t for t in sc if t[0] in K.VG_ANNO_CATS or t[0] == "view" or not hid(t[1]))
+    return sc if len(out) == len(sc) else out
+
+
 def vg_view(g, v, hier=False):
     """재정의를 건 뷰 그림: (선분, 채움, 문자, 재정의 항목, 숨긴 주석 범주, 개수{"hidden", "styled"}) 또는 None(설정 없음).
     hier 이면 비내력벽 절단선을 "cutn" 으로 나눈다(view_lines_hier 와 같은 규칙)."""
@@ -193,4 +206,4 @@ def vg_view(g, v, hier=False):
 
 
 # 뷰를 지우면 뷰에 딸린 질의 노드를 치운다(drawing.forget_views 가 이 집합을 본다)
-D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({view_settings, el_override, vg_view})
+D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({view_settings, el_override, vg_view, shown_scene})
