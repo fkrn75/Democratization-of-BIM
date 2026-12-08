@@ -16,6 +16,8 @@ EXIT_CODES: dict[str, int] = {
     "PHASE_ORDER": 1,      # 철거 위상이 생성 위상보다 앞이다(W2 예순 번째 PR, VIEW-22): details.element·created·demolished, 아무것도 바꾸지 않았다
     "PHASE_UNKNOWN": 1,    # 위상 목록에 없는 위상 이름을 요소·뷰·기준에 쓰려 했다: details.phase·phases
     "PHASE_IN_USE": 1,     # 요소·뷰·새 요소 기준이 쓰는 위상(또는 표시 없는 요소가 쓰는 첫 위상)을 지우려 했다: details.created·demolished·views
+    "DOPT_UNKNOWN": 1,     # 옵션 세트 목록에 없는 세트·옵션 이름을 요소·뷰에 쓰려 했다(W2 예순두 번째 PR, VIEW-23): details.set·option·sets·options
+    "DOPT_IN_USE": 1,      # 요소·뷰·뷰 템플릿이 쓰는 옵션·세트를 지우려 했다: details.elements·views·templates·sample
     "MERGE_CONFLICT": 1,    # 병합 충돌이 남아 합치지 않았다(S8): merge.preview 의 충돌 키로 명시적으로 해결해야 한다
     "FAMILY_INVALID": 1,    # 패밀리 레시피·값이 검증을 통과하지 못했다(S4). details.issues 에 경로·이유·힌트가 있다
     "NOTHING_TO_UNDO": 1,

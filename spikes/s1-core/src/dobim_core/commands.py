@@ -5701,6 +5701,12 @@ def _annot_item(ctx, aid):
     if ctx.g.q(PHV.view_phase, p["view"]) is not None and PHV.annot_hidden(ctx.g, p["view"], aid):
         out["visible"] = False
         out["hidden_by"] = "phase"
+    else:   # 디자인 옵션이 숨기는 요소에 붙은 주석(W2 예순두 번째 PR): 옵션 요소가 숨은 뷰의 주석에만 이 키가 나온다
+        from dobim_core import viewopt as OPV
+        _hid = ctx.g.q(OPV.hidden_set, p["view"])
+        if _hid is not None and OPV.annot_hidden(ctx.g, p["view"], aid, _hid):
+            out["visible"] = False
+            out["hidden_by"] = "design_option"
     flags = ctx.g.q(AN.annot_flags, aid)
     if flags:
         out["warnings"] = list(flags)
@@ -6022,6 +6028,8 @@ class IfcExport(A):
     schema_: Literal["IFC4", "IFC2X3"] = Field("IFC4", alias="schema", description="IFC4(기본, 정본 투영 그대로) 또는 IFC2X3(TC1, 세움터 등 제출용: IFC4 투영을 스키마 변환하고 손실 항목을 losses 로 알린다)")
     seumteo_areas: SeumteoAreas | None = Field(None, description="세움터 제출용 면적 객체(용도구획 A·건축면적 B·대지면적 S)를 IfcSpace + AIS_ 속성으로 더한다"
                                                                  "(값은 area.legal 과 같은 계산). 생략하면 정본 투영 그대로(기존과 같은 바이트)")
+    design_options: Literal["main", "all"] = Field("main", description="디자인 옵션(dopt.*)이 있는 프로젝트에서 무엇을 싣는가: main(기본) = 주 모델과 세트마다 주 옵션의 요소만(주 옵션이 아닌 옵션의 요소는 뺀다), "
+                                                                       "all = 모든 옵션의 요소(왕복·보관용). 주 옵션이 아닌 옵션의 요소가 없으면 어느 쪽이든 출력은 같다")
 
 
 def _target(ctx, raw: str):
@@ -6289,6 +6297,14 @@ def ifc_export(ctx, a: IfcExport):
     ctx.eng.flush_ifc()   # 투영한 요소 수는 프로세스 상태(캐시 유무)에 따라 달라 결과에 넣지 않는다(패리티 C)
     seu = None
     src = ctx.eng.ifc.f
+    dropped = None   # 디자인 옵션(W2 예순두 번째 PR, VIEW-23): 주 옵션이 아닌 옵션의 요소를 뺀 사본. 옵션이 없거나 거를 요소가 없으면 이 길을 타지 않아 출력 바이트 그대로
+    if a.design_options == "main" and ctx.st.do:
+        from dobim_core import dopt_ifc as DOI
+        from dobim_core import dopts as DOP
+        ids = DOI.dropped_ids(DOP.sets_of(DOP.row_params(ctx.st)), DOI.omap_of(ctx.eng.ifc))
+        if ids:
+            src, n_drop = DOI.filtered_copy(src, ids)
+            dropped = {"elements": len(ids), "products": n_drop}
     if a.seumteo_areas is not None:   # 세움터 면적 객체: 정본의 사본에만 더한다(옵션을 끄면 이 길을 타지 않아 출력 바이트 그대로)
         from dobim_core import commands_area as CA
         from dobim_core import seumteo_ifc as SI
@@ -6318,7 +6334,7 @@ def ifc_export(ctx, a: IfcExport):
         out_f = src
     else:
         out_f, remapped = GI.encoded_copy(src)   # 무효한 GlobalId 가 없으면 정본 투영을 그대로 쓴다(출력 바이트 이전과 같다)
-        writer = ctx.eng.ifc.write if not remapped else out_f.write
+        writer = ctx.eng.ifc.write if not (remapped or dropped) else out_f.write   # 옵션 요소를 뺀 사본이면 그 사본을 쓴다
         out_f = out_f if remapped else None
     if seu is not None:   # 내보낼 파일을 저장소 krules 세움터 검사(면적 객체 4종)로 다시 본다
         try:
@@ -6334,6 +6350,9 @@ def ifc_export(ctx, a: IfcExport):
     out = {"path": p.name, "bytes": p.stat().st_size, "rev": ctx.eng.rev, "snapshot": snap}
     if ctx.st.by_kind.get("cadlink"):   # CAD 링크(W2 마흔일곱 번째 PR, IO-11): 링크 정의는 DoBIM_Defs 로 왕복하지만 CAD 선은 IFC 도형이 아니다. 링크가 없으면 응답은 이전과 같다
         ctx.warn(f"CAD 링크 {len(ctx.st.by_kind['cadlink'])}개의 선은 IFC 에 싣지 않았다(IFC 에 대응하는 표현이 없다): 링크 정의(경로·해시·단위·정렬·층)만 DoBIM_Defs 로 왕복한다")
+    if dropped is not None:   # 주 옵션이 아닌 옵션의 요소를 뺐을 때만 나오는 키(옵션을 쓰지 않았거나 모두 싣는 내보내기의 응답은 이전과 같다)
+        out["design_options"] = dropped
+        ctx.warn(f"디자인 옵션: 주 옵션이 아닌 옵션의 요소 {dropped['elements']}개(IFC 제품 {dropped['products']}개)는 싣지 않았다. 모든 옵션을 싣고 왕복하려면 design_options=all 을 주세요")
     if remapped:   # 무효한 GlobalId 가 없으면 응답은 이전과 같다(있으면 경고 한 줄만 더한다: 응답 키는 그대로)
         ctx.warn(f"첫 글자가 0~3 이 아닌 id {remapped}개는 IFC GlobalId 로 무효라 파일에서는 유효한 값으로 바꿔 썼다. 원래 id 는 IfcProject 의 "
                  f"{GI.IDMAP_PSET} 에 있고 ifc.import 가 되돌린다. 새 요소 id 는 첫 글자를 0~3 으로 쓰세요")
@@ -6559,3 +6578,4 @@ from dobim_core import commands_catalog  # noqa: E402,F401   패밀리 유형 �
 from dobim_core import commands_ftype  # noqa: E402,F401   패밀리 유형 이름 바꾸기·삭제(W2 마흔아홉 번째 PR)
 from dobim_core import commands_cad  # noqa: E402,F401   DXF 가져오기·링크 CAD(W2 마흔일곱 번째 PR, IO-11)
 from dobim_core import commands_phase  # noqa: E402,F401   위상(단계) 기초(W2 예순 번째 PR, VIEW-22)
+from dobim_core import commands_dopt  # noqa: E402,F401   디자인 옵션 기초(W2 예순두 번째 PR, VIEW-23)

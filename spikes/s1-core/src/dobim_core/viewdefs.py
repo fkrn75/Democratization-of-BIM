@@ -21,11 +21,11 @@ from dobim_core import dimcons as DC
 from dobim_core import kinds as K
 from dobim_core.family.recipe import FamilyError, load_json_text
 
-DEF_KINDS = ("view", "dim", "tag", "sheet", "grid", "dlayer", "draft", "revision", "keynote", "vtemplate", "pparam", "larea", "opening", "matdef", "walltype", "rooftype", "mgtype", "mgroup", "assembly", "railtype", "beamtype", "fndtype", "wallsweep", "refplane", "modelline", "modeltext", "borg", "gparam", "keysched", "dctype", "punits", "guidegrid", "pcoords", "cadlink", "phases")   # 정의를 IFC 에 싣는 종류(kinds.NON_IFC_KINDS 와 같은 집합)
+DEF_KINDS = ("view", "dim", "tag", "sheet", "grid", "dlayer", "draft", "revision", "keynote", "vtemplate", "pparam", "larea", "opening", "matdef", "walltype", "rooftype", "mgtype", "mgroup", "assembly", "railtype", "beamtype", "fndtype", "wallsweep", "refplane", "modelline", "modeltext", "borg", "gparam", "keysched", "dctype", "punits", "guidegrid", "pcoords", "cadlink", "phases", "doptions")   # 정의를 IFC 에 싣는 종류(kinds.NON_IFC_KINDS 와 같은 집합)
 FAMILY_ID = {"view": "view.basic", "dim": "annot.dim", "tag": "annot.tag", "sheet": "sheet.basic", "grid": "grid.basic",
              "dlayer": "draft.layer", "draft": "draft.basic", "revision": "revision.basic", "keynote": "keynote.basic",
              "vtemplate": "view.template", "pparam": "project.param", "larea": "area.legal", "opening": "opening.void", "matdef": "material.def", "walltype": "wall.type", "rooftype": "roof.type",
-             "mgtype": "group.type", "mgroup": "group.model", "assembly": "assembly.basic", "railtype": "railing.type", "beamtype": "beam.type", "fndtype": "foundation.type", "wallsweep": "wall.sweep", "refplane": "ref.plane", "modelline": "model.line", "modeltext": "model.text", "borg": "browser.org", "gparam": "global.param", "keysched": "key.schedule", "dctype": "detail.component", "punits": "project.units", "guidegrid": "guide.grid", "pcoords": "project.coords", "cadlink": "cad.link", "phases": "project.phases"}   # 커맨드가 만드는 행의 family_id
+             "mgtype": "group.type", "mgroup": "group.model", "assembly": "assembly.basic", "railtype": "railing.type", "beamtype": "beam.type", "fndtype": "foundation.type", "wallsweep": "wall.sweep", "refplane": "ref.plane", "modelline": "model.line", "modeltext": "model.text", "borg": "browser.org", "gparam": "global.param", "keysched": "key.schedule", "dctype": "detail.component", "punits": "project.units", "guidegrid": "guide.grid", "pcoords": "project.coords", "cadlink": "cad.link", "phases": "project.phases", "doptions": "project.doptions"}   # 커맨드가 만드는 행의 family_id
 DEFS_PSET = "DoBIM_Defs"                                                # IfcProject 의 예약 속성셋 이름
 MAX_DEF_CHARS = 16 * 1024                                               # 정의 하나의 텍스트 상한(정상 정의는 1KB 안팎)
 MAX_DEFS = 100_000                                                      # 한 파일에서 읽는 정의 수 상한(넘으면 나머지는 읽지 않고 경고)
@@ -184,7 +184,7 @@ def parse_def(eid: str, text) -> dict:
     try:
         if not _name_ok(params["name"]) or (kind == "sheet" and not all(_name_ok(params[k]) for k in ("project_name", "sheet_name", "sheet_number", "client", "office"))):
             raise ValueError("이름에 짝 없는 서로게이트가 있다")
-        if kind in ("view", "vtemplate") and not all(_strs_ok(params.get(k)) for k in ("vg", "filters", "subdiscipline", "view_group", "phase")):   # 가시성·필터(W1 1-C)·뷰 분류 글(W2 서른여섯 번째 PR)
+        if kind in ("view", "vtemplate") and not all(_strs_ok(params.get(k)) for k in ("vg", "filters", "subdiscipline", "view_group", "phase", "design_options")):   # 가시성·필터(W1 1-C)·뷰 분류 글(W2 서른여섯 번째 PR)
             raise ValueError("가시성·필터 글에 짝 없는 서로게이트가 있다")
         if kind == "vtemplate":   # 뷰 템플릿(W1 1-C): 값 범위는 kinds 의 파라미터 검사가 커맨드 범위로 본다
             pass
@@ -195,6 +195,9 @@ def parse_def(eid: str, text) -> dict:
         elif kind == "phases":   # 위상 목록(W2 예순 번째 PR, VIEW-22): 값 범위·정규형은 kinds 의 파라미터 검사(phases.params_error)가 커맨드 범위로 본다. 이름의 짝 없는 서로게이트만 막고, 고정 id 인지는 되살릴 때 foreign 이 본다
             if not _strs_ok(params["names"]):
                 raise ValueError("위상 이름에 짝 없는 서로게이트가 있다")
+        elif kind == "doptions":   # 디자인 옵션 세트 목록(W2 예순두 번째 PR, VIEW-23): 값 범위·정규형은 kinds 의 파라미터 검사(dopts.params_error)가 커맨드 범위로 본다. 세트·옵션 이름의 짝 없는 서로게이트만 막고, 고정 id 인지는 되살릴 때 foreign 이 본다
+            if not _strs_ok(params["sets"]):
+                raise ValueError("옵션 세트·옵션 이름에 짝 없는 서로게이트가 있다")
         elif kind == "punits":   # 프로젝트 단위(W2 마흔한 번째 PR, DATA-07): 값 범위·정규형은 kinds 의 파라미터 검사(punits.params_error)가 커맨드 범위로 본다. 고정 id 인지는 되살릴 때 foreign 이 본다
             pass
         elif kind == "pcoords":   # 공유 좌표(W2 마흔다섯 번째 PR, COL-06): 값 범위·정규형은 kinds 의 파라미터 검사(coords.params_error)가 커맨드 범위로 본다. 고정 id 인지는 되살릴 때 foreign 이 본다

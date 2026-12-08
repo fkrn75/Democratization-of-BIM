@@ -1154,6 +1154,10 @@ def view_annots(g, v):
     from dobim_core import viewphase as PHV   # 뷰에 위상 설정이 있으면 위상 필터가 숨기는 요소에 붙은 주석은 그리지 않는다(W2 예순한 번째 PR). 설정이 없는 뷰는 아래 이전 경로 그대로다
     if g.q(PHV.view_phase, v) is not None:
         ids = [a for a in ids if not PHV.annot_hidden(g, v, a)]
+    from dobim_core import viewopt as OPV   # 디자인 옵션이 숨기는 요소에 붙은 주석도 그리지 않는다(W2 예순두 번째 PR, 위상 거르기와 같은 길). 숨길 요소가 없는 뷰는 이전 경로 그대로다
+    hid = g.q(OPV.hidden_set, v)
+    if hid is not None:
+        ids = [a for a in ids if not OPV.annot_hidden(g, v, a, hid)]
     return tuple(it for it in (g.q(annot_draw, a) for a in ids if Q.el(g, a) is None or Q.el(g, a)["kind"] in ("dim", "tag"))
                  if it is not None)   # 같은 관계로 뷰에 속한 2D 작도 요소(draft, 27단계)는 drafting.view_drafts 가 그린다
 
