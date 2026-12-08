@@ -5459,24 +5459,49 @@ def _sec_elev_dims(g, e, cfg):
     return [d for d in out if d is not None]
 
 
+def _hidden_pred(g, v):
+    """뷰에서 위상 필터나 디자인 옵션이 숨기는 요소가 있으면 '요소 id -> 숨는가' 함수, 없으면 None(W2 예순두 번째 PR). 뷰가 요소에서 자동으로 만드는 치수·문자(계단·승강기
+    dims)가 숨은 요소를 참조하면 그리지 않게 한다. 위상·옵션을 쓰지 않은 뷰는 None 이라 이전 경로 그대로다. 호출한 질의의 의존으로 기록된다."""
+    from dobim_core import viewopt as OPV   # 지연 import: 이 모듈들이 drawing 을 import 한다
+    from dobim_core import viewphase as PHV
+    ho = g.q(OPV.hidden_set, v)
+    if ho is None and g.q(PHV.view_phase, v) is None:
+        return None
+
+    def hid(e):
+        if ho is not None and e in ho:
+            return True
+        o = PHV.override_of(g, v, e)
+        return o is not None and not o[0]
+    return hid
+
+
 def view_dims(g, v):
-    """dims 옵션을 켠 평면·단면 뷰의 계단·승강기 치수 항목들(annot 의 "dim" 항목과 같은 모양). 옵션이 없으면 빈 값. crop 이 있으면 그 사각형과 겹치는 요소만."""
+    """dims 옵션을 켠 평면·단면 뷰의 계단·승강기 치수 항목들(annot 의 "dim" 항목과 같은 모양). 옵션이 없으면 빈 값. crop 이 있으면 그 사각형과 겹치는 요소만.
+    위상 필터·디자인 옵션이 숨기는 계단·승강기·난간의 치수는 그리지 않는다(W2 예순두 번째 PR)."""
     cfg = g.q(view_cfg, v)
     opts = g.q(view_opts, v)
     if cfg is None or "dims" not in opts or cfg[0] not in ("plan", "sec"):
         return ()
     crop = opts.get("crop")
     plan = cfg[0] == "plan"
+    hid = _hidden_pred(g, v)
     out = []
     for s in g.q(scope_stairs, v):
+        if hid is not None and hid(s):
+            continue
         if _hits(detail_extent(g, s, "plan" if plan else "sec", None if plan else cfg), crop):
             out.extend(_plan_stair_dims(g, s, cfg) if plan else _sec_stair_dims(g, s, cfg))
     for e in g.q(scope_elevators, v):
+        if hid is not None and hid(e):
+            continue
         if _hits(detail_extent(g, e, "plan" if plan else "sec", None if plan else cfg), crop):
             out.extend(_plan_elev_dims(g, e, cfg) if plan else _sec_elev_dims(g, e, cfg))
     if not plan:
         seen = set()   # 계단 양옆 난간처럼 단면에서 같은 자리·같은 높이로 겹치는 난간 치수는 하나만 단다
         for r in g.q(scope_railings, v):
+            if hid is not None and hid(r):
+                continue
             info = g.q(railing_info, r)
             if info is None:
                 continue
@@ -5497,8 +5522,11 @@ def view_dim_labels(g, v):
     crop = opts.get("crop")
     plan = cfg[0] == "plan"
     sc = cfg[4] if plan else cfg[10]
+    hid = _hidden_pred(g, v)   # 숨은 계단의 단수·층참 문자도 그리지 않는다(W2 예순두 번째 PR)
     out = []
     for s in g.q(scope_stairs, v):
+        if hid is not None and hid(s):
+            continue
         info = g.q(stair_info, s)
         if not _hits(detail_extent(g, s, "plan" if plan else "sec", None if plan else cfg), crop):
             continue
