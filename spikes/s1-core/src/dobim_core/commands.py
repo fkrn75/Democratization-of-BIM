@@ -5697,6 +5697,10 @@ def _annot_item(ctx, aid):
             out["layout"] = {"off": p["off"], **{k: p[k] for k in ("leader", "side", "pin") if k in p}}
         if st[1] == "ok" and ctx.g.q(AN.view_type, p["view"]) in AN.SECTION_VIEW_TYPES and ctx.g.q(AN.tag_view_anchor, p["view"], p["target"]) is None:
             out["visible"] = False   # 단면·입면 뷰에 대상이 보이지 않아 그리지 않는 태그(W2 스물일곱 번째 PR). 평면 뷰·보이는 태그는 이 키가 없다
+    from dobim_core import viewphase as PHV   # 위상 필터가 숨기는 요소에 붙은 주석은 그리지 않는다(W2 예순한 번째 PR): 위상 설정이 있는 뷰의 주석에만 이 키가 나온다
+    if ctx.g.q(PHV.view_phase, p["view"]) is not None and PHV.annot_hidden(ctx.g, p["view"], aid):
+        out["visible"] = False
+        out["hidden_by"] = "phase"
     flags = ctx.g.q(AN.annot_flags, aid)
     if flags:
         out["warnings"] = list(flags)

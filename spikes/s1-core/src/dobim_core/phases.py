@@ -126,6 +126,15 @@ def view_index(names, name) -> int:
     return names.index(name) if isinstance(name, str) and name in names else len(names) - 1
 
 
+VIEW_KEYS = ("phase", "phase_filter")   # 뷰·뷰 템플릿의 위상 키(둘 다 선택). 템플릿이 가진 키는 따르는 뷰의 값을 이긴다(baseline.md 120절)
+
+
+def view_keys(p, tp=None) -> tuple:
+    """뷰 params(p) 와 그 뷰가 따르는 템플릿 params(tp, 없으면 None) -> 지금 적용되는 (위상 이름, 위상 필터) 각각 없으면 None.
+    템플릿이 가진 키는 템플릿 값이고(뷰 자신의 값은 무시) 템플릿에 없는 키는 뷰 자신의 값이다: 위상 키가 없는 템플릿(이전 템플릿 전부)은 뷰 설정에 아무 영향이 없다."""
+    return tuple((tp[k] if tp is not None and k in tp else p.get(k)) for k in VIEW_KEYS)
+
+
 def classify(c: int, d, v: int) -> str:
     """생성 번호 c·철거 번호 d(없으면 None)·뷰 위상 번호 v -> 상태(모듈 설명의 표)."""
     if c > v:
@@ -154,7 +163,8 @@ def new_target(st) -> tuple:
         if wv is not None:
             vr = st.el.get(wv)
             if vr is not None and vr["kind"] == "view":
-                n = vr["params"].get("phase")
+                tr = st.el.get(vr["params"].get("template"))   # 템플릿이 뷰 위상을 정하면 그 값이다(120절)
+                n = view_keys(vr["params"], tr["params"] if tr is not None and tr["kind"] == "vtemplate" else None)[0]
                 return (n, "view") if n in names else (names[-1], "view")
         wp = p.get("work_phase")
         if wp in names:
