@@ -804,7 +804,7 @@ def _nbr_index(g, bbfn, v):
     """뷰 하나의 벽 경계 상자 격자 색인(과업 ⑤ 성능: 이웃 판정이 벽 수의 제곱으로 늘던 것을 칸 조회로 줄인다).
     값: (범위 벽들(scope_walls 순서), 경계 상자들, {칸: (번호, ...)}, {벽: 번호}, 칸이 너무 많은 상자 번호들).
     상자는 자기가 걸친 칸마다 들어간다. 두 상자가 NBR_PAD 여유로 겹치면 공통 점이 있고 그 점의 칸을 둘 다 가지므로 후보에서 빠지지 않는다."""
-    walls = g.q(scope_walls, v)
+    walls = g.q(occ_scope, v, "walls")
     boxes, cells, big = [], {}, []
     for i, o in enumerate(walls):
         bb = g.q(bbfn, v, o)
@@ -1158,18 +1158,18 @@ def vfam_nbr_pieces(g, v, e):
     if me is None:
         return ()
     occ = []
-    for w in g.q(scope_walls, v):
+    for w in g.q(occ_scope, v, "walls"):
         bb = g.q(vbbox, v, w)
         if bb is not None and bb[0] <= me[2] + NBR_PAD and me[0] <= bb[2] + NBR_PAD and bb[1] <= me[3] + NBR_PAD and me[1] <= bb[3] + NBR_PAD:
             occ.extend(g.q(vpieces, v, w))
-    for o in g.q(scope_fams, v):
+    for o in g.q(occ_scope, v, "fams"):
         if o != e:
             occ.extend(g.q(_fam_vpieces, v, o))
-    for sl in g.q(scope_slabs, v):
+    for sl in g.q(occ_scope, v, "slabs"):
         occ.extend(g.q(_slab_vpieces, v, sl))
-    for st in g.q(scope_stairs, v):
+    for st in g.q(occ_scope, v, "stairs"):
         occ.extend(g.q(_stair_vpieces, v, st))
-    for rf in g.q(scope_roofs, v):   # 경사 지붕 판이 앞에 있으면 기둥 윗선 같은 선을 가린다
+    for rf in g.q(occ_scope, v, "roofs"):   # 경사 지붕 판이 앞에 있으면 기둥 윗선 같은 선을 가린다
         occ.extend(g.q(_roof_solid_vpieces, v, rf))
     return tuple(occ)
 
@@ -1855,7 +1855,7 @@ def slab_nbr_walls(g, v, s):
     me = g.q(slab_vbbox, v, s)
     if me is None:
         return ()
-    return tuple(w for w in g.q(scope_walls, v) if (bb := g.q(vbbox, v, w)) is not None and _bb_hit(me, bb))
+    return tuple(w for w in g.q(occ_scope, v, "walls") if (bb := g.q(vbbox, v, w)) is not None and _bb_hit(me, bb))
 
 
 def slab_lines(g, v, s):
@@ -1874,14 +1874,14 @@ def slab_lines(g, v, s):
     occ = mine[:]
     for w in nb:
         occ.extend(g.q(vpieces, v, w))
-    for o in g.q(scope_slabs, v):
+    for o in g.q(occ_scope, v, "slabs"):
         if o != s:
             occ.extend(g.q(_slab_vpieces, v, o))
-    for st in g.q(scope_stairs, v):
+    for st in g.q(occ_scope, v, "stairs"):
         occ.extend(g.q(_stair_vpieces, v, st))
-    for fe in g.q(scope_fams, v):
+    for fe in g.q(occ_scope, v, "fams"):
         occ.extend(g.q(_fam_vpieces, v, fe))
-    for rf in g.q(scope_roofs, v):
+    for rf in g.q(occ_scope, v, "roofs"):
         occ.extend(g.q(_roof_solid_vpieces, v, rf))
     lines = []
     fo = g.q(_fview, v)   # 외래 요소가 저작 선을 가린다(IO-04 4차). 뷰에 외래 요소가 없으면 None 이라 값은 이전과 같다
@@ -2363,7 +2363,7 @@ def stair_nbr_walls(g, v, s):
     me = g.q(stair_vbbox, v, s)
     if me is None:
         return ()
-    return tuple(w for w in g.q(scope_walls, v) if (bb := g.q(vbbox, v, w)) is not None and _bb_hit(me, bb))
+    return tuple(w for w in g.q(occ_scope, v, "walls") if (bb := g.q(vbbox, v, w)) is not None and _bb_hit(me, bb))
 
 
 def stair_lines(g, v, s):
@@ -2382,14 +2382,14 @@ def stair_lines(g, v, s):
     occ = mine[:]
     for w in nb:
         occ.extend(g.q(vpieces, v, w))
-    for o in g.q(scope_stairs, v):
+    for o in g.q(occ_scope, v, "stairs"):
         if o != s:
             occ.extend(g.q(_stair_vpieces, v, o))
-    for sl in g.q(scope_slabs, v):
+    for sl in g.q(occ_scope, v, "slabs"):
         occ.extend(g.q(_slab_vpieces, v, sl))
-    for fe in g.q(scope_fams, v):
+    for fe in g.q(occ_scope, v, "fams"):
         occ.extend(g.q(_fam_vpieces, v, fe))
-    for rf in g.q(scope_roofs, v):
+    for rf in g.q(occ_scope, v, "roofs"):
         occ.extend(g.q(_roof_solid_vpieces, v, rf))
     lines = []
     fo = g.q(_fview, v)   # 외래 요소가 저작 선을 가린다(IO-04 4차). 뷰에 외래 요소가 없으면 None 이라 값은 이전과 같다
@@ -2402,8 +2402,8 @@ def stair_lines(g, v, s):
         rects = g.q(stair_cut_rects, v, s)
         if rects:
             others = [(w, q) for w in nb for q in g.q(vcut_rects, v, w)]
-            others += [(sl, q) for sl in g.q(scope_slabs, v) for q in g.q(slab_cut_rects, v, sl)]
-            others += [(o, q) for o in g.q(scope_stairs, v) if o != s for q in g.q(stair_cut_rects, v, o)]
+            others += [(sl, q) for sl in g.q(occ_scope, v, "slabs") for q in g.q(slab_cut_rects, v, sl)]
+            others += [(o, q) for o in g.q(occ_scope, v, "stairs") if o != s for q in g.q(stair_cut_rects, v, o)]
             lines += [("cut", a[0], a[1], b[0], b[1]) for a, b in outline_edges(list(rects), others, s)]
     return tuple(lines)
 
@@ -2495,15 +2495,15 @@ def railing_lines(g, v, r):
         raw.append((top[i], top[i + 1]))
     raw.extend(posts)
     occ = []
-    for w in g.q(scope_walls, v):
+    for w in g.q(occ_scope, v, "walls"):
         occ.extend(g.q(vpieces, v, w))
-    for sl in g.q(scope_slabs, v):
+    for sl in g.q(occ_scope, v, "slabs"):
         occ.extend(g.q(_slab_vpieces, v, sl))
-    for st in g.q(scope_stairs, v):
+    for st in g.q(occ_scope, v, "stairs"):
         occ.extend(g.q(_stair_vpieces, v, st))
-    for fe in g.q(scope_fams, v):
+    for fe in g.q(occ_scope, v, "fams"):
         occ.extend(g.q(_fam_vpieces, v, fe))
-    for rf in g.q(scope_roofs, v):
+    for rf in g.q(occ_scope, v, "roofs"):
         occ.extend(g.q(_roof_solid_vpieces, v, rf))
     lines = []
     fo = g.q(_fview, v)   # 외래 요소가 저작 선을 가린다(IO-04 4차). 뷰에 외래 요소가 없으면 None 이라 값은 이전과 같다
@@ -2652,15 +2652,15 @@ def elevator_lines(g, v, e):
     if rot is not None:   # 회전한 승강기: 로컬 모서리를 샤프트 가운데로 돌린다
         raw = [((*K.rot_pt(rot, a[0], a[1]), a[2]), (*K.rot_pt(rot, b[0], b[1]), b[2])) for a, b in raw]
     occ = []
-    for w in g.q(scope_walls, v):
+    for w in g.q(occ_scope, v, "walls"):
         occ.extend(g.q(vpieces, v, w))
-    for sl in g.q(scope_slabs, v):
+    for sl in g.q(occ_scope, v, "slabs"):
         occ.extend(g.q(_slab_vpieces, v, sl))
-    for st in g.q(scope_stairs, v):
+    for st in g.q(occ_scope, v, "stairs"):
         occ.extend(g.q(_stair_vpieces, v, st))
-    for fe in g.q(scope_fams, v):
+    for fe in g.q(occ_scope, v, "fams"):
         occ.extend(g.q(_fam_vpieces, v, fe))
-    for rf in g.q(scope_roofs, v):   # 경사 지붕 밑에 든 샤프트 선은 지붕이 가린다(없으면 이 반복은 비어 있다)
+    for rf in g.q(occ_scope, v, "roofs"):   # 경사 지붕 밑에 든 샤프트 선은 지붕이 가린다(없으면 이 반복은 비어 있다)
         occ.extend(g.q(_roof_vpieces, v, rf))
     lines = []
     fo = g.q(_fview, v)   # 외래 요소가 저작 선을 가린다(IO-04 4차). 뷰에 외래 요소가 없으면 None 이라 값은 이전과 같다
@@ -3190,15 +3190,15 @@ def roof_lines(g, v, r):
         return tuple(out)
     mine = list(g.q(_roof_vpieces, v, r))
     occ = mine[:]
-    for w in g.q(scope_walls, v):
+    for w in g.q(occ_scope, v, "walls"):
         occ.extend(g.q(vpieces, v, w))
-    for sl in g.q(scope_slabs, v):
+    for sl in g.q(occ_scope, v, "slabs"):
         occ.extend(g.q(_slab_vpieces, v, sl))
-    for st in g.q(scope_stairs, v):
+    for st in g.q(occ_scope, v, "stairs"):
         occ.extend(g.q(_stair_vpieces, v, st))
-    for fe in g.q(scope_fams, v):
+    for fe in g.q(occ_scope, v, "fams"):
         occ.extend(g.q(_fam_vpieces, v, fe))
-    for o in g.q(scope_roofs, v):
+    for o in g.q(occ_scope, v, "roofs"):
         if o != r:
             occ.extend(g.q(_roof_vpieces, v, o))
     lines = []
@@ -3219,7 +3219,7 @@ def roof_lines(g, v, r):
     if cfg[9]:
         rects = g.q(roof_cut_rects, v, r)
         if rects:
-            others = [(w, q) for w in g.q(scope_walls, v) for q in g.q(vcut_rects, v, w)]
+            others = [(w, q) for w in g.q(occ_scope, v, "walls") for q in g.q(vcut_rects, v, w)]
             lines += [("cut", a[0], a[1], b[0], b[1]) for a, b in outline_edges(list(rects), others, r)]
     return tuple(lines)
 
@@ -3505,11 +3505,11 @@ def elev_finish(g, v, w):
     if not isinstance(mat, str) or not mat.strip() or not pieces:
         return ((), ())
     occ = _wall_occluders(g, v, w)
-    for fe in g.q(scope_fams, v):
+    for fe in g.q(occ_scope, v, "fams"):
         occ.extend(g.q(_fam_vpieces, v, fe))
-    for sl in g.q(scope_slabs, v):
+    for sl in g.q(occ_scope, v, "slabs"):
         occ.extend(g.q(_slab_vpieces, v, sl))
-    for st in g.q(scope_stairs, v):
+    for st in g.q(occ_scope, v, "stairs"):
         occ.extend(g.q(_stair_vpieces, v, st))
     fo = g.q(_fview, v)   # 외래 요소가 저작 선을 가린다(IO-04 4차). 뷰에 외래 요소가 없으면 None 이라 값은 이전과 같다
     step = HATCH_STEP * cfg[10]
@@ -3830,11 +3830,11 @@ def space_ceiling_lines(g, v, sp):
 def _view_occluders(g, v, w):
     """벽 w 의 면 위 선을 가릴 수 있는 것들: 벽 조각(+이음매) + 기둥·슬래브·계단 조각(vwall_lines 와 같다)."""
     occ = _wall_occluders(g, v, w)
-    for fe in g.q(scope_fams, v):
+    for fe in g.q(occ_scope, v, "fams"):
         occ.extend(g.q(_fam_vpieces, v, fe))
-    for sl in g.q(scope_slabs, v):
+    for sl in g.q(occ_scope, v, "slabs"):
         occ.extend(g.q(_slab_vpieces, v, sl))
-    for st in g.q(scope_stairs, v):
+    for st in g.q(occ_scope, v, "stairs"):
         occ.extend(g.q(_stair_vpieces, v, st))
     return occ
 
@@ -3889,18 +3889,18 @@ def view_detail_lines(g, v):
     elif cfg[0] == "sec":
         if cfg[10] > DETAIL_SCALE:
             return ()
-        for w in g.q(scope_walls, v):
+        for w in g.q(occ_scope, v, "walls"):
             segs.extend(g.q(vwall_detail, v, w))
-        for sl in g.q(scope_slabs, v):
+        for sl in g.q(occ_scope, v, "slabs"):
             segs.extend(g.q(slab_detail_lines, v, sl))
-        for rf in g.q(scope_roofs, v):   # 지붕 층 구성(W2 여덟 번째 PR): 없으면 아무것도 더하지 않는다
+        for rf in g.q(occ_scope, v, "roofs"):   # 지붕 층 구성(W2 여덟 번째 PR): 없으면 아무것도 더하지 않는다
             segs.extend(g.q(roof_detail_lines, v, rf))
         for sp in g.q(all_spaces):
             segs.extend(g.q(space_ceiling_lines, v, sp))
     else:
         if cfg[10] > DETAIL_SCALE:
             return ()
-        for w in g.q(scope_walls, v):
+        for w in g.q(occ_scope, v, "walls"):
             segs.extend(g.q(vwin_detail, v, w))
     return _crop_if(g, v, merge_lines(segs))
 
@@ -4237,19 +4237,19 @@ def _other_occ_boxes(g, v):
     """벽이 아닌 가림 조각(기둥 등 패밀리, 슬래브, 계단, 경사 지붕 판)과 경계 값, 앞(w 최소)부터. 벽마다 다시 재지 않도록 뷰에 하나만 둔다(과업 ⑤).
     조각 목록은 vwall_lines 가 예전에 벽마다 모으던 것과 같다."""
     occ = []
-    for fe in g.q(scope_fams, v):
+    for fe in g.q(occ_scope, v, "fams"):
         occ.extend(g.q(_fam_vpieces, v, fe))
-    for sl in g.q(scope_slabs, v):
+    for sl in g.q(occ_scope, v, "slabs"):
         occ.extend(g.q(_slab_vpieces, v, sl))
-    for st in g.q(scope_stairs, v):
+    for st in g.q(occ_scope, v, "stairs"):
         occ.extend(g.q(_stair_vpieces, v, st))
-    for rf in g.q(scope_roofs, v):
+    for rf in g.q(occ_scope, v, "roofs"):
         occ.extend(g.q(_roof_solid_vpieces, v, rf))
-    for cw in g.q(scope_curtains, v):   # 커튼월의 불투명·문 패널(W2 ARC-22): 없으면 조각은 이전과 같다
+    for cw in g.q(occ_scope, v, "curtains"):   # 커튼월의 불투명·문 패널(W2 ARC-22): 없으면 조각은 이전과 같다
         occ.extend(g.q(curtain_vpieces, v, cw))
-    for bm in g.q(scope_beams, v):   # 구조 보(W2 열다섯 번째 PR): 없으면 조각은 이전과 같다
+    for bm in g.q(occ_scope, v, "beams"):   # 구조 보(W2 열다섯 번째 PR): 없으면 조각은 이전과 같다
         occ.extend(g.q(_beam_vpieces, v, bm))
-    for fd in g.q(scope_found, v):   # 구조 기초(W2 스물아홉 번째 PR): 없으면 조각은 이전과 같다
+    for fd in g.q(occ_scope, v, "found"):   # 구조 기초(W2 스물아홉 번째 PR): 없으면 조각은 이전과 같다
         occ.extend(g.q(_found_vpieces, v, fd))
     return tuple(sorted(_occ_boxed(occ), key=_W_KEY))
 
@@ -4289,7 +4289,7 @@ def vwall_lines(g, v, w):
     front, nb_occ = g.q(vnbrs_front, v, w)
     # 가림 조각: 벽(자기 + 앞쪽 이웃)은 경계 값과 함께 캐시한 _wall_occ_boxes(= _wall_occluders 와 같은 조각), 그 밖의 요소는 아래 목록(과업 ⑤)
     wall_boxes = [b for x in (w,) + front for b in g.q(_wall_occ_boxes, v, x)]
-    sls = g.q(scope_slabs, v)
+    sls = g.q(occ_scope, v, "slabs")
     other = g.q(_other_occ_boxes, v)                    # 기둥·슬래브·계단·경사 지붕 판이 앞에 있으면 벽 선을 가린다
     solid = _solid_wall_occ(g, v, w)                    # 돌출·판 솔리드(부벽 등)가 앞에 있으면 벽 선을 가린다(18단계)
     occ = [b[5] for b in other] + list(solid)
@@ -4327,7 +4327,7 @@ def vwall_lines(g, v, w):
             nb = g.q(vnbrs, v, w)
             others = [(o, q) for o in nb for q in g.q(vcut_rects, v, o)]
             others += [(sl, q) for sl in sls for q in g.q(slab_cut_rects, v, sl)]   # 벽과 슬래브가 맞닿은 이음매 선을 지운다
-            others += [(st, q) for st in g.q(scope_stairs, v) for q in g.q(stair_cut_rects, v, st)]   # 계단도 같다
+            others += [(st, q) for st in g.q(occ_scope, v, "stairs") for q in g.q(stair_cut_rects, v, st)]   # 계단도 같다
             lines += [("cut", a[0], a[1], b[0], b[1]) for a, b in outline_edges(list(mine), others, w)]
     return tuple(lines)
 
@@ -4360,15 +4360,34 @@ def all_sites(g):
 
 def building_polys(g):
     """건물이 차지하는 평면 다각형들(모든 레벨의 그리는 벽 윤곽 + 저작 슬래브 경계), 모두 반시계. 레벨은 구분하지 않는다(배치도는 건물 전체의 외곽)."""
+    return _footprints(g, None)
+
+
+def _footprints(g, hid):
+    """building_polys 의 계산. hid 가 있으면(요소 id -> 숨는가) 숨는 벽·슬래브를 뺀다(배치도가 위상·옵션을 따른다, W2 예순세 번째 PR). None 이면 이전과 같다."""
     out = []
     for w in g.q(all_walls):
+        if hid is not None and hid(w):
+            continue
         x, y, c, s, _ = g.q(Q.wall_frame, w)
         out.append(tuple((x + u * c - v * s, y + u * s + v * c) for u, v in g.q(Q.wall_footprint, w)))
     for sl in g.q(all_slabs):
         if Q.el(g, sl)["params"].get("use") == "pad":   # 건물 패드(W2 서른다섯 번째 PR)는 지형이라 건물 외곽에 들지 않는다
             continue
+        if hid is not None and hid(sl):
+            continue
         out.append(g.q(slab_info, sl)[2])
     return tuple(out)
+
+
+def building_polys_in(g, v):
+    """뷰 v 의 건물 다각형: building_polys 에서 v 의 위상 필터·디자인 옵션이 숨기는 벽·슬래브를 뺀 것. 숨김 설정이 없는 뷰에서는 부르지 않는다(site_dims·site_lines 가 가른다)."""
+    return _footprints(g, _hidden_pred(g, v))
+
+
+def building_outline_in(g, v):
+    """building_outline 의 뷰 v 판(숨는 벽·슬래브를 뺀 건물 다각형의 바깥 선분)."""
+    return outline_of(g.q(building_polys_in, v))
 
 
 def _hit_ts(a, b, c, d):
@@ -4649,8 +4668,16 @@ def _north_symbol(boxes, scale, north):
 def site_setbacks(g, s):
     """대지 경계 변마다 건물까지의 이격: ((변 번호, 거리, 경계 위 발, 건물 꼭짓점), ...). 변에 수직으로 내린 발이 변 안에 드는 건물 꼭짓점 중 가장 가까운 것.
     거리는 경계 안쪽이 양수(건물이 경계를 넘으면 음수). 건물이 없으면 비어 있다."""
+    return _setbacks(g, s, g.q(building_polys))
+
+
+def site_setbacks_in(g, v, s):
+    """site_setbacks 의 뷰 v 판: 위상 필터·옵션이 숨기는 벽·슬래브는 건물에 들지 않는다(W2 예순세 번째 PR)."""
+    return _setbacks(g, s, g.q(building_polys_in, v))
+
+
+def _setbacks(g, s, polys):
     info = g.q(site_info, s)
-    polys = g.q(building_polys)
     if info is None or not polys:
         return ()
     poly = info[0]
@@ -4695,10 +4722,11 @@ def site_dims(g, v):
     if cfg is None or cfg[0] != "site":
         return ()
     scale = cfg[4]
+    hid = _hidden_pred(g, v)   # 위상 필터·옵션이 숨기는 벽·슬래브는 이격 거리의 건물에 들지 않는다(W2 예순세 번째 PR). 숨김 설정이 없으면 이전 경로 그대로
     out = []
     for s in g.q(all_sites):
         poly, _name, _north, roads, _el = g.q(site_info, s)
-        for i, d, foot, vert in g.q(site_setbacks, s):
+        for i, d, foot, vert in (g.q(site_setbacks, s) if hid is None else g.q(site_setbacks_in, v, s)):
             if abs(d) < 1.0:
                 continue
             out.append(_dim_item(f"site:{s[-6:]}:setback:{i}", foot, vert, scale, _fmt_mm(d)))
@@ -4729,7 +4757,8 @@ def site_lines(g, v):
         for e in g.q(PQ.site_pad_ids, s):                # 건물 패드(W2 서른다섯 번째 PR): 경계·구멍 윤곽과 해치. 패드가 없으면 비어 있다
             pg = g.q(PQ.pad_geom, e)
             segs.extend(_pad_outline(pg[0], pg[1], scale))
-    segs.extend(("cut", x0, y0, x1, y1) for x0, y0, x1, y1 in g.q(building_outline))
+    hid = _hidden_pred(g, v)   # 위상 필터·옵션이 숨기는 벽·슬래브는 건물 외곽에 들지 않는다(W2 예순세 번째 PR). 숨김 설정이 없으면 이전 경로 그대로
+    segs.extend(("cut", x0, y0, x1, y1) for x0, y0, x1, y1 in (g.q(building_outline) if hid is None else g.q(building_outline_in, v)))
     boxes, north = g.q(_site_extent)
     if boxes:
         segs.extend(_north_symbol(boxes, scale, north)[0])
@@ -5154,13 +5183,13 @@ def vwall_hidden(g, v, w):
     if cfg is None or cfg[0] in ("plan", "site"):
         return ()
     occ = _wall_occluders(g, v, w)
-    for fe in g.q(scope_fams, v):
+    for fe in g.q(occ_scope, v, "fams"):
         occ.extend(g.q(_fam_vpieces, v, fe))
-    for sl in g.q(scope_slabs, v):
+    for sl in g.q(occ_scope, v, "slabs"):
         occ.extend(g.q(_slab_vpieces, v, sl))
-    for st in g.q(scope_stairs, v):
+    for st in g.q(occ_scope, v, "stairs"):
         occ.extend(g.q(_stair_vpieces, v, st))
-    for rf in g.q(scope_roofs, v):
+    for rf in g.q(occ_scope, v, "roofs"):
         occ.extend(g.q(_roof_solid_vpieces, v, rf))
     fo = g.q(_fview, v)   # 외래 요소가 저작 선을 가린다(IO-04 4차). 뷰에 외래 요소가 없으면 None 이라 값은 이전과 같다
     out = []
@@ -5176,7 +5205,7 @@ def view_hidden_lines(g, v):
     if cfg is None or cfg[0] in ("plan", "site"):
         return ()
     hid = []
-    for w in g.q(scope_walls, v):
+    for w in g.q(occ_scope, v, "walls"):
         hid.extend(g.q(vwall_hidden, v, w))
     if not hid:
         return ()
@@ -5462,18 +5491,39 @@ def _sec_elev_dims(g, e, cfg):
 def _hidden_pred(g, v):
     """뷰에서 위상 필터나 디자인 옵션이 숨기는 요소가 있으면 '요소 id -> 숨는가' 함수, 없으면 None(W2 예순두 번째 PR). 뷰가 요소에서 자동으로 만드는 치수·문자(계단·승강기
     dims)가 숨은 요소를 참조하면 그리지 않게 한다. 위상·옵션을 쓰지 않은 뷰는 None 이라 이전 경로 그대로다. 호출한 질의의 의존으로 기록된다."""
+    from dobim_core import phases as PH
     from dobim_core import viewopt as OPV   # 지연 import: 이 모듈들이 drawing 을 import 한다
     from dobim_core import viewphase as PHV
     ho = g.q(OPV.hidden_set, v)
-    if ho is None and g.q(PHV.view_phase, v) is None:
-        return None
+    ph = g.q(PHV.view_phase, v)
+    if ph is None:
+        return None if ho is None else ho.__contains__
+    # 표를 한 번만 읽어 쥐고 요소마다 판정한다(W2 예순세 번째 PR: 가림 판정이 요소 수만큼 부른다). 판정식은 viewphase.override_of 와 같다
+    pm, names, shows, vi = g.q(PHV.phase_map), g.q(PHV.phase_names), PH.FILTER_SHOWS[ph[1]], ph[0]
 
     def hid(e):
         if ho is not None and e in ho:
             return True
-        o = PHV.override_of(g, v, e)
-        return o is not None and not o[0]
+        c, d = pm.get(e, (None, None))
+        return PH.status(names, c, d, vi) not in shows
     return hid
+
+
+def occ_scope(g, v, k):
+    """가림·이웃 판정에 쓰는 요소 목록: 뷰의 scope_<k> 에서 위상 필터·디자인 옵션이 숨기는 요소를 뺀 것(W2 예순세 번째 PR, baseline.md 122절).
+    숨은 요소는 그려지지 않으므로 뒤의 선을 가리지 않고 이웃·절단 윤곽 합집합에도 끼지 않는다. 단면·입면(과 외래 가림 자료를 쓰는 모든 뷰의 외래 요소)만 거른다.
+    숨길 것이 없으면(위상·옵션을 쓰지 않은 뷰 포함) scope 목록 객체를 그대로 돌려준다: 이전 경로와 같다. 뷰마다 한 번 계산해 캐시한다."""
+    es = g.q(globals()["scope_" + k], v)
+    if not es:
+        return es
+    cfg = g.q(view_cfg, v)
+    if cfg is None or (cfg[0] not in ("sec", "elev") and k != "foreign"):
+        return es
+    hid = _hidden_pred(g, v)
+    if hid is None:
+        return es
+    out = tuple(e for e in es if not hid(e))
+    return es if len(out) == len(es) else out
 
 
 def view_dims(g, v):
@@ -5700,24 +5750,24 @@ def _solid_vpieces(g, v, e):
 def _occ_index(g, v):
     """뷰 하나의 가림 조각 전체와 s 방향 칸 색인: (조각들, 경계 상자들 (s0, s1, w0, z0, z1), {칸: (번호, ...)})."""
     pieces = []
-    for w in g.q(scope_walls, v):
+    for w in g.q(occ_scope, v, "walls"):
         pieces.extend(g.q(vpieces, v, w))
         pieces.extend(_bridges(g, v, w))
-    for sl in g.q(scope_slabs, v):
+    for sl in g.q(occ_scope, v, "slabs"):
         pieces.extend(g.q(_slab_vpieces, v, sl))
-    for st in g.q(scope_stairs, v):
+    for st in g.q(occ_scope, v, "stairs"):
         pieces.extend(g.q(_stair_vpieces, v, st))
-    for fe in g.q(scope_fams, v):
+    for fe in g.q(occ_scope, v, "fams"):
         pieces.extend(g.q(_fam_vpieces, v, fe))
-    for rf in g.q(scope_roofs, v):
+    for rf in g.q(occ_scope, v, "roofs"):
         pieces.extend(g.q(_roof_solid_vpieces, v, rf))
-    for e in g.q(scope_solids, v):
+    for e in g.q(occ_scope, v, "solids"):
         pieces.extend(g.q(_solid_vpieces, v, e))
-    for cw in g.q(scope_curtains, v):   # 커튼월의 불투명·문 패널(W2 ARC-22): 없으면 조각은 이전과 같다
+    for cw in g.q(occ_scope, v, "curtains"):   # 커튼월의 불투명·문 패널(W2 ARC-22): 없으면 조각은 이전과 같다
         pieces.extend(g.q(curtain_vpieces, v, cw))
-    for bm in g.q(scope_beams, v):   # 구조 보(W2 열다섯 번째 PR): 없으면 조각은 이전과 같다
+    for bm in g.q(occ_scope, v, "beams"):   # 구조 보(W2 열다섯 번째 PR): 없으면 조각은 이전과 같다
         pieces.extend(g.q(_beam_vpieces, v, bm))
-    for fd in g.q(scope_found, v):   # 구조 기초(W2 스물아홉 번째 PR): 없으면 조각은 이전과 같다
+    for fd in g.q(occ_scope, v, "found"):   # 구조 기초(W2 스물아홉 번째 PR): 없으면 조각은 이전과 같다
         pieces.extend(g.q(_found_vpieces, v, fd))
     boxes, bins = [], {}
     for i, (z0, z1, poly) in enumerate(pieces):
@@ -5900,13 +5950,13 @@ def ramp_arrow(p):
 
 def _solid_wall_occ(g, v, w):
     """벽 w 의 선을 가릴 수 있는 솔리드 조각(벽의 화면 범위와 겹치는 것만). 솔리드가 없으면 빈 목록."""
-    if not g.q(scope_solids, v):
+    if not g.q(occ_scope, v, "solids"):
         return []
     bb = g.q(vbbox, v, w)
     if bb is None:
         return []
     pieces = []
-    for e in g.q(scope_solids, v):
+    for e in g.q(occ_scope, v, "solids"):
         pieces.extend(g.q(_solid_vpieces, v, e))
     return [p for p in pieces if min(q[0] for q in p[2]) <= bb[2] + EPS and max(q[0] for q in p[2]) >= bb[0] - EPS and p[0] <= bb[3] + EPS and p[1] >= bb[1] - EPS]
 
@@ -6637,7 +6687,8 @@ VIEW_SCOPED = frozenset({view_cfg, scope_walls, view_omitted, plan_pieces, plan_
                          scope_spaces, plan_space_labels, view_labels, site_lines, site_labels, site_dims, _elev_signs, site_sign_lines, site_sign_labels, _site_sec, _gl_z, site_section_lines, site_section_labels, vwall_hidden, view_hidden_lines, plan_fire_lines, plan_fire_labels, elev_finish, view_opts, view_dims, view_dim_labels,
                          grid_marks, view_grid_lines, view_grid_labels,
                          scope_beams, beam_lines, beam_fills, _beam_vpieces,   # 구조 보(W2 열다섯 번째 PR)
-                         scope_found, found_lines, found_fills, _found_vpieces})   # 구조 기초(W2 스물아홉 번째 PR)
+                         scope_found, found_lines, found_fills, _found_vpieces,   # 구조 기초(W2 스물아홉 번째 PR)
+                         occ_scope, building_polys_in, building_outline_in, site_setbacks_in})   # 위상·옵션 숨김을 가림·배치도에 거는 뷰별 질의(W2 예순세 번째 PR)
 
 
 def forget_views(g, vids) -> int:
@@ -6764,7 +6815,7 @@ def _f_occ(g, v):
     cfg = g.q(view_cfg, v)
     d0, d1 = _f_range(cfg)
     polys, boxes, bins, regions, rbins = [], [], {}, [], {}
-    for e in g.q(scope_foreign, v):
+    for e in g.q(occ_scope, v, "foreign"):
         _cat, verts, faces, _edges, _nrm, _bb = g.q(foreign_info, e)
         P = _f_pts(cfg, verts)
         for (tri,) in faces:
