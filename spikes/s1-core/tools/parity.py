@@ -211,6 +211,7 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "phase.delete": [_PH1], "phase.rename": [_PH1], "phase.list": [_V1, _PH1, _PH2], "phase.set": [_PH1], "phase.work.set": [_PH1], "phase.status": [_V1, _PH1, _PH2, ("view.phase.set", {"id": F.V1, "phase": "철거"})], "view.phase.set": [_V1, _PH1, _VT1],   # 위상 기초(W2 예순 번째 PR, VIEW-22)
        "dopt.list": [_DO1, _DO2], "dopt.status": [_V1, _DO1, _DO2], "dopt.set.rename": [_DO1], "dopt.set.delete": [_DO1], "dopt.add": [_DO1], "dopt.rename": [_DO1], "dopt.main": [_DO1],
        "dopt.delete": [_DO1], "dopt.assign": [_DO1], "dopt.unassign": [_DO1, _DO2], "view.dopt.set": [_V1, _DO1],   # 디자인 옵션 기초(W2 예순두 번째 PR, VIEW-23)
+       "dopt.work.set": [_DO1],   # 작업 옵션(W2 예순세 번째 PR): 세트 하나(A안·B안)가 있어야 set·option 예시가 통한다
        "cad.copy_to_view": [_V1, _V2, _CAD1],
        "cad.dedupe": [_V1, _CAD1, _VX1, _CAD2]}   # CAD 링크 배치·뷰 사이 복사(W2 쉰세 번째 PR): 복사할 링크와 복사해 둘 단면 뷰; 겹치는 직접 링크 정리(W2 예순 번째 PR)
 ERROR_CASES = [

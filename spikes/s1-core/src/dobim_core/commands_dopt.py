@@ -11,6 +11,7 @@
 - dopt.delete       옵션을 지운다(주 옵션이 아니고 쓰는 요소·뷰·템플릿이 없을 때만)
 - dopt.assign       요소를 옵션에 넣는다(호스트 벽에 놓인 문·창은 함께)
 - dopt.unassign     요소를 옵션에서 뺀다(주 모델로 돌아간다)
+- dopt.work.set     작업 옵션을 정한다(새 요소가 그 옵션에 속한다, W2 예순세 번째 PR. 없으면 주 모델)
 - dopt.status       뷰 기준으로 옵션이 보이게·숨기게 하는 요소 수와 요소별 판정
 - view.dopt.set     뷰(또는 뷰 템플릿)가 세트마다 보일 옵션을 정한다
 요소의 소속 옵션은 속성셋 DesignOption 이라 undo·병합·IFC 내보내기·가져오기가 보통 속성과 같게 따라간다. 세트 목록은 비 IFC 의도 요소(doptions, 프로젝트당 하나, 세트가 없으면 행이 없다).
@@ -39,10 +40,14 @@ def _sets(ctx) -> list:
     return [{"name": n, "options": list(o), "main": m} for n, o, m in DO.sets_of(DO.row_params(ctx.st))]
 
 
-def _put_sets(ctx, sets) -> None:
-    """세트 목록 행을 쓴다. 세트가 없으면 행을 지운다: 옵션을 쓰지 않은 프로젝트와 저장 바이트가 같다."""
+_KEEP = object()
+
+
+def _put_sets(ctx, sets, work=_KEEP) -> None:
+    """세트 목록 행을 쓴다. 세트가 없으면 행을 지운다: 옵션을 쓰지 않은 프로젝트와 저장 바이트가 같다. 작업 옵션(work)은 따로 주지 않으면 지금 것을 그대로 둔다
+    (세트·옵션을 지우거나 이름을 바꾸는 명령은 작업 옵션을 쓰는 곳이라 지우기를 거절하고 이름 바꾸기는 함께 고친다)."""
     old = DO.row_params(ctx.st)
-    new = DO.params_of(sets)
+    new = DO.params_of(sets, DO.work_of(old) if work is _KEEP else work)
     if new is None:
         ctx.put_el(DO.ID, None)
         return
@@ -86,18 +91,21 @@ def _sel_users(ctx, kinds_key: str, sname: str, option: str | None = None) -> li
 def _usage(ctx, sname: str, option: str | None = None) -> dict:
     """세트(또는 그 옵션)를 쓰는 곳: 소속 요소·고른 뷰·고른 뷰 템플릿."""
     els = sorted(e for e, (s, o) in _marks(ctx).items() if s == sname and (option is None or o == option))
-    return {"elements": els, "views": _sel_users(ctx, "view", sname, option), "templates": _sel_users(ctx, "vtemplate", sname, option)}
+    w = DO.work_of(DO.row_params(ctx.st))   # 작업 옵션(W2 예순세 번째 PR): 세트(또는 그 옵션)가 작업 옵션이면 쓰는 곳이다
+    return {"elements": els, "views": _sel_users(ctx, "view", sname, option), "templates": _sel_users(ctx, "vtemplate", sname, option),
+            "work": w is not None and w[0] == sname and (option is None or w[1] == option)}
 
 
 def _in_use(use) -> bool:
-    return bool(use["elements"] or use["views"] or use["templates"])
+    return bool(use["elements"] or use["views"] or use["templates"] or use["work"])
 
 
 def _in_use_error(what: str, use, path, details) -> DobimError:
     return DobimError("DOPT_IN_USE", f"{what}을 쓰는 곳이 있다: 소속 요소 {len(use['elements'])}개, 뷰 {len(use['views'])}개"
-                      + (f", 뷰 템플릿 {len(use['templates'])}개" if use["templates"] else ""), path=path,
-                      hint="dopt.unassign 으로 요소를 옵션에서 빼고 view.dopt.set 으로 뷰의 선택을 풀거나 바꾼 뒤 지우세요",
-                      details={**details, "elements": len(use["elements"]), "views": len(use["views"]), "templates": len(use["templates"]), "sample": use["elements"][:SAMPLE_MAX]})
+                      + (f", 뷰 템플릿 {len(use['templates'])}개" if use["templates"] else "") + (", 작업 옵션" if use["work"] else ""), path=path,
+                      hint="dopt.unassign 으로 요소를 옵션에서 빼고 view.dopt.set 으로 뷰의 선택을 풀거나 바꾸고 dopt.work.set 으로 작업 옵션을 바꾼 뒤 지우세요",
+                      details={**details, "elements": len(use["elements"]), "views": len(use["views"]), "templates": len(use["templates"]), "sample": use["elements"][:SAMPLE_MAX],
+                               **({"work": True} if use["work"] else {})})
 
 
 def _rename_sel(ctx, ids, sname, old_set, old_opt, new_set, new_opt) -> None:
@@ -155,8 +163,12 @@ def dopt_list(ctx, a: DoptList):
                 ts[sel[s["name"]]] += 1
         items.append({"index": i, "name": s["name"], "main": s["main"], "elements": sum(n_el[(s["name"], o)] for o in s["options"]),
                       "options": [{"name": o, "main": o == s["main"], "elements": n_el[(s["name"], o)], "views": vs[o], "templates": ts[o]} for o in s["options"]]})
-    return {"sets": items, "default": not sets, "id": DO.ID if sets else None,
-            "elements": {"in_options": sum(n_el.values()), "unknown_names": unknown}}
+    out = {"sets": items, "default": not sets, "id": DO.ID if sets else None,
+           "elements": {"in_options": sum(n_el.values()), "unknown_names": unknown}}
+    w = DO.work_of(DO.row_params(ctx.st))
+    if w is not None:   # 작업 옵션을 정한 프로젝트에만 나오는 키(W2 예순세 번째 PR): 정하지 않은 프로젝트의 응답은 그대로다
+        out["work"] = {"set": w[0], "option": w[1]}
+    return out
 
 
 # ================================================================ dopt.set.add
@@ -208,7 +220,8 @@ def dopt_set_rename(ctx, a: DoptSetRename):
         raise DobimError("CONSTRAINT", f"이미 있는 옵션 세트 이름이다: {a.new_name}", path="/new_name")
     use = _usage(ctx, a.name)
     s["name"] = a.new_name
-    _put_sets(ctx, sets)
+    w = DO.work_of(DO.row_params(ctx.st))
+    _put_sets(ctx, sets, (a.new_name, w[1]) if w is not None and w[0] == a.name else _KEEP)   # 작업 옵션이 이 세트의 옵션이면 함께 바뀐다
     _rename_props(ctx, use["elements"], set_to=a.new_name)
     _rename_sel(ctx, use["views"] + use["templates"], None, a.name, None, a.new_name, None)
     out = {"changed": True, "name": a.new_name, "elements": len(use["elements"]), "views": len(use["views"])}
@@ -283,7 +296,7 @@ def dopt_rename(ctx, a: DoptRename):
     s["options"] = [a.new_name if o == a.name else o for o in s["options"]]
     if s["main"] == a.name:
         s["main"] = a.new_name
-    _put_sets(ctx, sets)
+    _put_sets(ctx, sets, (a.set, a.new_name) if use["work"] else _KEEP)   # 작업 옵션이 이 옵션이면 함께 바뀐다
     _rename_props(ctx, use["elements"], option_to=a.new_name)
     _rename_sel(ctx, use["views"] + use["templates"], a.set, a.set, a.name, a.set, a.new_name)
     out = {"changed": True, "options": list(s["options"]), "main": s["main"], "elements": len(use["elements"]), "views": len(use["views"])}
@@ -311,6 +324,42 @@ def dopt_main(ctx, a: DoptMain):
     if changed:
         _put_sets(ctx, sets)
     return {"set": a.set, "main": a.name, "changed": changed}
+
+
+# ================================================================ dopt.work.set
+class DoptWorkSet(A):
+    forbid_null = True
+    set: Name | None = Field(None, description="작업 옵션의 세트 이름")
+    option: Name | None = Field(None, description="작업 옵션 이름(세트의 옵션). 이 뒤에 만드는 새 요소가 이 옵션에 속한다")
+    reset: bool = Field(False, description="참이면 작업 옵션을 없앤다(새 요소는 주 모델에 속한다). 다른 필드와 함께 줄 수 없다")
+
+    @model_validator(mode="after")
+    def _ok(self):
+        if self.reset:
+            if self.set is not None or self.option is not None:
+                raise ValueError("reset 은 set·option 과 함께 줄 수 없다")
+        elif self.set is None or self.option is None:
+            raise ValueError("set 과 option 을 함께 주거나 reset 을 준다")
+        return self
+
+
+@command("dopt.work.set", kind="mutation", risk="write", group="project.doptions",
+         summary="작업 옵션을 정한다: 이 뒤에 *.create·*.place 로 만드는 새 요소(위상의 생성 위상을 표시하는 것과 같은 명령 묶음)가 그 옵션에 속한다(같은 트랜잭션, 한 번의 실행 취소). reset 이면 없앤다(새 요소는 주 모델). 복사·분할로 나온 요소는 원본의 소속을 따른다",
+         args=DoptWorkSet, since="0.63", examples=[{"set": "로비 배치", "option": "B안"}, {"reset": True}])
+def dopt_work_set(ctx, a: DoptWorkSet):
+    sets = _sets(ctx)
+    work = None
+    if not a.reset:
+        s = _find(sets, a.set)
+        if a.option not in s["options"]:
+            raise _unknown_option(a.set, a.option, s["options"], "/option")
+        work = (a.set, a.option)
+    elif not sets:
+        return {"work": None, "changed": False}
+    changed = DO.work_of(DO.row_params(ctx.st)) != work
+    if changed:
+        _put_sets(ctx, sets, work)
+    return {"work": None if work is None else {"set": work[0], "option": work[1]}, "changed": changed}
 
 
 # ================================================================ dopt.delete
