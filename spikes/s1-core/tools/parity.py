@@ -212,6 +212,7 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "dopt.list": [_DO1, _DO2], "dopt.status": [_V1, _DO1, _DO2], "dopt.set.rename": [_DO1], "dopt.set.delete": [_DO1], "dopt.add": [_DO1], "dopt.rename": [_DO1], "dopt.main": [_DO1],
        "dopt.delete": [_DO1], "dopt.assign": [_DO1], "dopt.unassign": [_DO1, _DO2], "view.dopt.set": [_V1, _DO1],   # 디자인 옵션 기초(W2 예순두 번째 PR, VIEW-23)
        "dopt.work.set": [_DO1],   # 작업 옵션(W2 예순세 번째 PR): 세트 하나(A안·B안)가 있어야 set·option 예시가 통한다
+       "dopt.copy": [_DO1, _DO2],   # 옵션 간 복사(W2 예순네 번째 PR): 세트 하나와 B안에 속한 벽 W1(호스트된 문 D1 포함)이 있어야 B안 -> A안 예시가 통한다
        "cad.copy_to_view": [_V1, _V2, _CAD1],
        "cad.dedupe": [_V1, _CAD1, _VX1, _CAD2]}   # CAD 링크 배치·뷰 사이 복사(W2 쉰세 번째 PR): 복사할 링크와 복사해 둘 단면 뷰; 겹치는 직접 링크 정리(W2 예순 번째 PR)
 ERROR_CASES = [
