@@ -16,9 +16,10 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from dobim_core import commands as C
+from dobim_core import fixture as F
 from dobim_core import punits as PU
 from dobim_core import schedules as S
-from dobim_core.commands import A, Name, Text, command
+from dobim_core.commands import A, Name, OptionScope, Text, command
 from dobim_core.errors import DobimError
 
 Category = Literal["walls", "doors", "windows", "floors", "roofs", "ceilings", "finishes", "stairs", "railings", "columns", "beams", "foundations", "pads",
@@ -46,7 +47,7 @@ class SortKey(A):
     desc: bool = False
 
 
-class TableSpec(A):
+class TableSpec(OptionScope):
     category: TableCategory = Field(description="일람표 범주(schedule.categories 가 목록·요소 수를 준다). multi 는 여러 범주를 한 표에 모으는 다중 범주 일람표로 categories 가 필요하고 "
                                                 "모든 범주가 공유하는 필드(id·kind·category·ifc_class·name·type·level·elevation·material·fire_rating·is_external·count)만 쓴다")
     categories: list[Category] | None = Field(None, min_length=2, max_length=23, description="category 가 multi 일 때 한 표에 모을 범주(둘 이상, 중복 없음). multi 가 아니면 주지 않는다")
@@ -106,13 +107,24 @@ def columns_of(a: TableSpec) -> list:
     return list(a.fields) if a.fields else list(S.default_fields(a.category))
 
 
-def compute(ctx, a: TableSpec) -> tuple[list, dict]:
-    """(열, build_table 결과). 행 = 요소 행 + 계산 필드(단위를 바꾼 뒤 계산한다: 산식은 보이는 단위의 값을 쓴다)."""
+def option_scope(ctx, a):
+    """(빼는 요소 판정 함수 또는 None, 응답에 더할 옵션 설명 또는 None): options·view 인자를 푼다(commands.sched_scope, schedopt.resolve)."""
+    return C.sched_scope(ctx, a)
+
+
+def compute(ctx, a: TableSpec, scope=None) -> tuple[list, dict]:
+    """(열, build_table 결과). 행 = 요소 행 + 계산 필드(단위를 바꾼 뒤 계산한다: 산식은 보이는 단위의 값을 쓴다).
+    scope = option_scope 의 결과(생략하면 a 에서 푼다). 옵션·뷰가 숨기는 요소는 행에서 빼고 뺀 수를 결과의 excluded 에 둔다(W2 예순다섯 번째 PR)."""
     g = ctx.g
+    hid, _info = scope if scope is not None else option_scope(ctx, a)
     mode, specs = resolve_units(ctx, a.units, "mm")
     trees = [(c.name, S.parse_expr(c.expr, set(S.fields_of(a.category)) | {x.name for x in a.calc})) for c in a.calc]
     rows = []
+    excluded = 0
     for e in (g.q(S.multi_ids, tuple(sorted(a.categories))) if a.category == S.MULTI else g.q(S.category_ids, a.category)):
+        if hid is not None and hid(e):
+            excluded += 1
+            continue
         r = S.convert_project(g.q(S.element_row, e), S.FIELD_UNIT, specs, "mm") if mode == "project" else S.convert_units(g.q(S.element_row, e), mode, S.FIELD_UNIT)
         r = dict(r)
         for name, t in trees:
@@ -123,6 +135,7 @@ def compute(ctx, a: TableSpec) -> tuple[list, dict]:
     t = S.build_table(rows, cols, [f.model_dump() for f in a.filters], [s.model_dump() for s in a.sort], list(a.group_by), a.itemize, additive)
     if mode == "project":   # 프로젝트 단위의 자릿수로 반올림(합계는 반올림 전 값을 더한 뒤 반올림한다)
         t = S.round_table(t, cols, S.project_places(S.FIELD_UNIT, specs))
+    t["excluded"] = excluded
     return cols, t
 
 
@@ -144,19 +157,23 @@ def display_lines(cols: list, t: dict, itemize: bool, group_by: list) -> list:
 
 
 # ---------------------------------------------------------------- schedule.categories
-class ScheduleCategories(A):
+class ScheduleCategories(OptionScope):
     pass
 
 
 @command("schedule.categories", kind="query", risk="read", group="schedule", summary="일람표 범주·필드 목록",
-         args=ScheduleCategories, idempotent=True, since="0.9", examples=[{}])
+         args=ScheduleCategories, idempotent=True, since="0.9", examples=[{}, {"options": "all"}, {"view": F.V1}])
 def schedule_categories(ctx, a: ScheduleCategories):
-    counts = ctx.g.q(S.category_counts)
-    return {"items": [{"category": c, "label": S.CATEGORIES[c], "count": counts.get(c, 0), "fields": list(S.fields_of(c)),
-                       "default_fields": list(S.default_fields(c))} for c in S.CATEGORIES],
-            "additive": list(S.ADDITIVE),
-            "multi": {"label": "다중 범주(여러 범주를 한 표에: category multi + categories)", "fields": list(S.MULTI_FIELDS),
-                      "default_fields": list(S.MULTI_DEFAULT_FIELDS), "additive": ["count"], "categories": list(S.CATEGORIES)}}
+    hid, oinfo = option_scope(ctx, a)
+    counts = ctx.g.q(S.category_counts) if hid is None else S.category_counts_in(ctx.g, hid)   # 요소 수도 옵션·뷰가 숨기는 요소를 뺀다(표와 같은 기준)
+    out = {"items": [{"category": c, "label": S.CATEGORIES[c], "count": counts.get(c, 0), "fields": list(S.fields_of(c)),
+                      "default_fields": list(S.default_fields(c))} for c in S.CATEGORIES],
+           "additive": list(S.ADDITIVE),
+           "multi": {"label": "다중 범주(여러 범주를 한 표에: category multi + categories)", "fields": list(S.MULTI_FIELDS),
+                     "default_fields": list(S.MULTI_DEFAULT_FIELDS), "additive": ["count"], "categories": list(S.CATEGORIES)}}
+    if oinfo is not None:   # 옵션 세트가 있는 프로젝트(또는 view 를 준 호출)에만: 어느 기준의 요소 수인지
+        out["design_options"] = oinfo
+    return out
 
 
 # ---------------------------------------------------------------- schedule.table
@@ -182,9 +199,13 @@ def _clip_cells(ctx, items):
          examples=[{"category": "walls", "fields": ["name", "level", "length", "area", "area_x"], "calc": [{"name": "area_x", "expr": "area * 1.1"}],
                     "filters": [{"field": "length", "op": "gt", "value": 1000}], "sort": [{"field": "length", "desc": True}],
                     "group_by": ["level"], "units": "m"},
-                   {"category": "multi", "categories": ["walls", "doors", "windows"], "fields": ["category", "name", "type", "level", "count"], "group_by": ["category"], "itemize": False}])
+                   {"category": "multi", "categories": ["walls", "doors", "windows"], "fields": ["category", "name", "type", "level", "count"], "group_by": ["category"], "itemize": False},
+                   {"category": "walls", "fields": ["name", "length", "area"], "options": {"로비 배치": "B안"}},
+                   {"category": "walls", "fields": ["name", "area"], "options": "all"},
+                   {"category": "walls", "fields": ["name", "area"], "view": F.V1}])
 def schedule_table(ctx, a: ScheduleTable):
-    cols, t = compute(ctx, a)
+    scope = option_scope(ctx, a)
+    cols, t = compute(ctx, a, scope)
     window = [list(r) for r in t["rows"][a.offset:a.offset + a.limit]]
     _clip_cells(ctx, window)
     mode, specs = resolve_units(ctx, a.units, "mm")
@@ -193,6 +214,8 @@ def schedule_table(ctx, a: ScheduleTable):
         base["unit_of"] = unit_info(specs)
     if a.category == S.MULTI:   # 다중 범주 일람표: 모은 범주(정렬)를 알린다. 단일 범주 응답은 이전과 같다(키가 없다)
         base["categories"] = sorted(a.categories)
+    if scope[1] is not None:   # 옵션 세트가 있는 프로젝트(또는 view 를 준 호출)에만: 어느 옵션 기준인지와 뺀 요소 수. 옵션을 쓰지 않은 프로젝트의 응답은 이전과 같다(키가 없다)
+        base["design_options"] = {**scope[1], "excluded": t["excluded"]}
     items, cut = C._fit(window, base=base, cursor_of=lambda i: str(a.offset + i + 1))
     end = a.offset + len(items)
     nxt = str(end) if end < len(t["rows"]) else None
@@ -203,7 +226,7 @@ def schedule_table(ctx, a: ScheduleTable):
 TAKEOFF_CATS = ("walls", "floors", "roofs", "ceilings", "finishes")
 
 
-class TakeoffSpec(A):
+class TakeoffSpec(OptionScope):
     categories: list[Literal["walls", "floors", "roofs", "ceilings", "finishes", "beams", "foundations"]] = Field(
         default_factory=lambda: list(TAKEOFF_CATS), min_length=1, max_length=7, description="재료 물량을 낼 범주(기본: 벽·바닥·지붕·천장·마감). beams(보, W2 열다섯 번째 PR)는 부피만이고 기본에 들지 않는다. foundations(기초, W2 스물아홉 번째 PR)는 바닥 넓이와 부피이고 기본에 들지 않는다")
     by_level: bool = Field(True, description="참이면 레벨별로 나눈다")
@@ -217,9 +240,11 @@ TAKEOFF_COLS = ["category", "level", "material", "count", "area", "volume"]
 TAKEOFF_UNIT_OF = {"area": "area", "volume": "vol"}
 
 
-def takeoff_rows(ctx, a: TakeoffSpec) -> list:
-    """재료 물량 행(단위를 바꾼 값). project 모드는 반올림 전 값이다: 합계를 낸 뒤 takeoff_round 가 반올림한다."""
-    rows = S.takeoff(ctx.g, tuple(dict.fromkeys(a.categories)), a.by_level)
+def takeoff_rows(ctx, a: TakeoffSpec, scope=None) -> list:
+    """재료 물량 행(단위를 바꾼 값). project 모드는 반올림 전 값이다: 합계를 낸 뒤 takeoff_round 가 반올림한다.
+    scope = option_scope 의 결과(생략하면 a 에서 푼다): 옵션·뷰가 숨기는 요소는 물량에서 뺀다(W2 예순다섯 번째 PR)."""
+    hid, _info = scope if scope is not None else option_scope(ctx, a)
+    rows = S.takeoff(ctx.g, tuple(dict.fromkeys(a.categories)), a.by_level, hid)
     mode, specs = resolve_units(ctx, a.units, "m")
     if mode == "project":
         return [S.convert_project(r, TAKEOFF_UNIT_OF, specs, "m") for r in rows]
@@ -236,13 +261,18 @@ def takeoff_round(ctx, a: TakeoffSpec, rows: list, total):
 
 
 @command("schedule.takeoff", kind="query", risk="read", group="schedule", summary="재료 물량(범주·레벨·재료별 면적·부피)",
-         args=TakeoffSpec, idempotent=True, since="0.9", examples=[{"categories": ["walls", "floors"], "by_level": True}])
+         args=TakeoffSpec, idempotent=True, since="0.9",
+         examples=[{"categories": ["walls", "floors"], "by_level": True}, {"categories": ["walls"], "options": {"로비 배치": "B안"}},
+                   {"categories": ["walls"], "view": F.V1}])
 def schedule_takeoff(ctx, a: TakeoffSpec):
-    rows = takeoff_rows(ctx, a)
+    scope = option_scope(ctx, a)
+    rows = takeoff_rows(ctx, a, scope)
     total = {"area": sum(r["area"] for r in rows if r["area"] is not None), "volume": sum(r["volume"] for r in rows)}
     rows, total = takeoff_round(ctx, a, rows, total)
     mode, specs = resolve_units(ctx, a.units, "m")
     extra = {"unit_of": unit_info(specs)} if mode == "project" else {}
+    if scope[1] is not None:   # 옵션 세트가 있는 프로젝트(또는 view 를 준 호출)에만: 어느 옵션 기준의 물량인지(옵션을 쓰지 않은 프로젝트의 응답은 이전과 같다)
+        extra["design_options"] = scope[1]
     items = [[r[c] for c in TAKEOFF_COLS] for r in rows]
     _clip_cells(ctx, items)
     fitted, cut = C._fit(items, base={"columns": TAKEOFF_COLS, "units": mode, "totals": total, **extra})
@@ -364,7 +394,8 @@ def schedule_export(ctx, a: ScheduleExport):
     from dobim_core import sheet as SH
     p, ext = _target(ctx, a)
     if a.table is not None:
-        cols, t = compute(ctx, a.table)
+        scope = option_scope(ctx, a.table)
+        cols, t = compute(ctx, a.table, scope)
         raw = display_lines(cols, t, a.table.itemize, list(a.table.group_by))
         header = cols
         units, specs = resolve_units(ctx, a.table.units, "mm")
@@ -372,7 +403,8 @@ def schedule_export(ctx, a: ScheduleExport):
         title = a.title or ("다중 범주 일람표" if a.table.category == S.MULTI else f"{S.CATEGORIES[a.table.category]} 일람표")
         nrows = len(t["rows"])
     else:
-        rows = takeoff_rows(ctx, a.takeoff)
+        scope = option_scope(ctx, a.takeoff)
+        rows = takeoff_rows(ctx, a.takeoff, scope)
         header = TAKEOFF_COLS
         units, specs = resolve_units(ctx, a.takeoff.units, "m")
         unit_of, legacy = TAKEOFF_UNIT_OF, "m"
@@ -382,7 +414,11 @@ def schedule_export(ctx, a: ScheduleExport):
         raw.append(["합계", None, None, sum(r["count"] for r in rows), tot["area"], tot["volume"]])
         title = a.title or "재료 물량표"
         nrows = len(rows)
+    if scope[1] is not None and scope[1]["mode"] != "all" and not a.title:   # 옵션 기준을 제목에 밝힌다(어느 대안의 일람표인지 시트에서 알 수 있게). 옵션을 쓰지 않은 프로젝트의 제목은 그대로다
+        title += " (" + ", ".join(f"{s}: {o}" for s, o in scope[1]["choice"].items()) + ")" if scope[1]["choice"] else ""
     out = {"path": p.name, "format": ext[1:], "rows": nrows, "columns": header}
+    if scope[1] is not None:
+        out["design_options"] = scope[1]
     px, font_name, dropped = None, None, False
     if ext == ".csv":
         blob = ("﻿" + S.csv_text(header, raw)).encode("utf-8")
@@ -416,4 +452,95 @@ def schedule_export(ctx, a: ScheduleExport):
     out.update(bytes=len(blob), rev=ctx.eng.rev, snapshot=snap)
     if px is not None:
         out["pixels"] = px
+    return out
+
+
+# ---------------------------------------------------------------- schedule.compare (W2 예순다섯 번째 PR): 대안별 물량 비교
+COMPARE_GROUPS_MAX = 100   # 옵션마다 돌려주는 그룹 소계의 상한(그룹 필드가 id 처럼 잘게 나뉘면 응답이 커진다)
+
+
+class ScheduleCompare(A):
+    set: Name | None = Field(None, description="비교할 옵션 세트 이름(그 세트의 옵션마다 같은 일람표·물량표를 돌린다). 프로젝트에 세트가 하나뿐이면 생략할 수 있다")
+    table: TableSpec | None = Field(None, description="옵션마다 돌릴 일람표(table·takeoff 중 하나만). options·view 는 주지 않는다: 이 명령이 옵션을 정한다")
+    takeoff: TakeoffSpec | None = Field(None, description="옵션마다 돌릴 재료 물량(table·takeoff 중 하나만). options·view 는 주지 않는다")
+
+    @model_validator(mode="after")
+    def _one(self):
+        if (self.table is None) == (self.takeoff is None):
+            raise ValueError("table 과 takeoff 중 하나만 준다")
+        spec = self.table if self.table is not None else self.takeoff
+        if spec.options is not None or spec.view is not None:
+            raise ValueError("schedule.compare 는 옵션을 스스로 정한다: table·takeoff 에 options·view 를 주지 않는다")
+        return self
+
+
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _delta(cur: dict, base: dict) -> dict:
+    """합계 사전의 차이(cur - base): 둘 다 수인 키만. 부동소수 잡음을 6자리로 정리한다."""
+    out = {}
+    for k, v in cur.items():
+        if _num(v) and _num(base.get(k)):
+            d = v - base[k]
+            out[k] = (round(d, 6) + 0.0) if isinstance(d, float) else d
+    return out
+
+
+@command("schedule.compare", kind="query", risk="read", group="schedule", summary="옵션별 일람표·물량 비교(세트의 옵션마다 같은 표를 돌린 합계)",
+         args=ScheduleCompare, idempotent=True, since="0.65",
+         examples=[{"table": {"category": "walls", "fields": ["name", "length", "area"], "group_by": ["level"], "units": "m"}},
+                   {"takeoff": {"categories": ["walls", "floors"], "units": "m"}}])
+def schedule_compare(ctx, a: ScheduleCompare):
+    from dobim_core import dopts as DO
+    from dobim_core import schedopt as SOP
+    from dobim_core import viewopt as OPV
+    g = ctx.g
+    sets = g.q(OPV.option_sets)
+    if not sets:
+        raise DobimError("DOPT_UNKNOWN", "옵션 세트가 없어 비교할 대안이 없다", path="/set", hint="dopt.set.add 로 세트를 더하고 dopt.assign 으로 요소를 옵션에 넣으세요", details={"sets": []})
+    if a.set is None and len(sets) > 1:
+        raise DobimError("CONSTRAINT", "옵션 세트가 둘 이상이라 어느 세트를 비교할지 정해야 한다", path="/set", hint="set 에 세트 이름을 주세요(dopt.list 로 확인)",
+                         details={"sets": [n for n, _o, _m in sets]})
+    name = a.set if a.set is not None else sets[0][0]
+    ent = next((s for s in sets if s[0] == name), None)
+    if ent is None:
+        raise DobimError("DOPT_UNKNOWN", f"옵션 세트가 없다: {name!r}", path="/set", hint="dopt.list 로 세트 이름을 확인하세요",
+                         details={"set": name, "sets": [n for n, _o, _m in sets]})
+    _n, opts, main = ent
+    base = DO.choice_of(sets, None)   # 다른 세트는 주 옵션으로 고정한다(이 세트의 옵션만 바꿔 가며 센다)
+    spec = a.table if a.table is not None else a.takeoff
+    mode, specs = resolve_units(ctx, spec.units, "mm" if a.table is not None else "m")
+
+    def run(hid):
+        if a.table is not None:
+            _cols, t = compute(ctx, a.table, (hid, None))
+            gs = [{"key": gr["key"], "totals": gr["totals"]} for gr in t["groups"]]
+            r = {"matched": t["matched"], "totals": t["totals"], "groups": gs[:COMPARE_GROUPS_MAX]}
+            if len(gs) > COMPARE_GROUPS_MAX:
+                r["groups_truncated"] = True
+            return r
+        rows = takeoff_rows(ctx, a.takeoff, (hid, None))
+        total = {"area": sum(r["area"] for r in rows if r["area"] is not None), "volume": sum(r["volume"] for r in rows)}
+        rows, total = takeoff_round(ctx, a.takeoff, rows, total)
+        return {"totals": total, "items": [[r[c] for c in TAKEOFF_COLS] for r in rows]}
+
+    def pred(hidden):
+        return hidden.__contains__ if hidden else None
+    out_opts = []
+    for o in opts:
+        r = run(pred(SOP.option_hidden(g, {**base, name: o})))
+        out_opts.append({"option": o, "is_main": o == main, **r})
+    main_totals = next(x["totals"] for x in out_opts if x["is_main"])
+    for x in out_opts:
+        x["delta_vs_main"] = _delta(x["totals"], main_totals)
+    in_set = frozenset(e for e, (s, o) in g.q(OPV.option_map).items() if s == name and o in opts)   # 이 세트의 어느 옵션에 속한 요소
+    shared = run(pred(SOP.option_hidden(g, base) | in_set))   # 모든 옵션이 공통으로 갖는 요소(이 세트에 속하지 않고 다른 세트의 주 옵션 기준으로 보이는 것)
+    out = {"set": name, "main": main, "kind": "table" if a.table is not None else "takeoff", "units": mode,
+           "columns": columns_of(a.table) if a.table is not None else TAKEOFF_COLS, "shared": shared, "options": out_opts}
+    if a.table is not None:
+        out["category"] = a.table.category
+    if mode == "project":
+        out["unit_of"] = unit_info(specs)
     return out

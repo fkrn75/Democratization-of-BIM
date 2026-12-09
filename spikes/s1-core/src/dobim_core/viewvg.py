@@ -107,12 +107,14 @@ def el_override(g, v, kind, eid):
     s = g.q(view_settings, v)
     if kind in PH.REFERENCE_KINDS:   # 기준·주석 요소(통심선·참조 평면·모델 선·문자)는 위상 필터·위상 그래픽·옵션 숨김을 받지 않는다(W2 예순네 번째 PR). 범주·필터 재정의(VG)는 이전처럼 받는다
         ph = ho = None
+        he = eid
     else:
-        ph = PHV.override_of(g, v, eid)
+        he = PHV.follow(g, eid) if kind in PH.HOST_FOLLOW_KINDS else eid   # 벽 스윕·리빌 행은 호스트 벽의 위상·옵션으로 판정한다(W2 예순다섯 번째 PR). 범주·필터 재정의는 스윕 자신이 받는다
+        ph = PHV.override_of(g, v, he)
         ho = g.q(OPV.hidden_set, v)   # 디자인 옵션(W2 예순두 번째 PR, VIEW-23): 이 뷰가 고르지 않은 옵션의 요소는 위상·재정의와 상관없이 숨긴다(재정의로 되살릴 수 없다). 숨길 요소가 없으면 None
     if s is None and ph is None and ho is None:
         return None
-    if (ph is not None and not ph[0]) or (ho is not None and eid in ho):
+    if (ph is not None and not ph[0]) or (ho is not None and he in ho):
         return (("hidden", True),)
     vg, fl = s if s is not None else ({}, ())
     o = dict(ph[1]) if ph is not None else {}
@@ -151,7 +153,8 @@ def shown_scene(g, v):
     hid = D._hidden_pred(g, v)
     if hid is None:
         return sc
-    out = tuple(t for t in sc if t[0] in K.VG_ANNO_CATS or t[0] == "view" or t[0] in PH.REFERENCE_KINDS or not hid(t[1]))   # 기준 요소(통심선 등)는 거르지 않는다(W2 예순네 번째 PR)
+    out = tuple(t for t in sc if t[0] in K.VG_ANNO_CATS or t[0] == "view" or t[0] in PH.REFERENCE_KINDS
+                or not hid(PHV.follow(g, t[1]) if t[0] in PH.HOST_FOLLOW_KINDS else t[1]))   # 기준 요소(통심선 등)는 거르지 않는다(W2 예순네 번째 PR). 벽 스윕·리빌 행은 호스트 벽으로 판정한다(W2 예순다섯 번째 PR)
     return sc if len(out) == len(sc) else out
 
 

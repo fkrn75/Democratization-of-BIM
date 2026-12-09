@@ -28,6 +28,7 @@ from dobim_core import dopts as DO
 from dobim_core import fixture as F
 from dobim_core import phases as PH
 from dobim_core import viewopt as OPV
+from dobim_core import viewphase as PHV
 from dobim_core.commands import A, Id, Name, command, row
 from dobim_core.errors import DobimError
 
@@ -652,7 +653,7 @@ def dopt_status(ctx, a: DoptStatus):
         for kind, e, _ml, _fl, _tx, _its, _bb in g.q(SC.view_scene, a.view):
             if kind in K.VG_ANNO_CATS or kind == "view":
                 continue
-            if e in hid:
+            if (PHV.follow(g, e) if kind in PH.HOST_FOLLOW_KINDS else e) in hid:   # 벽 스윕·리빌은 호스트 벽의 옵션으로 센다(W2 예순다섯 번째 PR)
                 hidden += 1
             else:
                 shown += 1
@@ -661,7 +662,8 @@ def dopt_status(ctx, a: DoptStatus):
         items = []
         for eid in a.ids:
             rr = ctx.row(eid)
-            m = DO.membership(DO.sets_of(DO.row_params(ctx.st)), omap.get(eid))
-            items.append({"id": eid, "kind": rr["kind"], "set": m[0] if m else None, "option": m[1] if m else None, "shown": eid not in hid})
+            he = PHV.follow(g, eid) if rr["kind"] in PH.HOST_FOLLOW_KINDS else eid   # 스윕·리빌은 호스트 벽의 소속(W2 예순다섯 번째 PR)
+            m = DO.membership(DO.sets_of(DO.row_params(ctx.st)), omap.get(he))
+            items.append({"id": eid, "kind": rr["kind"], "set": m[0] if m else None, "option": m[1] if m else None, "shown": he not in hid})
         out["items"] = items
     return out

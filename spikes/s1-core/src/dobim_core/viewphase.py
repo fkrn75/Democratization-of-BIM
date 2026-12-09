@@ -43,6 +43,19 @@ def view_phase(g, v):
     return PH.view_index(g.q(phase_names), ph), flt if flt is not None else "all"
 
 
+def follow(g, eid):
+    """위상·옵션 판정에 쓸 요소 id(W2 예순다섯 번째 PR): 호스트 종속 요소(phases.HOST_FOLLOW_KINDS: 벽 스윕·리빌 인스턴스 행)는 호스트 벽의 id, 그 밖은 eid 그대로.
+    스윕 행은 위상·옵션 속성을 줄 수 없어 그대로 두면 첫 위상(기존)으로 판정돼 신설 벽의 스윕이 사라지고 미래 벽의 스윕이 남았다.
+    호스트가 없거나 벽이 아니면(끊긴 참조) eid 그대로다: 스윕 자신의 판정(= 이전 경로)으로 돌아가고 그런 행은 그려지지도 않는다(형상을 읽을 호스트가 없다).
+    질의 노드를 따로 만들지 않는 보통 함수다(부른 질의의 의존으로 기록된다)."""
+    r = Q.el(g, eid)
+    if r is None or r["kind"] not in PH.HOST_FOLLOW_KINDS:
+        return eid
+    h = r["params"].get("host")
+    hr = Q.el(g, h) if isinstance(h, str) else None
+    return h if hr is not None and hr["kind"] == "wall" else eid
+
+
 def status_of(g, v, eid):
     """요소 하나의 위상 상태(phases.STATUSES) 또는 None(뷰에 위상 설정이 없다)."""
     ph = g.q(view_phase, v)
@@ -92,6 +105,7 @@ def annot_hidden(g, v, a) -> bool:
     if _PHASEABLE is None:
         _PHASEABLE = PH.phaseable_kinds()
     for eid in annot_targets(row):
+        eid = follow(g, eid)   # 벽 스윕·리빌에 단 태그는 호스트 벽의 판정을 따른다(W2 예순다섯 번째 PR)
         t = Q.el(g, eid)
         if t is None or t["kind"] not in _PHASEABLE:
             continue
