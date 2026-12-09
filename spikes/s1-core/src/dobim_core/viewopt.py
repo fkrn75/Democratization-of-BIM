@@ -64,7 +64,7 @@ def annot_hidden(g, v, a, hid) -> bool:
     row = Q.el(g, a)
     if row is None or row["kind"] not in ("tag", "dim"):
         return False
-    return any(t in hid for t in PHV.annot_targets(row))
+    return any(PHV.follow(g, t) in hid for t in PHV.annot_targets(row))   # 벽 스윕·리빌에 단 태그는 호스트 벽의 옵션을 따른다(W2 예순다섯 번째 PR)
 
 
 # 뷰를 지우면 뷰에 딸린 질의 노드를 치운다(drawing.forget_views 가 이 집합을 본다)
