@@ -394,6 +394,20 @@ def category_counts(g) -> dict:
     return {c: n[c] for c in CATEGORIES if c in n}
 
 
+def category_counts_in(g, hid) -> dict:
+    """category_counts 와 같되 판정 함수 hid(요소 id -> 참이면 뺀다)가 숨기는 요소는 세지 않는다(W2 예순다섯 번째 PR: 옵션·위상. schedopt)."""
+    n: dict = {}
+    for kind in ROW_KINDS:
+        for b in range(Q.NB):
+            for e in Q.bucket_ids(g, kind, b):
+                if hid(e):
+                    continue
+                c = g.q(category_of, e)
+                if c is not None:
+                    n[c] = n.get(c, 0) + 1
+    return {c: n[c] for c in CATEGORIES if c in n}
+
+
 # ---------------------------------------------------------------- 계산 필드(간단한 산식)
 class ExprError(ValueError):
     pass
@@ -678,12 +692,15 @@ def takeoff_parts(g, e) -> tuple:
     return parts
 
 
-def takeoff(g, categories, by_level: bool) -> list:
-    """재료 물량 표 행: (범주, [레벨], 재료) 묶음마다 {"category","level","material","count","area","volume"}. 정렬 = 묶음 키."""
+def takeoff(g, categories, by_level: bool, hid=None) -> list:
+    """재료 물량 표 행: (범주, [레벨], 재료) 묶음마다 {"category","level","material","count","area","volume"}. 정렬 = 묶음 키.
+    hid 는 빼는 요소 판정 함수(요소 id -> 참이면 뺀다, W2 예순다섯 번째 PR: 옵션·위상. schedopt). None 이면 이전과 같다."""
     groups: dict = {}
     for kind in TAKEOFF_KINDS:
         for b in range(Q.NB):
             for e in Q.bucket_ids(g, kind, b):
+                if hid is not None and hid(e):
+                    continue
                 r = g.q(element_row, e)
                 if not r or r["category"] not in categories:
                     continue

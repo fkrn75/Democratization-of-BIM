@@ -4439,16 +4439,47 @@ def _dangling_view_levels(ctx) -> list:
     return out
 
 
-class ScheduleRows(A):
+# 일람표·수량의 옵션 선택(W2 예순다섯 번째 PR, schedopt.py): 일람표 명령들이 같은 인자를 쓴다
+OptionsArg = Literal["main", "all"] | dict[Name, Name]
+OPTIONS_DESC = ("디자인 옵션 기준. 생략·main: 주 모델 + 세트마다 주 옵션(옵션을 쓰지 않은 프로젝트는 영향 없음), {세트: 옵션}: 그 옵션을 보고 적지 않은 세트는 주 옵션, "
+                "all: 모든 옵션 요소(이전 동작). view 와 함께 못 쓴다")
+VIEW_SCOPE_DESC = ("뷰 id. 주면 그 뷰에 보이는 요소만 센다: 뷰(또는 뷰 템플릿)의 옵션 선택과 위상 필터를 따른다(도면에 안 보이는 요소는 일람표에서도 뺀다). options 와 함께 못 쓴다")
+
+
+def sched_scope(ctx, a):
+    """일람표 명령의 (빼는 요소 판정 함수 또는 None, 응답에 더할 옵션 설명 또는 None). a.options·a.view 를 본다(schedopt.resolve)."""
+    from dobim_core import schedopt as SOP
+    if getattr(a, "view", None) is not None:
+        ctx.row(a.view, "view")
+    return SOP.resolve(ctx.g, getattr(a, "options", None), getattr(a, "view", None))
+
+
+class OptionScope(A):
+    """일람표·수량 명령의 공용 인자: 어느 옵션·뷰 기준으로 셀지."""
+    options: OptionsArg | None = Field(None, description=OPTIONS_DESC)
+    view: Id | None = Field(None, description=VIEW_SCOPE_DESC)
+
+    @model_validator(mode="after")
+    def _options_xor_view(self):
+        if self.options is not None and self.view is not None:
+            raise ValueError("options 와 view 는 함께 줄 수 없다(view 는 그 뷰의 옵션 선택을 따른다)")
+        return self
+
+
+class ScheduleRows(OptionScope):
     kind: Literal["door", "wall"]
     limit: int = Field(100, ge=1, le=1000, description="최대 개수. 응답 크기 상한에 걸리면 이보다 적게 돌려주고 page.truncated 로 알린다")
     cursor: str | None = Field(None, max_length=2048, description="이전 응답의 page.next_cursor")
 
 
 @command("schedule.rows", kind="query", risk="read", group="schedule", summary="문·벽 일람표 행",
-         args=ScheduleRows, idempotent=True, examples=[{"kind": "door", "limit": 5}])
+         args=ScheduleRows, idempotent=True, examples=[{"kind": "door", "limit": 5}, {"kind": "wall", "options": {"로비 배치": "B안"}}])
 def schedule_rows(ctx, a: ScheduleRows):
     rows = ctx.g.q(Q.schedule_sorted, a.kind)
+    hid, oinfo = sched_scope(ctx, a)   # 옵션·뷰가 숨기는 요소는 뺀다(W2 예순다섯 번째 PR). 뺄 것이 없으면 이전 경로 그대로
+    n_all = len(rows)
+    if hid is not None:
+        rows = [r for r in rows if not hid(r[0])]
     # 키셋 커서: 마지막으로 읽은 행의 (레벨 이름, 이름, id). 행은 이 키로 전순서이므로 이진 탐색으로 그 뒤에서 이어간다.
     # 읽는 동안 행이 삭제·삽입돼도 빠짐·중복이 없다. 이름·레벨이 바뀐 행은 새 키 위치로 옮겨 가므로 읽은 위치 뒤로 가면 다시 나올 수 있다.
     after = _dec_cursor(a.cursor, "schedule")
@@ -4471,17 +4502,34 @@ def schedule_rows(ctx, a: ScheduleRows):
     if clipped:
         out["clipped"] = [{"row": r, "column": c} for r, c in clipped]
         ctx.warn(f"길이 상한({limits.STR_MAX}자)을 넘는 옛 속성값 {len(clipped)}개는 앞 {limits.STR_MAX}자만 보인다(clipped 의 row 는 이 쪽 안의 번호)")
+    if oinfo is not None:   # 옵션 세트가 있는 프로젝트(또는 view 를 준 호출)에만 나온다: 옵션을 쓰지 않은 프로젝트의 응답은 이전과 같다
+        out["design_options"] = {**oinfo, "excluded": n_all - len(rows)}
     return out
 
 
-class ScheduleKind(A):
+class ScheduleKind(OptionScope):
     kind: Literal["door", "wall"]
 
 
 @command("schedule.summary", kind="query", risk="read", group="schedule", summary="일람표 합계",
-         args=ScheduleKind, idempotent=True, examples=[{"kind": "wall"}])
+         args=ScheduleKind, idempotent=True, examples=[{"kind": "wall"}, {"kind": "door", "view": F.V1}])
 def schedule_summary(ctx, a: ScheduleKind):
-    return ctx.g.q(Q.schedule_summary, a.kind)
+    hid, oinfo = sched_scope(ctx, a)
+    if oinfo is None:   # 옵션을 쓰지 않은 프로젝트: 이전 경로(버킷 합계 질의) 그대로
+        return ctx.g.q(Q.schedule_summary, a.kind)
+    n, w, c, ex = 0, 0.0, 0.0, 0   # 옵션·뷰가 숨기는 요소를 뺀 합계(버킷마다 더한 뒤 합치는 순서는 Q.schedule_summary 와 같다)
+    for b in range(Q.NB):
+        brows = ctx.g.q(Q.bucket_rows, a.kind, b)
+        rs = brows if hid is None else [r for r in brows if not hid(r[0])]
+        ex += len(brows) - len(rs)
+        n += len(rs)
+        if a.kind == "wall":
+            w, c = w + sum(r[4] for r in rs), c + sum(r[7] for r in rs)
+        else:
+            w += sum(r[5] for r in rs)
+    out = {"count": n, "total_length": w, "total_net_area": c} if a.kind == "wall" else {"count": n, "total_width": w}
+    out["design_options"] = {**oinfo, "excluded": ex}
+    return out
 
 
 # ================================================================ 뷰·도면 (S3)
