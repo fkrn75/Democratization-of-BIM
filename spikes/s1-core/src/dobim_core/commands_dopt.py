@@ -11,6 +11,7 @@
 - dopt.delete       옵션을 지운다(주 옵션이 아니고 쓰는 요소·뷰·템플릿이 없을 때만)
 - dopt.assign       요소를 옵션에 넣는다(호스트 벽에 놓인 문·창은 함께)
 - dopt.unassign     요소를 옵션에서 뺀다(주 모델로 돌아간다)
+- dopt.copy         한 옵션의 요소들을 같은 세트의 다른 옵션으로 복사한다(문·창 포함, 새 id, 한 트랜잭션, W2 예순네 번째 PR)
 - dopt.work.set     작업 옵션을 정한다(새 요소가 그 옵션에 속한다, W2 예순세 번째 PR. 없으면 주 모델)
 - dopt.status       뷰 기준으로 옵션이 보이게·숨기게 하는 요소 수와 요소별 판정
 - view.dopt.set     뷰(또는 뷰 템플릿)가 세트마다 보일 옵션을 정한다
@@ -473,6 +474,84 @@ def dopt_unassign(ctx, a: DoptUnassign):
         if moved:
             changed.append(eid)
     return {"changed": changed, "unchanged": len(direct) + len(extra) - len(changed), "hosted": extra}
+
+
+# ================================================================ dopt.copy (W2 예순네 번째 PR)
+SKIP_MAX = 20   # 응답에 싣는 건너뛴 요소 표본 수
+
+
+class DoptCopy(A):
+    forbid_null = True
+    set: Name = Field(description="옵션 세트 이름(원본·대상 옵션이 모두 이 세트의 옵션이다. 다른 세트로는 복사하지 않는다)")
+    from_option: Name = Field(description="복사해 올 옵션 이름(원본 요소가 속한 옵션)")
+    to_option: Name = Field(description="복사본이 속할 같은 세트의 다른 옵션 이름")
+    ids: list[Id] | None = Field(None, min_length=1, max_length=200, description="복사할 요소 id(모두 from_option 에 속해야 한다. 벽을 고르면 거기 놓인 문·창이 함께 간다). 생략하면 from_option 에 속한 복사할 수 있는 요소 전부")
+    new_ids: list[Id] | None = Field(None, max_length=500, description="새 id(복사본 순서). 비우면 자동. 실행 뒤 기록에는 실제 새 id 가 남아 재생이 같은 id 를 만든다")
+
+
+@command("dopt.copy", kind="mutation", risk="write", group="project.doptions",
+         summary="한 옵션의 요소들을 같은 세트의 다른 옵션으로 복사한다: 새 id 로 같은 자리에 복사하고(벽에 놓인 문·창 포함) 복사본을 대상 옵션에 넣는다. 한 트랜잭션이라 실행 취소 한 번에 모두 돌아온다. 없는 세트·옵션은 DOPT_UNKNOWN, 원본·대상이 같거나 원본 옵션에 없는 요소를 고르면 CONSTRAINT",
+         args=DoptCopy, since="0.64", examples=[{"set": "로비 배치", "from_option": "B안", "to_option": "A안"}])
+def dopt_copy(ctx, a: DoptCopy):
+    from dobim_core import commands_edit as CE
+    from dobim_core import xform as X
+    sets = _sets(ctx)
+    s = _find(sets, a.set)
+    for name, path in ((a.from_option, "/from_option"), (a.to_option, "/to_option")):
+        if name not in s["options"]:
+            raise _unknown_option(a.set, name, s["options"], path)   # 대상 옵션이 다른 세트의 것이어도 이 세트에 없으면 여기서 거절한다
+    if a.from_option == a.to_option:
+        raise DobimError("CONSTRAINT", f"원본과 대상 옵션이 같다: {a.from_option}", path="/to_option", hint="같은 세트의 다른 옵션을 주세요")
+    marks = _marks(ctx)
+    mine = {e for e, m in marks.items() if m == (a.set, a.from_option)}
+    skipped = []
+    if a.ids is not None:
+        for i, eid in enumerate(a.ids):
+            ctx.row(eid)
+            if eid not in mine:
+                m = marks.get(eid)
+                raise DobimError("CONSTRAINT", f"옵션 {a.set}/{a.from_option} 에 속하지 않은 요소다: {eid}" + (f" (소속 {m[0]}/{m[1]})" if m else " (주 모델)"), path=f"/ids/{i}",
+                                 hint="dopt.list·dopt.status 로 소속을 확인하세요. 다른 세트나 주 모델의 요소는 이 명령으로 복사하지 않는다(element.copy)",
+                                 details={"element": eid, "set": m[0] if m else None, "option": m[1] if m else None})
+        picks = list(dict.fromkeys(a.ids))
+    else:   # 복사할 수 있는 요소 전부: 호스트 없이는 못 가는 문·창과 복사 대상이 아닌 종류는 건너뛰고 알린다
+        picks = []
+        for eid in sorted(mine):
+            r = ctx.st.el[eid]
+            host = ctx.rels_in("hosts", eid)
+            why = None
+            if host and host[0] in mine:
+                continue   # 호스트(벽)와 함께 간다
+            if host:
+                why = "호스트 벽이 원본 옵션에 없다"
+            elif r["kind"] not in CE.EDIT_KINDS or r["kind"] in CE.NO_COPY_KINDS:
+                why = "복사할 수 없는 종류"
+            elif r["kind"] == "slab" and r["params"].get("use") == "pad":
+                why = "건물 패드는 겹쳐 복사할 수 없다"
+            else:
+                try:
+                    CE._pick(ctx, [eid], "옵션 복사", copy=True)
+                except DobimError as ex:
+                    why = ex.message
+            if why is not None:
+                skipped.append({"id": eid, "kind": r["kind"], "reason": why})
+            else:
+                picks.append(eid)
+    if not picks:
+        return {"set": a.set, "from_option": a.from_option, "to_option": a.to_option, "count": 0, "ids": [], "sources": [], "skipped": skipped[:SKIP_MAX]}
+    sel = CE._pick(ctx, picks, "옵션 복사", copy=True)
+    if len(sel) > CE.COPY_MAX:
+        raise DobimError("CONSTRAINT", f"한 번에 {CE.COPY_MAX}개까지 만든다(이번 {len(sel)}개)", path="/ids")
+    new = CE._copy_set(ctx, sel, X.move(0.0, 0.0), None, CE._new_ids(ctx, a.new_ids, len(sel)), [])
+    for nid in new:   # 복사본은 원본의 속성(위상 등)을 이어받고 소속만 대상 옵션으로 바꾼다
+        ctx.set_prop(nid, DO.PSET, DO.P_SET, a.set)
+        ctx.set_prop(nid, DO.PSET, DO.P_OPTION, a.to_option)
+    a.new_ids = new   # 로그에 새 id 를 남겨 재생이 같은 id 를 만든다
+    out = {"set": a.set, "from_option": a.from_option, "to_option": a.to_option, "count": len(new), "ids": new[:CE.ANS_IDS], "sources": sel[:CE.ANS_IDS],
+           "skipped": skipped[:SKIP_MAX]}
+    if len(new) > CE.ANS_IDS:
+        out["truncated"] = True
+    return out
 
 
 # ================================================================ view.dopt.set

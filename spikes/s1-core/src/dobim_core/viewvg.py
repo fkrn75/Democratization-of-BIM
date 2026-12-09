@@ -17,6 +17,7 @@ from __future__ import annotations
 from dobim_core import annot as AN
 from dobim_core import drawing as D
 from dobim_core import kinds as K
+from dobim_core import phases as PH
 from dobim_core import queries as Q
 from dobim_core import scene as SC
 from dobim_core import viewopt as OPV
@@ -104,8 +105,11 @@ def el_override(g, v, kind, eid):
     뷰에 위상 설정이 있으면(W2 예순 번째 PR, VIEW-22) 가장 아래에 위상의 기본 재정의(기존 회색·철거 파선)를 깔고 그 위에 범주·필터 재정의가 덮는다:
     같은 키(색)는 사용자 재정의가 이기고, 위상 필터가 보이지 않게 정한 요소는 사용자 재정의와 상관없이 숨긴다(재정의로 되살릴 수 없다)."""
     s = g.q(view_settings, v)
-    ph = PHV.override_of(g, v, eid)
-    ho = g.q(OPV.hidden_set, v)   # 디자인 옵션(W2 예순두 번째 PR, VIEW-23): 이 뷰가 고르지 않은 옵션의 요소는 위상·재정의와 상관없이 숨긴다(재정의로 되살릴 수 없다). 숨길 요소가 없으면 None
+    if kind in PH.REFERENCE_KINDS:   # 기준·주석 요소(통심선·참조 평면·모델 선·문자)는 위상 필터·위상 그래픽·옵션 숨김을 받지 않는다(W2 예순네 번째 PR). 범주·필터 재정의(VG)는 이전처럼 받는다
+        ph = ho = None
+    else:
+        ph = PHV.override_of(g, v, eid)
+        ho = g.q(OPV.hidden_set, v)   # 디자인 옵션(W2 예순두 번째 PR, VIEW-23): 이 뷰가 고르지 않은 옵션의 요소는 위상·재정의와 상관없이 숨긴다(재정의로 되살릴 수 없다). 숨길 요소가 없으면 None
     if s is None and ph is None and ho is None:
         return None
     if (ph is not None and not ph[0]) or (ho is not None and eid in ho):
@@ -147,7 +151,7 @@ def shown_scene(g, v):
     hid = D._hidden_pred(g, v)
     if hid is None:
         return sc
-    out = tuple(t for t in sc if t[0] in K.VG_ANNO_CATS or t[0] == "view" or not hid(t[1]))
+    out = tuple(t for t in sc if t[0] in K.VG_ANNO_CATS or t[0] == "view" or t[0] in PH.REFERENCE_KINDS or not hid(t[1]))   # 기준 요소(통심선 등)는 거르지 않는다(W2 예순네 번째 PR)
     return sc if len(out) == len(sc) else out
 
 

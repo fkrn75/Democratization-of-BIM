@@ -376,7 +376,7 @@ def phase_status(ctx, a: PhaseStatus):
         return c, d, s
     counts = {s: 0 for s in PH.STATUSES}
     for kind, e, _ml, _fl, _tx, _its, _bb in ctx.g.q(SC.view_scene, a.view):
-        if kind in K.VG_ANNO_CATS or kind == "view":
+        if kind in K.VG_ANNO_CATS or kind == "view" or kind in PH.REFERENCE_KINDS:   # 기준 요소(통심선 등)는 위상 판정 대상이 아니다(W2 예순네 번째 PR)
             continue
         counts[judge(e)[2]] += 1
     shown = sum(n for s, n in counts.items() if s in shows)
@@ -392,6 +392,9 @@ def phase_status(ctx, a: PhaseStatus):
         items = []
         for eid in a.ids:
             r = ctx.row(eid)
+            if r["kind"] in PH.REFERENCE_KINDS:   # 기준 요소: 위상이 없고 늘 보인다(status 없음)
+                items.append({"id": eid, "kind": r["kind"], "created": None, "demolished": None, "status": None, "shown": True})
+                continue
             c, d, s = judge(eid)
             items.append({"id": eid, "kind": r["kind"], "created": c, "demolished": d, "status": s, "shown": s in shows})
         out["items"] = items

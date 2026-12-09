@@ -646,4 +646,4 @@ def test_7_내보내기_스키마는_바뀌지_않았다():
 def test_7_명령_수는_그대로이고_가져오기_요약이_IFC4X3_를_알린다():
     from dobim_core import registry
     r = registry.load()
-    assert len(r) == 439 and "IFC4X3_ADD2" in r["ifc.import"].summary   # 이 PR 은 명령을 더하지 않았다. 명령 9개를 더한 W2 예순 번째 PR 이 기대 개수를 417 -> 426 으로 고쳤고, 명령 12개를 더한 W2 예순두 번째 PR 이 426 -> 438 로, 명령 1개(dopt.work.set)를 더한 W2 예순세 번째 PR 이 438 -> 439 로 고쳤다
+    assert len(r) == 440 and "IFC4X3_ADD2" in r["ifc.import"].summary   # 이 PR 은 명령을 더하지 않았다. 명령 9개를 더한 W2 예순 번째 PR 이 기대 개수를 417 -> 426 으로 고쳤고, 명령 12개를 더한 W2 예순두 번째 PR 이 426 -> 438 로, 명령 1개(dopt.work.set)를 더한 W2 예순세 번째 PR 이 438 -> 439 로 고쳤다, 명령 1개(dopt.copy)를 더한 W2 예순네 번째 PR 이 439 -> 440 으로 고쳤다
