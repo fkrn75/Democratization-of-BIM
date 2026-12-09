@@ -4,6 +4,7 @@
 가시성·그래픽 재정의(viewvg)가 이 모듈의 hidden_set 으로 그 뷰에서 옵션이 숨기는 요소를 얻어 요소를 그리지 않는다. 숨길 요소가 없으면(옵션 세트가 없거나 모든 옵션 요소가
 이 뷰에서 보임) None 이라 호출한 쪽은 이전 경로 그대로다(바이트 불변). 위상 판정(viewphase)과 같은 틀이다: 질의는 그래프 질의라 바뀐 요소·뷰만 다시 계산되고,
 요소별 판정은 질의 노드를 따로 만들지 않는다. ifcopenshell 을 import 하지 않는다.
+호스트 따르기(W2 예순일곱 번째 PR, baseline.md 126절): 옵션 소속이 없는 문·창은 호스트 벽의 소속을 따른다. 판정은 옵션 표 option_map 이 아니라 호스트 따르기를 더한 option_eff 를 읽는다.
 """
 from __future__ import annotations
 
@@ -22,6 +23,21 @@ def option_map(g) -> dict:
     """옵션 속성이 있는 요소 -> (세트 이름 또는 None, 옵션 이름 또는 None). 입력 ("dopts",)는 IFC 속성셋 DesignOption 을 한 번 훑은 표다:
     옵션 속성을 쓰는 효과가 있을 때만 바뀐다(다른 속성·요소 편집은 이 질의를 흔들지 않는다)."""
     return g.input(("dopts",))
+
+
+def option_followers(g) -> dict:
+    """옵션 소속이 없어 호스트 벽의 옵션 소속을 따르는 문·창 {개구 id: 호스트 벽 id}(W2 예순일곱 번째 PR). 옵션 세트가 없으면 옵션 표를 읽지 않고 빈 사전이다.
+    위상(viewphase.phase_followers)과 따로 판정한다: 문이 위상 속성은 없고 옵션 소속만 있을 수 있다."""
+    from dobim_core import viewphase as PHV
+    return PHV.opening_hosts(g, g.q(option_map)) if g.q(option_sets) else {}
+
+
+def option_eff(g) -> dict:
+    """옵션 표 option_map 에 호스트 따르기를 더한 표: 옵션 소속이 없는 문·창은 호스트 벽의 (세트, 옵션)을 가진다(자기 소속이 있으면 option_map 그대로).
+    옵션 판정(숨김 집합·일람표·간섭·상태 명령)은 모두 이 표를 읽는다. 따를 개구가 없으면 option_map 객체 그대로다(복사하지 않는다)."""
+    om = g.q(option_map)
+    fo = g.q(option_followers)
+    return {**om, **{d: om[w] for d, w in fo.items()}} if fo else om
 
 
 def view_selection(g, v):
@@ -53,7 +69,7 @@ def hidden_set(g, v):
     row = Q.el(g, v)
     if row is None or row["kind"] != "view":
         return None
-    hid = DO.hidden_ids(sets, g.q(option_map), DO.choice_of(sets, g.q(view_selection, v)))
+    hid = DO.hidden_ids(sets, g.q(option_eff), DO.choice_of(sets, g.q(view_selection, v)))   # 호스트 따르기를 더한 표(W2 예순일곱 번째 PR): 옵션 소속이 없는 문·창은 숨은 호스트 벽을 따라 숨는다
     return hid or None
 
 

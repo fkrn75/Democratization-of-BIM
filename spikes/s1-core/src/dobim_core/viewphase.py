@@ -5,6 +5,9 @@
 보이는 요소는 상태별 그래픽(기존 = 회색, 철거 = 파선)을 기본 재정의로 깐다. 뷰에 위상 설정(phase·phase_filter)이 없으면 view_phase 가 None 이고
 호출한 쪽은 이전 경로 그대로다. 질의(phase_names·phase_map·view_phase)는 그래프 질의라 바뀐 요소·뷰만 다시 계산된다. 요소별 판정(status_of·override_of)은
 질의 노드를 따로 만들지 않는 보통 함수다(요소마다 노드를 하나 더 만들지 않는다: 부른 질의의 의존으로 기록된다). ifcopenshell 을 import 하지 않는다.
+
+호스트 따르기(W2 예순일곱 번째 PR, baseline.md 126절): 위상 속성이 없는 문·창(관계 hosts 의 끝)은 호스트 벽의 위상을 따른다. 요소별 판정은 위상 표 phase_map 이 아니라
+호스트 따르기를 더한 phase_eff 를 읽는다(자기 속성이 있으면 phase_map 그대로). 벽 스윕·리빌 인스턴스(PH.HOST_FOLLOW_KINDS)는 행 자체에 속성이 없어 follow(호스트 id 로 바꿔 부른다)를 쓴다.
 """
 from __future__ import annotations
 
@@ -23,6 +26,47 @@ def phase_map(g) -> dict:
     """위상 속성이 있는 요소 -> (생성 위상 이름 또는 None, 철거 위상 이름 또는 None). 속성이 없는 요소는 들어 있지 않다(= 첫 위상에서 짓고 철거 없음).
     입력 ("phasing",)은 IFC 속성셋 Phasing 을 한 번 훑은 표다: 위상 속성을 쓰는 효과가 있을 때만 바뀐다(다른 속성·요소 편집은 이 질의를 흔들지 않는다)."""
     return g.input(("phasing",))
+
+
+def opening_hosts(g, own: dict) -> dict:
+    """호스트 종속 개구(문·창: 관계 hosts 의 끝)의 호스트 따르기 대상 {개구 id: 호스트 벽 id}(W2 예순일곱 번째 PR). own 은 속성 표(요소 -> 값: 위상 표 phase_map 또는 옵션 표
+    viewopt.option_map)다: 호스트 벽이 own 에 있고(자기 속성이 있다) 개구는 own 에 없는(자기 속성이 없다) 것만 담는다. 호스트도 속성이 없으면 개구와 호스트는 같은 기본
+    판정이라 따를 것이 없다. 위상과 옵션은 각자의 표로 따로 부른다(문이 위상 속성은 없고 옵션 속성만 있을 수 있다). 질의 노드를 따로 만들지 않는 보통 함수다(부른 질의의 의존으로
+    기록된다: 호스트의 hosts 관계와 own 이 바뀔 때 다시 계산된다)."""
+    out = {}
+    for w in own:
+        for d in Q.rel_out(g, "hosts", w):
+            if d not in own:
+                out[d] = w
+    return out
+
+
+def phase_followers(g) -> dict:
+    """위상 속성이 없어 호스트 벽의 위상 판정을 따르는 문·창 {개구 id: 호스트 벽 id}. 위상을 쓰지 않은 프로젝트(위상 표가 비었다)는 빈 사전이다."""
+    return opening_hosts(g, g.q(phase_map))
+
+
+def phase_eff(g) -> dict:
+    """요소별 위상 표 phase_map 에 호스트 따르기를 더한 표: 위상 속성이 없는 문·창은 호스트 벽의 (생성, 철거) 위상을 가진다(자기 속성이 있으면 phase_map 그대로).
+    위상 판정(도면·장면·상태·일람표)은 모두 이 표를 읽는다. 따를 개구가 없으면 phase_map 객체 그대로다(복사하지 않는다)."""
+    pm = g.q(phase_map)
+    fo = g.q(phase_followers)
+    return {**pm, **{d: pm[w] for d, w in fo.items()}} if fo else pm
+
+
+def hidden_of(names, shows, vi):
+    """위상 필터가 요소를 숨기는가 판정 함수 (생성 위상 이름, 철거 위상 이름) -> 참이면 숨는다(W2 예순일곱 번째 PR). 위상 상태가 필터가 보이는 상태(shows)에 없으면 숨긴다
+    (viewphase.override_of 와 같은 식). 도면(drawing._hidden_pred)·일람표(schedopt.phase_hidden)가 요소 수만큼 부르는 판정이라 같은 (생성, 철거) 쌍은 한 번만 계산해 쥔다
+    (위상 속성이 있는 요소의 쌍은 몇 종류뿐이다)."""
+    memo: dict = {}
+
+    def f(c, d):
+        k = (c, d)
+        r = memo.get(k)
+        if r is None:
+            r = memo[k] = PH.status(names, c, d, vi) not in shows
+        return r
+    return f
 
 
 def view_phase(g, v):
@@ -61,7 +105,7 @@ def status_of(g, v, eid):
     ph = g.q(view_phase, v)
     if ph is None:
         return None
-    c, d = g.q(phase_map).get(eid, (None, None))
+    c, d = g.q(phase_eff).get(eid, (None, None))   # 위상 속성이 없는 문·창은 호스트 벽의 위상(W2 예순일곱 번째 PR)
     return PH.status(g.q(phase_names), c, d, ph[0])
 
 
@@ -70,7 +114,7 @@ def override_of(g, v, eid):
     ph = g.q(view_phase, v)
     if ph is None:
         return None
-    c, d = g.q(phase_map).get(eid, (None, None))
+    c, d = g.q(phase_eff).get(eid, (None, None))   # 위상 속성이 없는 문·창은 호스트 벽의 위상(W2 예순일곱 번째 PR)
     s = PH.status(g.q(phase_names), c, d, ph[0])
     if s not in PH.FILTER_SHOWS[ph[1]]:
         return False, {}

@@ -14,11 +14,16 @@ import ifcopenshell.util.element as ue
 from dobim_core import dopts as DO
 
 
-def dropped_ids(sets, omap) -> list:
-    """주 옵션이 아닌 옵션에 속한 요소 id(알 수 없는 세트·옵션은 주 모델로 보고 빼지 않는다). 정렬해 결정적이다."""
+def dropped_ids(sets, omap, hosted_of=None) -> list:
+    """주 옵션이 아닌 옵션에 속한 요소 id(알 수 없는 세트·옵션은 주 모델로 보고 빼지 않는다). 정렬해 결정적이다.
+    hosted_of(벽 id) -> 그 벽이 호스트하는 문·창 id 들(관계 hosts)을 주면(W2 예순일곱 번째 PR) 옵션 소속이 없는 호스트된 문·창도 호스트 벽을 따라 뺀다:
+    도면·일람표(viewopt.option_eff)가 호스트의 소속을 따르므로 IFC 도 같다(벽만 빠지고 문이 떠 있지 않게). 자기 소속이 있는 문·창은 자기 소속대로다."""
     main = {n: m for n, _o, m in sets}
     opts = {n: o for n, o, _m in sets}
-    return sorted(e for e, (s, o) in omap.items() if s in main and o in opts[s] and o != main[s])
+    ids = {e for e, (s, o) in omap.items() if s in main and o in opts[s] and o != main[s]}
+    if hosted_of is not None:
+        ids |= {d for w in tuple(ids) for d in hosted_of(w) if d not in omap}
+    return sorted(ids)
 
 
 def filtered_copy(f, ids):

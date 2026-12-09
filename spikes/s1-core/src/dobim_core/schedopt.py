@@ -19,7 +19,8 @@
 
 간섭 검토(clash.*)와 모델 점검(model.check)도 같은 options 규약을 쓴다: option_filter 가 구성(빼는 요소)을, coexist_conflict·member_of 가 "한 구성에 함께 있을 수 없는 쌍"(같은 세트의 다른 옵션)을 정한다.
 
-판정은 요소 자신의 소속·위상만 본다(도면과 같다: 호스트 벽이 숨은 옵션에 있어도 문·창 자신이 주 모델이면 센다. dopt.assign 의 hosted 가 문·창을 같은 옵션에 넣는다).
+판정은 요소 자신의 소속·위상을 보되 소속·위상 속성이 없는 문·창은 호스트 벽의 것을 따른다(W2 예순일곱 번째 PR, 도면과 같다: viewphase.phase_eff·viewopt.option_eff. 자기 속성이 있으면 자기 것이고
+위상·옵션은 각각 따로 판정한다. dopt.assign 의 hosted 는 문·창에 자기 소속을 주는 길로 남는다).
 기준 요소(phases.REFERENCE_KINDS)는 위상으로 거르지 않고 호스트 종속 요소(phases.HOST_FOLLOW_KINDS)는 호스트 벽의 판정을 따른다(일람표 행은 이 종류가 아니라 방어이다).
 순수 질의다(시각·파일 접근 없음). 뺄 요소가 없으면 None 을 돌려 호출한 쪽이 이전 경로 그대로 돈다.
 """
@@ -60,9 +61,14 @@ def choice_for(g, options):
     return DO.choice_of(sets, None), ("all" if options == "all" else "main")
 
 
+def _option_hidden_q(g, items) -> frozenset:
+    """option_hidden 의 그래프 질의 본체(인자 items = 정렬한 (세트, 옵션) 튜플). 같은 문서 상태·같은 선택이면 한 번만 계산한다(W2 예순일곱 번째 PR)."""
+    return DO.hidden_ids(g.q(OPV.option_sets), g.q(OPV.option_eff), dict(items))
+
+
 def option_hidden(g, choice) -> frozenset:
-    """이 선택(세트별 보일 옵션)이 숨기는 요소."""
-    return DO.hidden_ids(g.q(OPV.option_sets), g.q(OPV.option_map), choice)
+    """이 선택(세트별 보일 옵션)이 숨기는 요소. 옵션 소속이 없는 문·창은 호스트 벽의 소속을 따른다(OPV.option_eff)."""
+    return g.q(_option_hidden_q, tuple(sorted(choice.items())))
 
 
 # ================================================================ 위상
@@ -76,21 +82,21 @@ def phase_ref(g, phase):
     return names, PH.view_index(names, phase)
 
 
-def phase_hidden(g, phase, flt):
-    """위상 인자가 빼는 요소 판정 함수(요소 id -> 빼는가)와 응답 설명. 표를 한 번만 읽어 쥐고 요소마다 판정한다(drawing._hidden_pred 와 같은 식).
-    위상 속성이 없는 요소(표에 없음)는 늘 같은 첫 위상 판정이라 한 번만 계산한다: 거기서 거르면 종류를 확인해 기준 요소는 남기고 스윕은 호스트를 따른다."""
+def _phase_pred_q(g, phase, flt):
+    """phase_hidden 의 그래프 질의 본체: (판정 함수, 기준 위상 이름). 같은 문서 상태·같은 인자(phase·flt)면 판정 함수(와 그 안의 (생성, 철거) 판정 표)를 다시 만들지 않고
+    재사용한다(W2 예순일곱 번째 PR: 호출마다 새로 만들어 위상 필터를 건 일람표의 캐시된 둘째 호출이 main 보다 늘었다). 위상 표·위상 목록이 바뀌면 질의가 다시 계산된다."""
     from dobim_core import queries as Q
     from dobim_core import viewphase as PHV
     names, vi = phase_ref(g, phase)
-    flt = flt or "all"
     shows = SCHED_SHOWS[flt]
-    pm = g.q(PHV.phase_map)
-    default_out = PH.status(names, None, None, vi) not in shows   # 위상 속성이 없는 요소의 판정(첫 위상에서 짓고 철거 없음)
+    pm = g.q(PHV.phase_eff)   # 위상 속성이 없는 문·창은 호스트 벽의 위상(W2 예순일곱 번째 PR)
+    out = PHV.hidden_of(names, shows, vi)
+    default_out = out(None, None)   # 위상 속성이 없는 요소의 판정(첫 위상에서 짓고 철거 없음)
 
     def hid(e):
         t = pm.get(e)
         if t is not None:
-            return PH.status(names, t[0], t[1], vi) not in shows
+            return out(t[0], t[1])
         if not default_out:
             return False
         r = Q.el(g, e)
@@ -101,9 +107,19 @@ def phase_hidden(g, phase, flt):
             h = PHV.follow(g, e)
             if h != e:
                 c, d = pm.get(h, (None, None))
-                return PH.status(names, c, d, vi) not in shows
+                return out(c, d)
         return True
-    return hid, {"phase": names[vi], "filter": flt}
+    return hid, names[vi]
+
+
+def phase_hidden(g, phase, flt):
+    """위상 인자가 빼는 요소 판정 함수(요소 id -> 빼는가)와 응답 설명. 표를 한 번만 읽어 쥐고 요소마다 판정한다(drawing._hidden_pred 와 같은 식: PHV.hidden_of).
+    위상 속성이 없는 요소(표에 없음)는 늘 같은 첫 위상 판정이라 한 번만 계산한다: 거기서 거르면 종류를 확인해 기준 요소는 남기고 스윕은 호스트를 따른다.
+    위상 속성이 없는 문·창은 호스트 벽의 판정을 쓴다(PHV.phase_eff)."""
+    flt = flt or "all"
+    phase_ref(g, phase)   # 목록에 없는 위상 이름은 질의 노드를 만들기 전에 PHASE_UNKNOWN 으로 거절한다
+    hid, name = g.q(_phase_pred_q, phase, flt)
+    return hid, {"phase": name, "filter": flt}
 
 
 def status_labeler(g, phase, view):
@@ -115,12 +131,16 @@ def status_labeler(g, phase, view):
         vi = vp[0] if vp is not None else len(names) - 1
     else:
         names, vi = phase_ref(g, phase)
-    pm = g.q(PHV.phase_map)
+    pm = g.q(PHV.phase_eff)   # 위상 속성이 없는 문·창은 호스트 벽의 위상(W2 예순일곱 번째 PR)
     cls = PH.status
+    memo: dict = {}   # 같은 (생성, 철거) 쌍은 한 번만 판정한다(PHV.hidden_of 와 같은 이유)
 
     def label(e):
-        c, d = pm.get(e, (None, None))
-        return STATUS_LABEL[cls(names, c, d, vi)]
+        t = pm.get(e, (None, None))
+        r = memo.get(t)
+        if r is None:
+            r = memo[t] = STATUS_LABEL[cls(names, t[0], t[1], vi)]
+        return r
     return label
 
 
@@ -139,7 +159,7 @@ def coexist_conflict(g):
     sets = g.q(OPV.option_sets)
     if not sets:
         return None
-    omap = g.q(OPV.option_map)
+    omap = g.q(OPV.option_eff)   # 옵션 소속이 없는 문·창은 호스트 벽의 소속(W2 예순일곱 번째 PR)
     if not omap:
         return None
 
@@ -160,7 +180,7 @@ def member_of(g):
     sets = g.q(OPV.option_sets)
     if not sets:
         return None
-    omap = g.q(OPV.option_map)
+    omap = g.q(OPV.option_eff)   # 옵션 소속이 없는 문·창은 호스트 벽의 소속(W2 예순일곱 번째 PR)
     return lambda e: DO.membership(sets, omap.get(e))
 
 

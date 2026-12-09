@@ -561,7 +561,7 @@ def schedule_compare(ctx, a: ScheduleCompare):
     main_totals = next(x["totals"] for x in out_opts if x["is_main"])
     for x in out_opts:
         x["delta_vs_main"] = _delta(x["totals"], main_totals)
-    in_set = frozenset(e for e, (s, o) in g.q(OPV.option_map).items() if s == name and o in opts)   # 이 세트의 어느 옵션에 속한 요소
+    in_set = frozenset(e for e, (s, o) in g.q(OPV.option_eff).items() if s == name and o in opts)   # 이 세트의 어느 옵션에 속한 요소(소속이 없는 문·창은 호스트 벽의 소속: W2 예순일곱 번째 PR)
     shared = run(pred(SOP.option_hidden(g, base) | in_set))   # 모든 옵션이 공통으로 갖는 요소(이 세트에 속하지 않고 다른 세트의 주 옵션 기준으로 보이는 것)
     out = {"set": name, "main": main, "kind": "table" if a.table is not None else "takeoff", "units": mode,
            "columns": columns_of(a.table) if a.table is not None else TAKEOFF_COLS, "shared": shared, "options": out_opts}
