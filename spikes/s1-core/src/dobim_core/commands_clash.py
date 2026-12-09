@@ -18,7 +18,7 @@ from dobim_core import clash as CL
 from dobim_core import commands as C
 from dobim_core import queries as Q
 from dobim_core import schedules as S
-from dobim_core.commands import A, Id, command
+from dobim_core.commands import OPTIONS_DESC, A, Id, OptionsArg, command
 from dobim_core.errors import DobimError
 
 ClashCategory = Literal[tuple(k for k in S.CATEGORIES if k != "rooms")]
@@ -51,6 +51,8 @@ class ClashDef(A):
                              description="허용 오차 mm: 겹침 깊이(겹친 덩어리의 최소 두께)가 이 값 이하인 쌍은 간섭이 아니다(면이 맞닿기만 한 것은 깊이 0). 기본 1mm")
     include_connected: bool = Field(False, description="true = 설계상 의도된 접합(호스팅·조인·보 끝이 닿은 기둥·주 보·난간의 원천·승강기가 뚫는 슬래브)도 센다")
     approx: bool = Field(True, description="false = 근사 형상(지붕·난간·승강기·커튼월·볼록하지 않은 일반 솔리드 등 경계 상자)의 요소는 뺀다")
+    options: OptionsArg | None = Field(None, description="디자인 옵션 기준(W2 예순여섯 번째 PR). " + OPTIONS_DESC + ". 범주·종류·레벨로 고른 묶음을 이 구성에 있는 요소로 좁힌다(id 로 직접 준 요소는 그대로). "
+                                       "어느 경우에도 같은 세트의 서로 다른 옵션에 속한 두 요소는 함께 있을 수 없어 간섭으로 보지 않는다(주 모델·다른 세트와의 간섭은 본다)")
 
 
 class ClashCheck(ClashDef):
@@ -65,8 +67,8 @@ def _all_ids(g, kind):
     return out
 
 
-def _resolve(g, sel: ClashSel) -> list:
-    """선택 묶음 -> 정렬된 요소 id. 없는 id 는 NOT_FOUND."""
+def _resolve(g, sel: ClashSel, hid=None, count=None) -> list:
+    """선택 묶음 -> 정렬된 요소 id. 없는 id 는 NOT_FOUND. hid 는 옵션이 빼는 요소 판정(범주·종류·레벨로 고른 요소에만 건다), count 는 뺀 수를 더하는 [수] 리스트."""
     picked = set()
     for c in sel.categories:
         picked.update(S.category_ids(g, c))
@@ -77,6 +79,11 @@ def _resolve(g, sel: ClashSel) -> list:
                 picked.add(e)
     if sel.level is not None:
         picked = {e for e in picked if S._level_of(g, e, Q.el(g, e)["kind"]) == sel.level}
+    if hid is not None:
+        kept = {e for e in picked if not hid(e)}
+        if count is not None:
+            count[0] += len(picked) - len(kept)
+        picked = kept
     for e in sel.ids:
         if Q.el(g, e) is None:
             raise DobimError("NOT_FOUND", f"없는 요소: {e}", path="/ids")
@@ -103,15 +110,27 @@ def _sel_dump(s: ClashSel) -> dict:
 
 def _definition(a: ClashDef) -> dict:
     return {"a": _sel_dump(a.a), **({"b": _sel_dump(a.b)} if a.b is not None else {}),
-            "tolerance": a.tolerance, "include_connected": a.include_connected, "approx": a.approx}
+            "tolerance": a.tolerance, "include_connected": a.include_connected, "approx": a.approx, **({"options": a.options} if a.options is not None else {})}
 
 
 def _run(ctx, a: ClashDef):
     """검사를 돌려 (결과 dict, 묶음 a, 묶음 b) 를 돌려준다."""
+    from dobim_core import schedopt as SOP
     g = ctx.g
-    ids_a = _resolve(g, a.a)
-    ids_b = _resolve(g, a.b) if a.b is not None else None
-    r = CL.check(g, ids_a, ids_b, a.tolerance, a.include_connected, a.approx)
+    hid, info = SOP.option_filter(g, a.options)   # 옵션 세트가 없는 프로젝트는 (None, None): 이전 경로 그대로
+    conflict = SOP.coexist_conflict(g)
+    n_el, n_pairs = [0], [0]
+    ids_a = _resolve(g, a.a, hid, n_el)
+    ids_b = _resolve(g, a.b, hid, n_el) if a.b is not None else None
+
+    def skip(x, y):   # 같은 세트의 다른 옵션에 속한 두 요소는 한 구성에 함께 있을 수 없다
+        if conflict(x, y):
+            n_pairs[0] += 1
+            return True
+        return False
+    r = CL.check(g, ids_a, ids_b, a.tolerance, a.include_connected, a.approx, skip if conflict is not None else None)
+    if info is not None:   # 옵션 세트가 있는 프로젝트에만: 어느 구성의 검사인지와 뺀 요소·쌍 수(옵션을 쓰지 않은 프로젝트의 응답은 이전과 같다)
+        r["design_options"] = {**info, "excluded_elements": n_el[0], "excluded_pairs": n_pairs[0]}
     if len(r["pairs"]) > PAIRS_MAX:
         raise DobimError("CONSTRAINT", f"간섭 쌍이 {PAIRS_MAX}개를 넘는다({len(r['pairs'])}): 선택을 좁히거나 허용 오차를 키우세요", path="/tolerance")
     return r, set(ids_a), set(ids_b) if ids_b is not None else None
@@ -144,7 +163,8 @@ def _page_of(rows, total, start, base, key="pairs"):
          summary="간섭 검토: 두 요소 묶음(범주·종류·id) 사이의 3D 겹침을 깊이 큰 순으로 알린다(모델은 바꾸지 않는다)",
          args=ClashCheck, idempotent=True, since="0.26",
          examples=[{"a": {"categories": ["walls"]}, "b": {"categories": ["doors"]}, "tolerance": 1.0},
-                   {"a": {"categories": ["walls"]}, "limit": 10}])
+                   {"a": {"categories": ["walls"]}, "limit": 10},
+                   {"a": {"categories": ["walls"]}, "options": "all"}])
 def clash_check(ctx, a: ClashCheck):
     r, sa, sb = _run(ctx, a)
     start = C._dec_cursor(a.cursor, "int") or 0
@@ -154,6 +174,8 @@ def clash_check(ctx, a: ClashCheck):
     ns = r["no_shape"]
     base = {"count": len(r["pairs"]), "tolerance_mm": a.tolerance,
             "checked": {"candidates": r["candidates"], "no_shape": len(ns), "no_shape_ids": ns[:5]}}
+    if "design_options" in r:
+        base["design_options"] = r["design_options"]
     return _page_of(rows, len(r["pairs"]), start, base)
 
 # ---------------------------------------------------------------- 내보내기
@@ -217,8 +239,11 @@ def clash_export(ctx, a: ClashExport):
     except BaseException:
         C._drop_snapshot(p, snap, ctx.eng.workspace)
         raise
-    return {"path": p.name, "format": ext[1:], "rows": len(rows), "count": len(r["pairs"]), "truncated": truncated, "bytes": len(blob),
-            "rev": ctx.eng.rev, "snapshot": snap}
+    out = {"path": p.name, "format": ext[1:], "rows": len(rows), "count": len(r["pairs"]), "truncated": truncated, "bytes": len(blob),
+           "rev": ctx.eng.rev, "snapshot": snap}
+    if "design_options" in r:
+        out["design_options"] = r["design_options"]
+    return out
 
 
 # ---------------------------------------------------------------- 비교
@@ -285,4 +310,6 @@ def clash_compare(ctx, a: ClashCompare):
             "now": {"rev": ctx.eng.rev, "count": len(r["pairs"])},
             "new_count": len(new_keys), "resolved_count": len(gone_keys), "changed_count": len(changed), "unchanged_count": len(both) - len(changed),
             "definition_from": "args" if a.definition is not None else "file"}
+    if "design_options" in r:
+        base["design_options"] = r["design_options"]
     return _page_of(rows, total, start, base, key="items")

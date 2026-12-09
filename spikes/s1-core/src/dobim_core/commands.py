@@ -4443,26 +4443,36 @@ def _dangling_view_levels(ctx) -> list:
 OptionsArg = Literal["main", "all"] | dict[Name, Name]
 OPTIONS_DESC = ("디자인 옵션 기준. 생략·main: 주 모델 + 세트마다 주 옵션(옵션을 쓰지 않은 프로젝트는 영향 없음), {세트: 옵션}: 그 옵션을 보고 적지 않은 세트는 주 옵션, "
                 "all: 모든 옵션 요소(이전 동작). view 와 함께 못 쓴다")
-VIEW_SCOPE_DESC = ("뷰 id. 주면 그 뷰에 보이는 요소만 센다: 뷰(또는 뷰 템플릿)의 옵션 선택과 위상 필터를 따른다(도면에 안 보이는 요소는 일람표에서도 뺀다). options 와 함께 못 쓴다")
+VIEW_SCOPE_DESC = ("뷰 id. 주면 그 뷰에 보이는 요소만 센다: 뷰(또는 뷰 템플릿)의 옵션 선택과 위상 필터를 따른다(도면에 안 보이는 요소는 일람표에서도 뺀다). "
+                   "options·phase·phase_filter 와 함께 못 쓴다")
+PHASE_DESC = ("기준 위상 이름(W2 예순여섯 번째 PR). 주면 요소를 이 위상에서 본 상태(기존·신설·철거·미래·이전 철거)로 판정해 phase_filter 가 보이는 상태만 센다. "
+              "생략하면 phase_filter 를 줬을 때 마지막 위상. 위상 인자를 모두 생략하면 위상으로 거르지 않는다. 목록에 없는 이름은 PHASE_UNKNOWN. view 와 함께 못 쓴다")
+SchedPhaseFilter = Literal["all", "new", "existing_new", "demolition", "existing", "demolished"]
+PHASE_FILTER_DESC = ("위상 필터. all(전체 보기: 기존·신설·철거, 미래·이전 철거는 뺀다), new(신설만), existing_new(기존+신설), demolition(철거 표시: 기존+철거), "
+                     "existing(기존만), demolished(철거만: 이 위상에서 철거하는 요소의 물량). 생략하고 phase 만 주면 all. view 와 함께 못 쓴다")
 
 
 def sched_scope(ctx, a):
-    """일람표 명령의 (빼는 요소 판정 함수 또는 None, 응답에 더할 옵션 설명 또는 None). a.options·a.view 를 본다(schedopt.resolve)."""
+    """일람표 명령의 (빼는 요소 판정 함수 또는 None, 응답에 더할 옵션 설명 또는 None). a.options·a.view·a.phase·a.phase_filter 를 본다(schedopt.resolve)."""
     from dobim_core import schedopt as SOP
     if getattr(a, "view", None) is not None:
         ctx.row(a.view, "view")
-    return SOP.resolve(ctx.g, getattr(a, "options", None), getattr(a, "view", None))
+    return SOP.resolve(ctx.g, getattr(a, "options", None), getattr(a, "view", None), getattr(a, "phase", None), getattr(a, "phase_filter", None))
 
 
 class OptionScope(A):
-    """일람표·수량 명령의 공용 인자: 어느 옵션·뷰 기준으로 셀지."""
+    """일람표·수량 명령의 공용 인자: 어느 옵션·위상·뷰 기준으로 셀지."""
     options: OptionsArg | None = Field(None, description=OPTIONS_DESC)
     view: Id | None = Field(None, description=VIEW_SCOPE_DESC)
+    phase: Name | None = Field(None, description=PHASE_DESC)
+    phase_filter: SchedPhaseFilter | None = Field(None, description=PHASE_FILTER_DESC)
 
     @model_validator(mode="after")
     def _options_xor_view(self):
         if self.options is not None and self.view is not None:
             raise ValueError("options 와 view 는 함께 줄 수 없다(view 는 그 뷰의 옵션 선택을 따른다)")
+        if self.view is not None and (self.phase is not None or self.phase_filter is not None):
+            raise ValueError("phase·phase_filter 와 view 는 함께 줄 수 없다(view 는 그 뷰의 위상·필터를 따른다)")
         return self
 
 
@@ -4473,7 +4483,7 @@ class ScheduleRows(OptionScope):
 
 
 @command("schedule.rows", kind="query", risk="read", group="schedule", summary="문·벽 일람표 행",
-         args=ScheduleRows, idempotent=True, examples=[{"kind": "door", "limit": 5}, {"kind": "wall", "options": {"로비 배치": "B안"}}])
+         args=ScheduleRows, idempotent=True, examples=[{"kind": "door", "limit": 5}, {"kind": "wall", "options": {"로비 배치": "B안"}}, {"kind": "wall", "phase": "철거", "phase_filter": "demolished"}])
 def schedule_rows(ctx, a: ScheduleRows):
     rows = ctx.g.q(Q.schedule_sorted, a.kind)
     hid, oinfo = sched_scope(ctx, a)   # 옵션·뷰가 숨기는 요소는 뺀다(W2 예순다섯 번째 PR). 뺄 것이 없으면 이전 경로 그대로
@@ -4512,7 +4522,7 @@ class ScheduleKind(OptionScope):
 
 
 @command("schedule.summary", kind="query", risk="read", group="schedule", summary="일람표 합계",
-         args=ScheduleKind, idempotent=True, examples=[{"kind": "wall"}, {"kind": "door", "view": F.V1}])
+         args=ScheduleKind, idempotent=True, examples=[{"kind": "wall"}, {"kind": "door", "view": F.V1}, {"kind": "wall", "phase": "철거", "phase_filter": "demolished"}])
 def schedule_summary(ctx, a: ScheduleKind):
     hid, oinfo = sched_scope(ctx, a)
     if oinfo is None:   # 옵션을 쓰지 않은 프로젝트: 이전 경로(버킷 합계 질의) 그대로

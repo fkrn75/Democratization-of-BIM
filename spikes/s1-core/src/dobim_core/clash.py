@@ -793,9 +793,10 @@ def pair_overlap(sa: Shape, sb: Shape):
     return sum(it[0] for it in items), dep, pt
 
 
-def check(g, ids_a, ids_b, tol, include_connected=False, approx=True):
+def check(g, ids_a, ids_b, tol, include_connected=False, approx=True, skip_pair=None):
     """간섭 쌍을 찾는다. ids_b 가 None 이면 ids_a 안의 쌍. 반환 {"pairs": [(a, b, 깊이, exact, 부피, 대표점)](깊이 큰 순, 같으면 id 순), "no_shape": [...],
-    "candidates": 넓은 단계 후보 쌍 수, "run": Run}. a < b 로 정규화한 쌍이라 같은 쌍이 두 번 나오지 않는다."""
+    "candidates": 넓은 단계 후보 쌍 수, "run": Run}. a < b 로 정규화한 쌍이라 같은 쌍이 두 번 나오지 않는다.
+    skip_pair(a, b) 가 참인 쌍은 보지 않는다(W2 예순여섯 번째 PR: 한 구성에 함께 있을 수 없는 서로 다른 디자인 옵션의 두 요소). 후보 수(candidates)에는 센다. None 이면 이전과 같다."""
     run = Run(g)
     same = ids_b is None
     ib = ids_a if same else ids_b
@@ -814,7 +815,7 @@ def check(g, ids_a, ids_b, tol, include_connected=False, approx=True):
     linked = set() if include_connected else linked_pairs(g, sorted(set(e for pr in cand for e in pr)))
     out = []
     for a, b in cand:
-        if (a, b) in linked:
+        if (a, b) in linked or (skip_pair is not None and skip_pair(a, b)):
             continue
         sa, sb = run.shapes[a], run.shapes[b]
         vol, d, pt = pair_overlap(sa, sb)
