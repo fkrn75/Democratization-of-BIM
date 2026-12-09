@@ -18,6 +18,7 @@ from pydantic import Field, model_validator
 from dobim_core import commands as C
 from dobim_core import fixture as F
 from dobim_core import punits as PU
+from dobim_core import schedopt as SOP
 from dobim_core import schedules as S
 from dobim_core.commands import A, Name, OptionScope, Text, command
 from dobim_core.errors import DobimError
@@ -79,7 +80,7 @@ class TableSpec(OptionScope):
                 raise ValueError(f"계산 필드 {c.name}: {ex}")
             known.add(c.name)
         used = list(self.fields or ()) + [f.field for f in self.filters] + [s.field for s in self.sort] + list(self.group_by)
-        bad = sorted({f for f in used if f not in known})
+        bad = sorted({f for f in used if f not in known and f != SOP.PHASE_FIELD})   # phase_status(기준 위상에서 본 요소 상태)는 어느 범주에서나 쓰는 열이라 범주 필드 목록 밖에서 따로 허용한다(계산 필드 산식에는 쓰지 않는다: 문자 값)
         if bad and self.category == S.MULTI:
             raise ValueError(f"다중 범주 일람표는 모든 범주가 공유하는 필드만 쓸 수 있다(범주별 필드는 고를 수 없다): {', '.join(bad)} (쓸 수 있는 필드: {', '.join(S.fields_of(self.category))})")
         if bad:
@@ -121,12 +122,16 @@ def compute(ctx, a: TableSpec, scope=None) -> tuple[list, dict]:
     trees = [(c.name, S.parse_expr(c.expr, set(S.fields_of(a.category)) | {x.name for x in a.calc})) for c in a.calc]
     rows = []
     excluded = 0
+    used = set(a.fields or ()) | {f.field for f in a.filters} | {s.field for s in a.sort} | set(a.group_by)
+    label = SOP.status_labeler(g, a.phase, a.view) if SOP.PHASE_FIELD in used else None   # phase_status 열(W2 예순여섯 번째 PR): 쓸 때만 위상 표를 읽는다
     for e in (g.q(S.multi_ids, tuple(sorted(a.categories))) if a.category == S.MULTI else g.q(S.category_ids, a.category)):
         if hid is not None and hid(e):
             excluded += 1
             continue
         r = S.convert_project(g.q(S.element_row, e), S.FIELD_UNIT, specs, "mm") if mode == "project" else S.convert_units(g.q(S.element_row, e), mode, S.FIELD_UNIT)
         r = dict(r)
+        if label is not None:
+            r[SOP.PHASE_FIELD] = label(e)
         for name, t in trees:
             r[name] = S.eval_expr(t, r)
         rows.append(r)
@@ -162,7 +167,7 @@ class ScheduleCategories(OptionScope):
 
 
 @command("schedule.categories", kind="query", risk="read", group="schedule", summary="일람표 범주·필드 목록",
-         args=ScheduleCategories, idempotent=True, since="0.9", examples=[{}, {"options": "all"}, {"view": F.V1}])
+         args=ScheduleCategories, idempotent=True, since="0.9", examples=[{}, {"options": "all"}, {"view": F.V1}, {"phase": "철거", "phase_filter": "demolished"}])
 def schedule_categories(ctx, a: ScheduleCategories):
     hid, oinfo = option_scope(ctx, a)
     counts = ctx.g.q(S.category_counts) if hid is None else S.category_counts_in(ctx.g, hid)   # 요소 수도 옵션·뷰가 숨기는 요소를 뺀다(표와 같은 기준)
@@ -171,7 +176,7 @@ def schedule_categories(ctx, a: ScheduleCategories):
            "additive": list(S.ADDITIVE),
            "multi": {"label": "다중 범주(여러 범주를 한 표에: category multi + categories)", "fields": list(S.MULTI_FIELDS),
                      "default_fields": list(S.MULTI_DEFAULT_FIELDS), "additive": ["count"], "categories": list(S.CATEGORIES)}}
-    if oinfo is not None:   # 옵션 세트가 있는 프로젝트(또는 view 를 준 호출)에만: 어느 기준의 요소 수인지
+    if oinfo is not None:   # 옵션 세트가 있는 프로젝트(또는 view·위상 인자를 준 호출)에만: 어느 기준의 요소 수인지
         out["design_options"] = oinfo
     return out
 
@@ -202,7 +207,9 @@ def _clip_cells(ctx, items):
                    {"category": "multi", "categories": ["walls", "doors", "windows"], "fields": ["category", "name", "type", "level", "count"], "group_by": ["category"], "itemize": False},
                    {"category": "walls", "fields": ["name", "length", "area"], "options": {"로비 배치": "B안"}},
                    {"category": "walls", "fields": ["name", "area"], "options": "all"},
-                   {"category": "walls", "fields": ["name", "area"], "view": F.V1}])
+                   {"category": "walls", "fields": ["name", "area"], "view": F.V1},
+                   {"category": "walls", "fields": ["name", "phase_status", "area"], "phase": "철거", "phase_filter": "demolished", "units": "m"},
+                   {"category": "walls", "fields": ["phase_status", "area", "count"], "group_by": ["phase_status"], "itemize": False, "phase": "철거"}])
 def schedule_table(ctx, a: ScheduleTable):
     scope = option_scope(ctx, a)
     cols, t = compute(ctx, a, scope)
@@ -263,7 +270,7 @@ def takeoff_round(ctx, a: TakeoffSpec, rows: list, total):
 @command("schedule.takeoff", kind="query", risk="read", group="schedule", summary="재료 물량(범주·레벨·재료별 면적·부피)",
          args=TakeoffSpec, idempotent=True, since="0.9",
          examples=[{"categories": ["walls", "floors"], "by_level": True}, {"categories": ["walls"], "options": {"로비 배치": "B안"}},
-                   {"categories": ["walls"], "view": F.V1}])
+                   {"categories": ["walls"], "view": F.V1}, {"categories": ["walls"], "phase": "철거", "phase_filter": "demolished", "units": "m"}])
 def schedule_takeoff(ctx, a: TakeoffSpec):
     scope = option_scope(ctx, a)
     rows = takeoff_rows(ctx, a, scope)
@@ -416,6 +423,8 @@ def schedule_export(ctx, a: ScheduleExport):
         nrows = len(rows)
     if scope[1] is not None and scope[1]["mode"] != "all" and not a.title:   # 옵션 기준을 제목에 밝힌다(어느 대안의 일람표인지 시트에서 알 수 있게). 옵션을 쓰지 않은 프로젝트의 제목은 그대로다
         title += " (" + ", ".join(f"{s}: {o}" for s, o in scope[1]["choice"].items()) + ")" if scope[1]["choice"] else ""
+    if scope[1] is not None and scope[1]["mode"] != "view" and "phase" in scope[1] and not a.title:   # 위상 기준도 밝힌다(철거 물량표인지 신설 물량표인지 시트에서 알 수 있게)
+        title += f" [위상 {scope[1]['phase']['phase']}: {SOP.SCHED_FILTER_LABEL[scope[1]['phase']['filter']]}]"
     out = {"path": p.name, "format": ext[1:], "rows": nrows, "columns": header}
     if scope[1] is not None:
         out["design_options"] = scope[1]
@@ -460,9 +469,11 @@ COMPARE_GROUPS_MAX = 100   # 옵션마다 돌려주는 그룹 소계의 상한(�
 
 
 class ScheduleCompare(A):
-    set: Name | None = Field(None, description="비교할 옵션 세트 이름(그 세트의 옵션마다 같은 일람표·물량표를 돌린다). 프로젝트에 세트가 하나뿐이면 생략할 수 있다")
-    table: TableSpec | None = Field(None, description="옵션마다 돌릴 일람표(table·takeoff 중 하나만). options·view 는 주지 않는다: 이 명령이 옵션을 정한다")
-    takeoff: TakeoffSpec | None = Field(None, description="옵션마다 돌릴 재료 물량(table·takeoff 중 하나만). options·view 는 주지 않는다")
+    by: Literal["options", "phases"] = Field("options", description="비교 축(W2 예순여섯 번째 PR). options: 세트의 옵션마다 같은 표를 돌린다(기본). phases: 기준 위상에서 본 기존·철거·신설 상태마다 돌려 공사 전(기존+철거)·공사 후(기존+신설)·순증감을 낸다")
+    set: Name | None = Field(None, description="by=options: 비교할 옵션 세트 이름(그 세트의 옵션마다 같은 일람표·물량표를 돌린다). 프로젝트에 세트가 하나뿐이면 생략할 수 있다. by=phases 에서는 주지 않는다(옵션은 주 모델 + 각 세트의 주 옵션)")
+    phase: Name | None = Field(None, description="by=phases: 기준 위상 이름(생략하면 마지막 위상). by=options 에서는 주지 않는다(옵션별 표에 위상을 걸려면 table·takeoff 의 phase·phase_filter 를 쓴다)")
+    table: TableSpec | None = Field(None, description="돌릴 일람표(table·takeoff 중 하나만). options·view 는 주지 않는다: 이 명령이 옵션을 정한다. by=phases 에서는 phase·phase_filter 도 주지 않는다")
+    takeoff: TakeoffSpec | None = Field(None, description="돌릴 재료 물량(table·takeoff 중 하나만). options·view 는 주지 않는다. by=phases 에서는 phase·phase_filter 도 주지 않는다")
 
     @model_validator(mode="after")
     def _one(self):
@@ -471,6 +482,13 @@ class ScheduleCompare(A):
         spec = self.table if self.table is not None else self.takeoff
         if spec.options is not None or spec.view is not None:
             raise ValueError("schedule.compare 는 옵션을 스스로 정한다: table·takeoff 에 options·view 를 주지 않는다")
+        if self.by == "phases":
+            if self.set is not None:
+                raise ValueError("by=phases 에서는 set 을 주지 않는다")
+            if spec.phase is not None or spec.phase_filter is not None:
+                raise ValueError("by=phases 는 위상 상태를 스스로 정한다: table·takeoff 에 phase·phase_filter 를 주지 않는다(기준 위상은 이 명령의 phase)")
+        elif self.phase is not None:
+            raise ValueError("phase 는 by=phases 에서만 준다")
         return self
 
 
@@ -491,12 +509,15 @@ def _delta(cur: dict, base: dict) -> dict:
 @command("schedule.compare", kind="query", risk="read", group="schedule", summary="옵션별 일람표·물량 비교(세트의 옵션마다 같은 표를 돌린 합계)",
          args=ScheduleCompare, idempotent=True, since="0.65",
          examples=[{"table": {"category": "walls", "fields": ["name", "length", "area"], "group_by": ["level"], "units": "m"}},
-                   {"takeoff": {"categories": ["walls", "floors"], "units": "m"}}])
+                   {"takeoff": {"categories": ["walls", "floors"], "units": "m"}},
+                   {"by": "phases", "phase": "철거", "takeoff": {"categories": ["walls"], "units": "m"}},
+                   {"by": "phases", "table": {"category": "walls", "fields": ["phase_status", "area"], "group_by": ["phase_status"], "itemize": False, "units": "m"}}])
 def schedule_compare(ctx, a: ScheduleCompare):
     from dobim_core import dopts as DO
-    from dobim_core import schedopt as SOP
     from dobim_core import viewopt as OPV
     g = ctx.g
+    if a.by == "phases":
+        return _compare_phases(ctx, a)
     sets = g.q(OPV.option_sets)
     if not sets:
         raise DobimError("DOPT_UNKNOWN", "옵션 세트가 없어 비교할 대안이 없다", path="/set", hint="dopt.set.add 로 세트를 더하고 dopt.assign 으로 요소를 옵션에 넣으세요", details={"sets": []})
@@ -513,7 +534,12 @@ def schedule_compare(ctx, a: ScheduleCompare):
     spec = a.table if a.table is not None else a.takeoff
     mode, specs = resolve_units(ctx, spec.units, "mm" if a.table is not None else "m")
 
+    ph_hid = ph_info = None
+    if spec.phase is not None or spec.phase_filter is not None:   # 옵션별 비교에 위상 필터를 함께 건다(예: 옵션마다 신설 물량)
+        ph_hid, ph_info = SOP.phase_hidden(g, spec.phase, spec.phase_filter)
+
     def run(hid):
+        hid = SOP.either(hid, ph_hid)
         if a.table is not None:
             _cols, t = compute(ctx, a.table, (hid, None))
             gs = [{"key": gr["key"], "totals": gr["totals"]} for gr in t["groups"]]
@@ -539,6 +565,52 @@ def schedule_compare(ctx, a: ScheduleCompare):
     shared = run(pred(SOP.option_hidden(g, base) | in_set))   # 모든 옵션이 공통으로 갖는 요소(이 세트에 속하지 않고 다른 세트의 주 옵션 기준으로 보이는 것)
     out = {"set": name, "main": main, "kind": "table" if a.table is not None else "takeoff", "units": mode,
            "columns": columns_of(a.table) if a.table is not None else TAKEOFF_COLS, "shared": shared, "options": out_opts}
+    if a.table is not None:
+        out["category"] = a.table.category
+    if mode == "project":
+        out["unit_of"] = unit_info(specs)
+    if ph_info is not None:
+        out["phase"] = ph_info
+    return out
+
+
+# ---------------------------------------------------------------- schedule.compare by=phases (W2 예순여섯 번째 PR): 공사 전·후·순증감
+PHASE_STATES = ("existing", "demolished", "new")   # 기준 위상에서 일람표가 세는 상태(미래·이전 철거는 그 위상에 없다)
+
+
+def _compare_phases(ctx, a: ScheduleCompare):
+    """기준 위상에서 본 기존·철거·신설 상태마다 같은 일람표·물량표를 돌린다. before = 기존 + 철거(공사 전), after = 기존 + 신설(공사 후), net_change = after - before.
+    옵션은 주 모델 + 각 세트의 주 옵션으로 고정한다."""
+    g = ctx.g
+    opt_hid, _oinfo = SOP.option_filter(g, None)
+    spec = a.table if a.table is not None else a.takeoff
+    if a.table is not None and a.phase is not None:
+        a = a.model_copy(update={"table": a.table.model_copy(update={"phase": a.phase})})   # phase_status 열의 기준 위상이 이 비교의 기준과 같게 한다
+    mode, specs = resolve_units(ctx, spec.units, "mm" if a.table is not None else "m")
+
+    def run(flt):
+        hid, info = SOP.phase_hidden(g, a.phase, flt)
+        hid = SOP.either(opt_hid, hid)
+        if a.table is not None:
+            _cols, t = compute(ctx, a.table, (hid, None))
+            gs = [{"key": gr["key"], "totals": gr["totals"]} for gr in t["groups"]]
+            r = {"matched": t["matched"], "totals": t["totals"], "groups": gs[:COMPARE_GROUPS_MAX]}
+            if len(gs) > COMPARE_GROUPS_MAX:
+                r["groups_truncated"] = True
+            return r, info
+        rows = takeoff_rows(ctx, a.takeoff, (hid, None))
+        total = {"area": sum(r["area"] for r in rows if r["area"] is not None), "volume": sum(r["volume"] for r in rows)}
+        rows, total = takeoff_round(ctx, a.takeoff, rows, total)
+        return {"totals": total, "items": [[r[c] for c in TAKEOFF_COLS] for r in rows]}, info
+    states, info = [], None
+    for s in PHASE_STATES:
+        r, info = run(s)
+        states.append({"state": s, "label": SOP.STATUS_LABEL[s], **r})
+    before, _i = run("demolition")
+    after, _i = run("existing_new")
+    out = {"by": "phases", "phase": info["phase"], "kind": "table" if a.table is not None else "takeoff", "units": mode,
+           "columns": columns_of(a.table) if a.table is not None else TAKEOFF_COLS, "states": states,
+           "before": before, "after": after, "net_change": _delta(after["totals"], before["totals"])}
     if a.table is not None:
         out["category"] = a.table.category
     if mode == "project":

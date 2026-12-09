@@ -21,7 +21,7 @@ from pydantic import Field
 from dobim_core import fixture as F
 from dobim_core import limits
 from dobim_core import walltop as WT
-from dobim_core.commands import A, Id, command
+from dobim_core.commands import OPTIONS_DESC, A, Id, OptionsArg, command
 from dobim_core.errors import DobimError
 
 CHECKS = ("short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open")
@@ -37,6 +37,8 @@ class ModelCheck(A):
     checks: list[Check] | None = Field(None, min_length=1, max_length=len(CHECKS), description="볼 항목(생략하면 전부)")
     level: Id | None = Field(None, description="이 레벨의 요소만 본다")
     tol: float = Field(10.0, ge=0.1, le=1000.0, description="길이 허용치 mm(짧은 벽·겹침·열린 경계)")
+    options: OptionsArg | None = Field(None, description="디자인 옵션 기준(W2 예순여섯 번째 PR). " + OPTIONS_DESC + ". 이 구성에 있는 요소만 본다. "
+                                       "all 이어도 같은 세트의 서로 다른 옵션에 속한 두 요소는 함께 있을 수 없어 겹친 벽·중복으로 보지 않는다")
     limit: int = Field(100, ge=1, le=1000, description="최대 개수(응답 크기 상한에 걸리면 page.truncated)")
     cursor: str | None = Field(None, max_length=2048, description="이전 응답의 page.next_cursor")
 
@@ -71,7 +73,7 @@ def _line(seg):
     return t, ux, uy, c, min(s0, s1), max(s0, s1)
 
 
-def _overlap(ctx, walls, tol):
+def _overlap(ctx, walls, tol, conflict=None):
     """같은 레벨에서 평행하고 수직 거리가 tol 안이며 tol 넘게 겹친 벽 쌍. 각·거리 칸으로 묶어 이웃 칸만 비교한다."""
     st = ctx.st
     nang = int(pi / ANG_STEP) + 1
@@ -91,6 +93,8 @@ def _overlap(ctx, walls, tol):
                 for v in by.get((lv, (ka + da) % nang, kc + dc), ()):
                     if v <= w or (w, v) in seen:
                         continue
+                    if conflict is not None and conflict(w, v):   # 서로 다른 옵션의 벽은 함께 있을 수 없어 겹치지 않는다(W2 예순여섯 번째 PR)
+                        continue
                     sw = st.el[w]["params"].get("stack")
                     if sw is not None and sw == st.el[v]["params"].get("stack"):   # 같은 스택 벽의 부분 벽(W2 일곱 번째 PR)은 높이로 나뉘어 겹치지 않는다
                         continue
@@ -109,7 +113,31 @@ def _overlap(ctx, walls, tol):
     return out
 
 
-def _dup(ctx, kinds_ids):
+CLIQUE_MAX = 64   # 중복 묶음을 함께 있을 수 있는 부분 묶음으로 나눌 때 세트 사이 조합의 상한(넘으면 세트마다 따로 나눈다)
+
+
+def _cliques(members, member_of):
+    """같은 묶음의 요소 id 목록을 한 구성에 함께 있을 수 있는 부분 묶음들로 나눈다(W2 예순여섯 번째 PR). 주 모델 요소는 모든 부분 묶음에 들고, 세트마다 옵션 하나씩 고른 조합이 한 부분 묶음이다.
+    소속이 없으면(옵션 세트가 없는 프로젝트 포함) 묶음 그대로다."""
+    main, by = [], {}
+    for e in members:
+        m = member_of(e)
+        if m is None:
+            main.append(e)
+        else:
+            by.setdefault(m[0], {}).setdefault(m[1], []).append(e)
+    if not by:
+        return [list(members)]
+    combos = [[]]
+    for s in sorted(by):
+        combos = [c + by[s][o] for c in combos for o in sorted(by[s])]
+        if len(combos) > CLIQUE_MAX:   # 조합이 너무 많다: 세트마다 따로(주 모델 + 그 세트의 옵션 하나)
+            combos = [by[s][o] for s in sorted(by) for o in sorted(by[s])]
+            break
+    return [sorted(main + c) for c in combos]
+
+
+def _dup(ctx, kinds_ids, member_of=None):
     st = ctx.st
     groups: dict = {}
     for k, ids in kinds_ids.items():
@@ -118,7 +146,13 @@ def _dup(ctx, kinds_ids):
             host = ctx.rels_in("hosts", e) if k in ("door", "finst") else []
             key = (k, _lv(ctx, e), tuple(host), json.dumps(p, sort_keys=True, ensure_ascii=False))
             groups.setdefault(key, []).append(e)
-    return [(sorted(g), f"{key[0]} {len(g)}개가 이름 말고 같다") for key, g in groups.items() if len(g) > 1]
+    out = []
+    for key, g in groups.items():
+        if len(g) > 1:
+            for part in (_cliques(sorted(g), member_of) if member_of is not None else [sorted(g)]):   # 옵션이 갈린 묶음은 함께 있을 수 있는 것끼리만 중복이다
+                if len(part) > 1:
+                    out.append((part, f"{key[0]} {len(part)}개가 이름 말고 같다"))
+    return out
 
 
 def _orphan(ctx, kinds_ids):
@@ -152,7 +186,7 @@ def _off_level(ctx, walls):
     return out
 
 
-def _space_open(ctx, spaces, walls, tol):
+def _space_open(ctx, spaces, walls, tol, conflict=None):
     """공간 경계 변마다 같은 레벨 벽이 덮는 구간을 모아 덮이지 않은 가장 긴 틈을 본다."""
     st = ctx.st
     by_lv: dict = {}
@@ -161,6 +195,8 @@ def _space_open(ctx, spaces, walls, tol):
     out = []
     for s in spaces:
         cand = by_lv.get(_lv(ctx, s), [])
+        if conflict is not None:   # 다른 옵션의 벽은 이 공간과 함께 있을 수 없어 경계를 닫지 못한다
+            cand = [w for w in cand if not conflict(s, w)]
         pts = st.el[s]["params"]["boundary"]
         worst = 0.0
         for i in range(len(pts)):
@@ -196,26 +232,35 @@ def _space_open(ctx, spaces, walls, tol):
 
 
 @command("model.check", kind="query", risk="read", group="model", summary="모델 품질 점검: 짧은 벽·겹친 벽·중복·고아·레벨 밖·열린 공간 경계",
-         args=ModelCheck, since="0.12", idempotent=True, examples=[{}, {"checks": ["overlap_wall", "duplicate"], "level": F.LV1}])
+         args=ModelCheck, since="0.12", idempotent=True, examples=[{}, {"checks": ["overlap_wall", "duplicate"], "level": F.LV1}, {"checks": ["overlap_wall", "duplicate"], "options": "all"}])
 def model_check(ctx, a: ModelCheck):
     st = ctx.st
     if a.level is not None:
         ctx.row(a.level, "level")
     want = set(a.checks or CHECKS)
+    from dobim_core import schedopt as SOP
+    hid, oinfo = SOP.option_filter(ctx.g, a.options)   # 옵션 세트가 없는 프로젝트는 (None, None): 이전 경로 그대로
+    conflict = SOP.coexist_conflict(ctx.g)
+    member_of = SOP.member_of(ctx.g)
+    n_out = 0
     kinds_ids = {}
     for k in DUP_KINDS:
         ids = sorted(st.by_kind.get(k, ()))
+        if hid is not None:   # 이 구성에 없는 옵션의 요소는 검사하지 않는다
+            kept = [e for e in ids if not hid(e)]
+            n_out += len(ids) - len(kept)
+            ids = kept
         if a.level is not None:
             ids = [e for e in ids if _lv(ctx, e) == a.level or (k == "door" and any(_lv(ctx, h) == a.level for h in ctx.rels_in("hosts", e)))]
         kinds_ids[k] = ids
     walls = kinds_ids["wall"]
     found = {
         "short_wall": lambda: _short(ctx, walls, a.tol),
-        "overlap_wall": lambda: _overlap(ctx, walls, a.tol),
-        "duplicate": lambda: _dup(ctx, kinds_ids),
+        "overlap_wall": lambda: _overlap(ctx, walls, a.tol, conflict),
+        "duplicate": lambda: _dup(ctx, kinds_ids, member_of),
         "orphan": lambda: _orphan(ctx, kinds_ids),
         "off_level": lambda: _off_level(ctx, walls),
-        "space_open": lambda: _space_open(ctx, kinds_ids["space"], walls, a.tol),
+        "space_open": lambda: _space_open(ctx, kinds_ids["space"], walls, a.tol, conflict),
     }
     rows, counts = [], {}
     for c in CHECKS:
@@ -228,6 +273,8 @@ def model_check(ctx, a: ModelCheck):
     if start > len(rows):
         raise DobimError("SCHEMA_INVALID", "커서가 목록 범위를 벗어났다", path="/cursor")
     base = {"counts": counts, "problems": len(rows)}
+    if oinfo is not None:   # 옵션 세트가 있는 프로젝트에만: 어느 구성의 점검인지와 뺀 요소 수(옵션을 쓰지 않은 프로젝트의 응답은 이전과 같다)
+        base["design_options"] = {**oinfo, "excluded": n_out}
     chunk = rows[start:start + a.limit]
     items, cut = limits.fit(chunk, base, cursor_of=lambda i: limits.enc_cursor(start + i + 1))
     nxt = start + len(items)
