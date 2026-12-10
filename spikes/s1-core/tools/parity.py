@@ -210,9 +210,9 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "annot.dim.format.set": [_V1, _DL1], "annot.dim.format.get": [_V1, _DL1, _DF1],   # 치수 형식 덮어쓰기·피트-인치 분수(W2 마흔네 번째 PR, DATA-07 후속)
        "coords.get": [_CRD1, _LL1], "coords.transform": [_CRD1],   # 공유 좌표·기준점(W2 마흔다섯 번째 PR, COL-06)
        "cad.link": [_V1], "cad.reload": [_V1, _CAD1], "cad.set": [_V1, _CAD1], "cad.unlink": [_V1, _CAD1], "cad.list": [_V1, _CAD1, _VX1], "cad.explode": [_V1, _CAD1],   # DXF 가져오기·링크 CAD(W2 마흔일곱 번째 PR, IO-11)
-       "phase.delete": [_PH1], "phase.rename": [_PH1], "phase.list": [_V1, _PH1, _PH2], "phase.set": [_PH1], "phase.work.set": [_PH1], "phase.status": [_V1, _PH1, _PH2, _PH3, ("view.phase.set", {"id": F.V1, "phase": "철거"})], "view.phase.set": [_V1, _PH1, _VT1],   # 위상 기초(W2 예순 번째 PR, VIEW-22)
+       "phase.delete": [_PH1], "phase.rename": [_PH1], "phase.list": [_V1, _PH1, _PH2], "phase.set": [_PH1, _PH3], "phase.work.set": [_PH1], "phase.status": [_V1, _PH1, _PH2, _PH3, ("view.phase.set", {"id": F.V1, "phase": "철거"})], "view.phase.set": [_V1, _PH1, _VT1],   # 위상 기초(W2 예순 번째 PR, VIEW-22)
        "dopt.list": [_DO1, _DO2], "dopt.status": [_V1, _DO1, _DO2, _DO3], "dopt.set.rename": [_DO1], "dopt.set.delete": [_DO1], "dopt.add": [_DO1], "dopt.rename": [_DO1], "dopt.main": [_DO1],
-       "dopt.delete": [_DO1], "dopt.assign": [_DO1], "dopt.unassign": [_DO1, _DO2], "view.dopt.set": [_V1, _DO1],   # 디자인 옵션 기초(W2 예순두 번째 PR, VIEW-23)
+       "dopt.delete": [_DO1], "dopt.assign": [_DO1], "dopt.unassign": [_DO1, _DO2, _DO3], "view.dopt.set": [_V1, _DO1],   # 디자인 옵션 기초(W2 예순두 번째 PR, VIEW-23)
        "dopt.work.set": [_DO1],   # 작업 옵션(W2 예순세 번째 PR): 세트 하나(A안·B안)가 있어야 set·option 예시가 통한다
        "dopt.copy": [_DO1, _DO2],   # 옵션 간 복사(W2 예순네 번째 PR): 세트 하나와 B안에 속한 벽 W1(호스트된 문 D1 포함)이 있어야 B안 -> A안 예시가 통한다
        "schedule.compare": [_DO1, _DO2, _PH1, _PH2],   # 옵션별 일람표·물량 비교(W2 예순다섯 번째 PR): 세트 하나와 B안에 속한 벽이 있어야 옵션마다 다른 숫자가 나온다. 위상별 비교(W2 예순여섯 번째 PR): 위상 철거와 철거 벽

@@ -83,7 +83,7 @@ class PhaseList(A):
 
 
 @command("phase.list", kind="query", risk="read", group="project.phases",
-         summary="프로젝트 위상(단계) 목록: 번호·이름·그 위상을 생성·철거 위상으로 쓰는 요소 수·쓰는 뷰 수, 새 요소가 받을 위상, 위상 필터. 위상을 쓰지 않았으면 기본 위상 하나",
+         summary="프로젝트 위상(단계) 목록: 번호·이름·그 위상을 생성·철거 위상으로 쓰는 요소 수·쓰는 뷰 수, 새 요소가 받을 위상, 위상 필터. 위상을 쓰지 않았으면 기본 위상 하나. 요소 수는 자기 속성만 센다: 호스트 벽의 위상을 따르는 문·창은 있을 때만 별도 키(elements.following·phases[].follows_created·follows_demolished)로 낸다",
          args=PhaseList, idempotent=True, since="0.60", examples=[{}])
 def phase_list(ctx, a: PhaseList):
     p = PH.row_params(ctx.st)
@@ -98,10 +98,20 @@ def phase_list(ctx, a: PhaseList):
     marked_c = sum(1 for c, _d in marks.values() if c in names)
     tgt, src = PH.new_target(ctx.st)
     items = [{"index": i, "name": n, "created": cre[n], "demolished": dem[n], "views": nv[n], "first": i == 0, "last": i == len(names) - 1} for i, n in enumerate(names)]
-    return {"phases": items, "default": p is None, "id": PH.ID if p is not None else None,
-            "new": {"phase": tgt, "source": src, "view": p.get("work_view") if src == "view" else None},   # 지워진 뷰를 가리키는 기준은 없는 것으로 보고 마지막 위상을 쓴다
-            "elements": {"phaseable": total, "marked_created": marked_c, "first_phase_implicit": total - marked_c, "unknown_names": unknown},
-            "filters": [{"name": f, "label": PH.FILTER_LABEL[f], "shows": [s for s in PH.STATUSES if s in PH.FILTER_SHOWS[f]]} for f in PH.FILTERS]}
+    out = {"phases": items, "default": p is None, "id": PH.ID if p is not None else None,
+           "new": {"phase": tgt, "source": src, "view": p.get("work_view") if src == "view" else None},   # 지워진 뷰를 가리키는 기준은 없는 것으로 보고 마지막 위상을 쓴다
+           "elements": {"phaseable": total, "marked_created": marked_c, "first_phase_implicit": total - marked_c, "unknown_names": unknown},
+           "filters": [{"name": f, "label": PH.FILTER_LABEL[f], "shows": [s for s in PH.STATUSES if s in PH.FILTER_SHOWS[f]]} for f in PH.FILTERS]}
+    # 호스트 벽의 위상을 따르는 문·창(W2 예순여덟 번째 PR, baseline.md 127절): created·demolished 는 자기 속성만 센다(이전과 같다). 따르는 요소는 별도 키로 더한다.
+    # 위상 속성이 없는 문·창을 쓰지 않는 프로젝트(따르는 것이 없다)의 응답은 이전과 같다
+    fol = ctx.g.q(PHV.phase_followers)
+    if fol:
+        fc = Counter(marks[w][0] for w in fol.values() if w in marks and marks[w][0] in names)
+        fd = Counter(marks[w][1] for w in fol.values() if w in marks and marks[w][1] in names)
+        for it in items:
+            it["follows_created"], it["follows_demolished"] = fc[it["name"]], fd[it["name"]]
+        out["elements"]["following"] = len(fol)
+    return out
 
 
 # ================================================================ phase.add
@@ -195,31 +205,36 @@ class PhaseSet(A):
     demolished: Name | None = Field(None, description="철거 위상(그 요소를 헐어내는 위상: 이 위상의 뷰에서 철거로 보이고 다음 위상부터 사라진다). 생성 위상과 같거나 뒤여야 한다. 생략하면 그대로")
     unset: list[Literal["created", "demolished"]] = Field(default_factory=list, max_length=2,
                                                          description="지울 위상 속성. created 를 지우면 첫 위상에서 지은 것으로, demolished 를 지우면 철거하지 않는 것으로 돌아간다")
+    clear: bool = Field(False, description="참이면 요소의 위상 속성(생성·철거)을 모두 지운다(unset 에 둘 다 주는 것과 같다). 속성이 없는 문·창은 호스트 벽의 위상을 따르고(응답의 follows), "
+                                           "그 밖의 요소는 첫 위상에서 지은 것·철거 없음으로 돌아간다. created·demolished·unset 과 함께 줄 수 없다")
 
     @model_validator(mode="after")
     def _ok(self):
-        if self.created is None and self.demolished is None and not self.unset:
-            raise ValueError("바꿀 위상 속성이 하나도 없다(created·demolished·unset 중 하나)")
+        if self.clear and (self.created is not None or self.demolished is not None or self.unset):
+            raise ValueError("clear 는 created·demolished·unset 과 함께 줄 수 없다")
+        if not self.clear and self.created is None and self.demolished is None and not self.unset:
+            raise ValueError("바꿀 위상 속성이 하나도 없다(created·demolished·unset·clear 중 하나)")
         if ("created" in self.unset and self.created is not None) or ("demolished" in self.unset and self.demolished is not None):
             raise ValueError("같은 속성을 정하면서 지울 수 없다")
         return self
 
 
 @command("phase.set", kind="mutation", risk="write", group="project.phases",
-         summary="요소의 생성 위상·철거 위상을 정하거나 지운다. 철거 위상은 생성 위상보다 앞일 수 없다(PHASE_ORDER). 위상 이름은 목록에 있어야 한다(PHASE_UNKNOWN). 속성셋 Phasing 으로 저장되고 IFC 에 실린다",
+         summary="요소의 생성 위상·철거 위상을 정하거나 지운다(clear 는 둘 다 지운다: 위상 속성이 없는 문·창은 호스트 벽의 위상을 따른다). 철거 위상은 생성 위상보다 앞일 수 없다(PHASE_ORDER). 위상 이름은 목록에 있어야 한다(PHASE_UNKNOWN). 속성셋 Phasing 으로 저장되고 IFC 에 실린다",
          args=PhaseSet, since="0.60",
-         examples=[{"ids": [F.W1], "created": "신설"}, {"ids": [F.W2, F.D1], "demolished": "신설"}, {"ids": [F.W2], "unset": ["demolished"]}])
+         examples=[{"ids": [F.W1], "created": "신설"}, {"ids": [F.W2, F.D1], "demolished": "신설"}, {"ids": [F.W2], "unset": ["demolished"]}, {"ids": [F.D2], "clear": True}])   # 마지막: 위상 속성이 없는 문 D2 를 지우면 호스트 벽 W3 의 철거 판정을 따른다(응답의 follows, W2 예순여덟 번째 PR)
 def phase_set(ctx, a: PhaseSet):
     names = _names(ctx)
     for key, v in (("created", a.created), ("demolished", a.demolished)):
         if v is not None and v not in names:
             raise _unknown(v, names, f"/{key}")
     changed, same = [], 0
+    unset = ("created", "demolished") if a.clear else a.unset   # clear 는 두 속성을 모두 지운다
     for eid in dict.fromkeys(a.ids):
         _phaseable(ctx, eid)
         cur = ctx.psets(eid).get(PH.PSET, {})
-        c = cur.get(PH.P_CREATED) if "created" not in a.unset else None
-        d = cur.get(PH.P_DEMOLISHED) if "demolished" not in a.unset else None
+        c = cur.get(PH.P_CREATED) if "created" not in unset else None
+        d = cur.get(PH.P_DEMOLISHED) if "demolished" not in unset else None
         c = a.created if a.created is not None else c
         d = a.demolished if a.demolished is not None else d
         if d is not None and names.index(c if c in names else names[0]) > names.index(d):
@@ -235,7 +250,16 @@ def phase_set(ctx, a: PhaseSet):
             changed.append(eid)
         else:
             same += 1
-    return {"changed": changed, "unchanged": same}
+    out = {"changed": changed, "unchanged": same}
+    if unset:   # 속성을 지운 요소 중 지금 호스트 벽의 위상을 따르는 문·창(W2 예순여덟 번째 PR). 따르는 것이 없으면 키를 두지 않는다(이전 응답과 같다)
+        fol = {}
+        for eid in dict.fromkeys(a.ids):
+            h = PH.follows_host(ctx, eid, PH.PSET)
+            if h is not None:
+                fol[eid] = h
+        if fol:
+            out["follows"] = fol
+    return out
 
 
 # ================================================================ phase.work.set

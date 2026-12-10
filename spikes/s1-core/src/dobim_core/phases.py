@@ -174,6 +174,18 @@ def new_target(st) -> tuple:
     return names[-1], "last"
 
 
+def follows_host(ctx, eid: str, pset: str):
+    """속성셋 pset(위상 Phasing 또는 디자인 옵션 DesignOption)이 없어 호스트 벽의 판정을 따르는 문·창 eid 의 호스트 벽 id, 아니면 None(W2 예순여덟 번째 PR).
+    viewphase.opening_hosts 와 같은 규약이다: 자기 속성셋이 없고 hosts 관계의 호스트 벽이 그 속성셋을 가지면 따른다. 커맨드가 속성을 지운 직후의 상태를 읽어
+    "지운 요소가 이제 어디를 따르는가"를 응답에 싣는 데 쓴다(속성셋이 비면 엔진이 지우므로 속성이 없는 요소만 따른다)."""
+    if pset in ctx.psets(eid):
+        return None
+    for h in ctx.rels_in("hosts", eid):
+        if pset in ctx.psets(h):
+            return h
+    return None
+
+
 # ================================================================ 엔진 훅
 def phaseable_kinds() -> frozenset:
     """위상 속성을 가질 수 있는 요소 종류: 도면이 그리는 모델 요소(geometric)와 외래 요소. 종류 표(kinds)는 이 모듈을 import 하므로 부를 때 읽는다."""
