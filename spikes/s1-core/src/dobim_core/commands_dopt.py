@@ -632,7 +632,7 @@ class DoptStatus(A):
 
 @command("dopt.status", kind="query", risk="read", group="project.doptions",
          summary="뷰 기준 디자인 옵션 판정: 세트마다 이 뷰가 보이는 옵션(출처: 뷰·템플릿·주 옵션)과 뷰가 그리는 모델 요소 중 옵션이 숨기는 수, ids 를 주면 요소별 소속과 보임 여부",
-         args=DoptStatus, idempotent=True, since="0.62", examples=[{"view": F.V1}, {"view": F.V1, "ids": [F.W1]}])
+         args=DoptStatus, idempotent=True, since="0.62", examples=[{"view": F.V1}, {"view": F.V1, "ids": [F.W1]}, {"view": F.V1, "ids": [F.W3, F.D2]}])   # 마지막: 옵션 소속이 없는 문 D2 는 호스트 벽 W3 의 소속을 따른다(W2 예순일곱 번째 PR)
 def dopt_status(ctx, a: DoptStatus):
     from dobim_core import kinds as K
     from dobim_core import scene as SC
@@ -647,7 +647,8 @@ def dopt_status(ctx, a: DoptStatus):
     src = "template" if tp is not None and DO.VIEW_KEY in tp else "view"
     per = [{"set": s["name"], "option": choice.get(s["name"]), "main": s["main"], "source": src if sel.get(s["name"]) in s["options"] else "main"} for s in sets]
     hid = g.q(OPV.hidden_set, a.view) or frozenset()
-    omap = g.q(OPV.option_map)
+    omap = g.q(OPV.option_eff)   # 옵션 소속이 없는 문·창은 호스트 벽의 소속(W2 예순일곱 번째 PR)
+    fol = g.q(OPV.option_followers)
     shown = hidden = 0
     if sets:
         for kind, e, _ml, _fl, _tx, _its, _bb in g.q(SC.view_scene, a.view):
@@ -664,6 +665,9 @@ def dopt_status(ctx, a: DoptStatus):
             rr = ctx.row(eid)
             he = PHV.follow(g, eid) if rr["kind"] in PH.HOST_FOLLOW_KINDS else eid   # 스윕·리빌은 호스트 벽의 소속(W2 예순다섯 번째 PR)
             m = DO.membership(DO.sets_of(DO.row_params(ctx.st)), omap.get(he))
-            items.append({"id": eid, "kind": rr["kind"], "set": m[0] if m else None, "option": m[1] if m else None, "shown": he not in hid})
+            it = {"id": eid, "kind": rr["kind"], "set": m[0] if m else None, "option": m[1] if m else None, "shown": he not in hid}
+            if eid in fol:   # 옵션 소속이 없는 문·창은 호스트 벽의 소속을 따른다(W2 예순일곱 번째 PR): 따르는 호스트를 알린다(따르지 않는 요소의 응답은 이전과 같다)
+                it["follows"] = fol[eid]
+            items.append(it)
         out["items"] = items
     return out

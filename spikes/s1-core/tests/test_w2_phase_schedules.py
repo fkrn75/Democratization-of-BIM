@@ -361,9 +361,9 @@ def test_4_문은_자기_위상으로_센다_호스트_벽을_따르지_않는�
     s.close()
 
 
-def test_4_고정_위상_속성이_없는_문은_철거_호스트를_따르지_않고_첫_위상으로_판정된다(tmp_path):
-    """기능 3(문·창의 호스트 따르기)을 두지 않은 근거의 현재 동작 고정(baseline 125.6). 철거 벽에 놓인 문에 위상 속성이 없으면(첫 위상에서 놓았다)
-    도면(phase.status)도 일람표도 문을 기존으로 센다: 호스트는 철거, 문은 기존."""
+def test_4_위상_속성이_없는_문은_철거_호스트를_따라_철거로_판정된다(tmp_path):
+    """W2 예순일곱 번째 PR(baseline 126절)에서 바뀐 규약: 이전(125.4)에는 철거 벽에 놓인 문에 위상 속성이 없으면(첫 위상에서 놓았다) 도면(phase.status)도
+    일람표도 문을 기존으로 셌다(호스트는 철거, 문은 기존). 지금은 위상 속성이 없는 문·창이 호스트 벽의 판정을 따라 철거로 센다(자세한 시험은 test_w2_opening_host_follow.py)."""
     s = kit.Session(tmp_path / "a.dobim")
     ok(s.run("level.create", {"id": LV, "name": "1F", "elevation": 0}))
     ok(s.run("wall.create", {"id": WD, "axis": [0, 0, 4000, 0], **WALL}))
@@ -374,9 +374,9 @@ def test_4_고정_위상_속성이_없는_문은_철거_호스트를_따르지_�
     ok(s.run("view.create", {"id": VP, "name": "1F", "type": "plan", "level": LV}))
     ok(s.run("view.phase.set", {"id": VP, "phase": P1, "filter": "demolition"}))
     st = {i["id"]: i["status"] for i in ok(s.run("phase.status", {"view": VP, "ids": [WD, DD]}))["items"]}
-    assert st == {WD: "demolished", DD: "existing"}
+    assert st == {WD: "demolished", DD: "demolished"}                       # 이전: DD 는 existing
     doors = lambda **kw: {r[0] for r in ok(s.run("schedule.table", {"category": "doors", "fields": ["id"], **kw}))["items"]}   # noqa: E731
-    assert doors(phase=P1, phase_filter="demolished") == set() and doors(phase=P1, phase_filter="existing") == {DD}
+    assert doors(phase=P1, phase_filter="demolished") == {DD} and doors(phase=P1, phase_filter="existing") == set()   # 이전: 철거 물량에 문이 빠지고 기존 물량에 셌다
     s.close()
 
 

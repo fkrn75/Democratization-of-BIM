@@ -44,7 +44,7 @@ FILTER_SHOWS = {"all": frozenset({"existing", "new", "demolished"}), "new": froz
 GRAY = "#808080"
 STYLE = {"existing": {"color": GRAY}, "demolished": {"dash": True}}   # 상태별 기본 그래픽(없으면 재정의 없음). dash 는 위상만 만드는 내부 재정의다(선을 파선 조각으로 나눈다)
 REFERENCE_KINDS = frozenset({"grid", "refplane", "level", "modelline", "modeltext"})   # 기준·주석 요소(W2 예순네 번째 PR): 위상·옵션 속성을 줄 수 없는 종류라 위상 필터·위상 그래픽(회색·파선)·옵션 숨김을 받지 않는다(통심선·참조 평면·레벨·모델 선·모델 문자). 늘 첫 위상으로 판정돼 "신설만" 뷰에서 사라지던 것을 막는다
-HOST_FOLLOW_KINDS = frozenset({"wallsweep"})   # 호스트 종속 요소(W2 예순다섯 번째 PR): 위상·옵션 속성을 줄 수 없고 호스트 벽의 판정(필터·회색·파선·옵션 숨김)을 그대로 따른다(viewphase.follow). 벽 스윕·리빌 인스턴스 행
+HOST_FOLLOW_KINDS = frozenset({"wallsweep"})   # 호스트 종속 요소(W2 예순다섯 번째 PR): 위상·옵션 속성을 줄 수 없고 호스트 벽의 판정(필터·회색·파선·옵션 숨김)을 그대로 따른다(viewphase.follow). 벽 스윕·리빌 인스턴스 행. 문·창은 속성을 줄 수 있어 이 집합이 아니라 속성이 없을 때만 따른다(W2 예순일곱 번째 PR: viewphase.phase_eff·viewopt.option_eff)
 STAMP_EXTRA = frozenset({"space.from_walls", "railing.from_stair", "railing.from_slab", "beam.grid"})   # 이름이 .create·.place 가 아니어도 새 요소를 만드는 커맨드
 
 

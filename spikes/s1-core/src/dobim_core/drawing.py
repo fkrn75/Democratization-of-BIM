@@ -5499,14 +5499,16 @@ def _hidden_pred(g, v):
     ph = g.q(PHV.view_phase, v)
     if ph is None:
         return None if ho is None else ho.__contains__
-    # 표를 한 번만 읽어 쥐고 요소마다 판정한다(W2 예순세 번째 PR: 가림 판정이 요소 수만큼 부른다). 판정식은 viewphase.override_of 와 같다
-    pm, names, shows, vi = g.q(PHV.phase_map), g.q(PHV.phase_names), PH.FILTER_SHOWS[ph[1]], ph[0]
+    # 표를 한 번만 읽어 쥐고 요소마다 판정한다(W2 예순세 번째 PR: 가림 판정이 요소 수만큼 부른다). 판정식은 viewphase.override_of 와 같다(PHV.hidden_of: 같은 (생성, 철거) 쌍은 한 번만 계산).
+    # 위상 표는 호스트 따르기를 더한 PHV.phase_eff 다: 위상 속성이 없는 문·창은 호스트 벽의 판정을 쓴다(W2 예순일곱 번째 PR). 옵션 쪽(ho)은 hidden_set 이 따르기를 이미 담았다
+    pm, shows = g.q(PHV.phase_eff), PH.FILTER_SHOWS[ph[1]]
+    out = PHV.hidden_of(g.q(PHV.phase_names), shows, ph[0])
 
     def hid(e):
         if ho is not None and e in ho:
             return True
         c, d = pm.get(e, (None, None))
-        return PH.status(names, c, d, vi) not in shows
+        return out(c, d)
     return hid
 
 

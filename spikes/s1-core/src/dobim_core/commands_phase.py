@@ -359,7 +359,7 @@ class PhaseStatus(A):
 
 @command("phase.status", kind="query", risk="read", group="project.phases",
          summary="뷰 기준 위상 판정: 뷰가 그리는 모델 요소의 기존·신설·철거·미래·이미 철거 개수와 필터가 거른 요소 수, ids 를 주면 요소별 생성·철거 위상과 판정",
-         args=PhaseStatus, idempotent=True, since="0.60", examples=[{"view": F.V1}, {"view": F.V1, "ids": [F.W1]}])
+         args=PhaseStatus, idempotent=True, since="0.60", examples=[{"view": F.V1}, {"view": F.V1, "ids": [F.W1]}, {"view": F.V1, "ids": [F.W3, F.D2]}])   # 마지막: 위상 속성이 없는 문 D2 는 호스트 벽 W3 의 판정을 따른다(W2 예순일곱 번째 PR)
 def phase_status(ctx, a: PhaseStatus):
     from dobim_core import kinds as K
     from dobim_core import scene as SC
@@ -367,7 +367,8 @@ def phase_status(ctx, a: PhaseStatus):
     names = _names(ctx)
     ph = ctx.g.q(PHV.view_phase, a.view)
     vi, flt = ph if ph is not None else (len(names) - 1, "all")
-    pm = ctx.g.q(PHV.phase_map)
+    pm = ctx.g.q(PHV.phase_eff)   # 위상 속성이 없는 문·창은 호스트 벽의 위상(W2 예순일곱 번째 PR)
+    fol = ctx.g.q(PHV.phase_followers)
     shows = PH.FILTER_SHOWS[flt]
 
     def judge(eid):
@@ -396,6 +397,9 @@ def phase_status(ctx, a: PhaseStatus):
                 items.append({"id": eid, "kind": r["kind"], "created": None, "demolished": None, "status": None, "shown": True})
                 continue
             c, d, s = judge(PHV.follow(ctx.g, eid) if r["kind"] in PH.HOST_FOLLOW_KINDS else eid)   # 스윕·리빌은 호스트 벽의 생성·철거 위상과 판정(W2 예순다섯 번째 PR)
-            items.append({"id": eid, "kind": r["kind"], "created": c, "demolished": d, "status": s, "shown": s in shows})
+            it = {"id": eid, "kind": r["kind"], "created": c, "demolished": d, "status": s, "shown": s in shows}
+            if eid in fol:   # 위상 속성이 없는 문·창은 호스트 벽의 위상을 따른다(W2 예순일곱 번째 PR): 따르는 호스트를 알린다(따르지 않는 요소의 응답은 이전과 같다)
+                it["follows"] = fol[eid]
+            items.append(it)
         out["items"] = items
     return out

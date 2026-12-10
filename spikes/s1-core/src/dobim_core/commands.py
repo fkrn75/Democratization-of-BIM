@@ -6359,7 +6359,7 @@ def ifc_export(ctx, a: IfcExport):
     if a.design_options == "main" and ctx.st.do:
         from dobim_core import dopt_ifc as DOI
         from dobim_core import dopts as DOP
-        ids = DOI.dropped_ids(DOP.sets_of(DOP.row_params(ctx.st)), DOI.omap_of(ctx.eng.ifc))
+        ids = DOI.dropped_ids(DOP.sets_of(DOP.row_params(ctx.st)), DOI.omap_of(ctx.eng.ifc), lambda w: ctx.st.out.get(("hosts", w), ()))   # 소속이 없는 호스트된 문·창은 호스트 벽을 따라 뺀다(W2 예순일곱 번째 PR)
         if ids:
             src, n_drop = DOI.filtered_copy(src, ids)
             dropped = {"elements": len(ids), "products": n_drop}
