@@ -8,8 +8,9 @@
     ("fill", 요소 id, "VG", 색, 다각형)으로 옮긴다. 이 항목은 2D 작도 항목과 같은 모양이라 SVG·PDF·PNG·DXF·시트가 그대로 그린다.
   - 재정의가 없는 요소는 이전처럼 등급 선분으로 남는다(merge_lines 로 다시 합친다).
 재정의 = 범주 재정의(vg[종류]) 위에 걸리는 필터 재정의를 덮는다. 필터는 목록의 위가 우선이다(Revit 의 필터 순서와 같다).
-알려진 한계: 범주·필터(VG)로 숨긴 요소도 다른 요소의 가림 판정에는 남는다(가림은 요소별 질의가 이미 계산했다). 위상·디자인 옵션이 숨긴 요소는 W2 예순세 번째 PR 부터
-가림·이웃 판정에서 뺀다(drawing.occ_scope). 단면·입면의 문 선분은 벽 선분에 섞여 있어 벽을 따른다.
+숨긴 요소는 다른 요소의 가림·이웃 판정에서도 뺀다(drawing.occ_scope): 위상·디자인 옵션이 숨긴 요소는 W2 예순세 번째 PR 부터, 범주·필터(VG)로 숨긴 요소는
+W2 예순여덟 번째 PR 부터(hide_kinds·vg_hidden_pred, baseline.md 127절). 색·굵기·하프톤처럼 그려지지만 모양만 바뀌는 재정의는 가림에 그대로 참여한다.
+단면·입면의 문 선분은 벽 선분에 섞여 있어 벽을 따른다.
 모든 함수는 그래프 질의(g.q)라 바뀐 요소·뷰만 다시 계산된다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -145,6 +146,35 @@ def annot_kind(it) -> str:
     return "dim" if it[0] in ("dim", "adim") else (it[0] if it[0] == "tag" else it[2])
 
 
+def hide_kinds(g, v):
+    """뷰 VG(범주 숨김·필터 숨김)가 숨길 수 있는 요소 종류의 frozenset 또는 None(숨기는 설정이 없다)(W2 예순여덟 번째 PR, baseline.md 127절).
+    범주 재정의에 hidden 이 있는 모델 범주와, hidden 이 있는 필터가 거는 범주를 모은다. 색·굵기·하프톤만 바꾸는 재정의는 요소를 그리므로 여기에 들지 않는다.
+    가림 판정(drawing.occ_scope)이 이 종류의 요소만 el_override 로 묻는다: 숨기는 설정이 없는 뷰는 요소마다 묻는 일이 없다."""
+    s = g.q(view_settings, v)
+    if s is None:
+        return None
+    vg, fl = s
+    kinds = {c for c, o in vg.items() if o.get("hidden") and c in K.VG_MODEL_CATS}
+    for f in fl:
+        if f.get("hidden"):
+            kinds.update(f["cats"])
+    return frozenset(kinds) or None
+
+
+def vg_hidden_pred(g, v, kind):
+    """뷰 VG 가 종류 kind 의 요소를 그리지 않는가 판정 함수 e -> bool, 또는 None(그 종류를 숨기는 설정이 없다)(W2 예순여덟 번째 PR).
+    판정은 그림이 요소를 빼는 함수 el_override(vg_view 가 쓴다)의 hidden 이라 "그려지지 않는 것 = 가리지 않는 것"이 된다. 요소마다 부르는 질의 노드는
+    el_override 가 이미 vg_view 용으로 만든 것을 같이 쓴다. 반투명·하프톤·색·굵기 재정의는 요소를 그리므로 숨김이 아니다."""
+    ks = g.q(hide_kinds, v)
+    if ks is None or kind not in ks:
+        return None
+
+    def hid(e):
+        o = g.q(el_override, v, kind, e)
+        return o is not None and ("hidden", True) in o
+    return hid
+
+
 def shown_scene(g, v):
     """GUI 가 쓰는 뷰 장면(view.scene·view.pick·geom.snap): scene.view_scene 에서 위상 필터·디자인 옵션이 숨기는 요소의 행을 뺀 것(W2 예순세 번째 PR).
     내보내기 그림(vg_view)과 같은 판정이다: 주석·작도(dim·tag·draft)와 뷰 단위 그림은 그대로 두고 요소 행만 거른다. 범주 숨김·필터 재정의(VG)는 이전처럼
@@ -213,4 +243,4 @@ def vg_view(g, v, hier=False):
 
 
 # 뷰를 지우면 뷰에 딸린 질의 노드를 치운다(drawing.forget_views 가 이 집합을 본다)
-D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({view_settings, el_override, vg_view, shown_scene})
+D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({view_settings, el_override, vg_view, shown_scene, hide_kinds})

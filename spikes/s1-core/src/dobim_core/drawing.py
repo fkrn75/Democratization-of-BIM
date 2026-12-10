@@ -5512,11 +5512,18 @@ def _hidden_pred(g, v):
     return hid
 
 
+# occ_scope 의 종류 k -> 장면(scene.view_scene)과 VG 가 요소를 부르는 행 종류(el_override 의 kind 인자). 자립형 패밀리 인스턴스(fams)는 모두 finst 다
+_OCC_KIND = {"walls": "wall", "fams": "finst", "slabs": "slab", "stairs": "stair", "roofs": "roof", "solids": "solid", "curtains": "curtwall",
+             "beams": "beam", "found": "foundation", "foreign": "foreign"}
+
+
 def occ_scope(g, v, k, plan=False):
     """가림·이웃 판정에 쓰는 요소 목록: 뷰의 scope_<k> 에서 위상 필터·디자인 옵션이 숨기는 요소를 뺀 것(W2 예순세 번째 PR, baseline.md 122절).
     숨은 요소는 그려지지 않으므로 뒤의 선을 가리지 않고 이웃·절단 윤곽 합집합에도 끼지 않는다. 단면·입면(과 외래 가림 자료를 쓰는 모든 뷰의 외래 요소)만 거른다.
     plan=True 면 평면에서도 거른다(W2 예순네 번째 PR: 평면 이웃 벽 합침 plan_nbr_index 만 쓴다. 평면의 다른 쓰임은 가림이 없어 거르지 않는다).
-    숨길 것이 없으면(위상·옵션을 쓰지 않은 뷰 포함) scope 목록 객체를 그대로 돌려준다: 이전 경로와 같다. 뷰마다 한 번 계산해 캐시한다."""
+    뷰 VG(범주·필터)로 숨긴 요소도 같은 방식으로 뺀다(W2 예순여덟 번째 PR, baseline.md 127절): 판정은 그림이 요소를 빼는 함수(viewvg.el_override 의 hidden)와 같아서
+    그려지지 않는 요소는 가리지 않는다. 색·굵기·하프톤 같은 모양 재정의는 요소를 그리므로 가림에 그대로 참여한다.
+    숨길 것이 없으면(위상·옵션·VG 숨김을 쓰지 않은 뷰 포함) scope 목록 객체를 그대로 돌려준다: 이전 경로와 같다. 뷰마다 한 번 계산해 캐시한다."""
     es = g.q(globals()["scope_" + k], v)
     if not es:
         return es
@@ -5524,9 +5531,11 @@ def occ_scope(g, v, k, plan=False):
     if cfg is None or (cfg[0] not in ("sec", "elev") and k != "foreign" and not (plan and cfg[0] == "plan")):
         return es
     hid = _hidden_pred(g, v)
-    if hid is None:
+    from dobim_core import viewvg as VG   # 지연 import: viewvg 가 drawing 을 import 한다
+    vh = VG.vg_hidden_pred(g, v, _OCC_KIND[k])   # 이 종류를 숨기는 VG 설정이 없으면 None
+    if hid is None and vh is None:
         return es
-    out = tuple(e for e in es if not hid(e))
+    out = tuple(e for e in es if not ((hid is not None and hid(e)) or (vh is not None and vh(e))))
     return es if len(out) == len(es) else out
 
 

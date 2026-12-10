@@ -144,7 +144,7 @@ class DoptList(A):
 
 
 @command("dopt.list", kind="query", risk="read", group="project.doptions",
-         summary="디자인 옵션 세트 목록: 세트마다 옵션·주 옵션·그 옵션에 속한 요소 수·그 옵션을 고른 뷰 수·뷰 템플릿 수. 옵션을 쓰지 않았으면 빈 목록",
+         summary="디자인 옵션 세트 목록: 세트마다 옵션·주 옵션·그 옵션에 속한 요소 수·그 옵션을 고른 뷰 수·뷰 템플릿 수. 옵션을 쓰지 않았으면 빈 목록. 요소 수는 자기 소속만 센다: 호스트 벽의 옵션을 따르는 문·창은 있을 때만 별도 키(elements.following·세트·옵션의 follows)로 낸다",
          args=DoptList, idempotent=True, since="0.62", examples=[{}])
 def dopt_list(ctx, a: DoptList):
     sets = _sets(ctx)
@@ -167,6 +167,16 @@ def dopt_list(ctx, a: DoptList):
                       "options": [{"name": o, "main": o == s["main"], "elements": n_el[(s["name"], o)], "views": vs[o], "templates": ts[o]} for o in s["options"]]})
     out = {"sets": items, "default": not sets, "id": DO.ID if sets else None,
            "elements": {"in_options": sum(n_el.values()), "unknown_names": unknown}}
+    # 호스트 벽의 옵션 소속을 따르는 문·창(W2 예순여덟 번째 PR, baseline.md 127절): elements 는 자기 소속만 센다(이전과 같다). 따르는 요소는 별도 키로 더한다.
+    # 소속 없는 문·창이 옵션 호스트에 놓인 일이 없는 프로젝트의 응답은 이전과 같다
+    fol = ctx.g.q(OPV.option_followers)
+    if fol:
+        fc = Counter(marks[w] for w in fol.values() if w in marks and marks[w] in known)
+        for it, s in zip(items, sets):
+            it["follows"] = sum(fc[(s["name"], o)] for o in s["options"])
+            for ot in it["options"]:
+                ot["follows"] = fc[(s["name"], ot["name"])]
+        out["elements"]["following"] = len(fol)
     w = DO.work_of(DO.row_params(ctx.st))
     if w is not None:   # 작업 옵션을 정한 프로젝트에만 나오는 키(W2 예순세 번째 PR): 정하지 않은 프로젝트의 응답은 그대로다
         out["work"] = {"set": w[0], "option": w[1]}
@@ -447,13 +457,13 @@ def dopt_assign(ctx, a: DoptAssign):
 
 class DoptUnassign(A):
     forbid_null = True
-    ids: list[Id] = Field(min_length=1, max_length=2000, description="옵션에서 뺄 요소 id. 빼면 주 모델로 돌아가 모든 뷰에 보인다")
+    ids: list[Id] = Field(min_length=1, max_length=2000, description="옵션에서 뺄 요소 id. 빼면 주 모델로 돌아가 모든 뷰에 보인다. 단 호스트 벽이 옵션에 속하면 소속이 없는 문·창은 호스트 벽의 옵션을 따른다(응답의 follows)")
     hosted: bool = Field(True, description="참이면 벽에 놓인 문·창 중 벽과 같은 옵션에 속한 것도 함께 뺀다. 기본 참")
 
 
 @command("dopt.unassign", kind="mutation", risk="write", group="project.doptions",
-         summary="요소를 디자인 옵션에서 뺀다(주 모델로 돌아간다). 옵션에 속하지 않은 요소는 그대로 둔다",
-         args=DoptUnassign, since="0.62", examples=[{"ids": [F.W1]}])
+         summary="요소를 디자인 옵션에서 뺀다(주 모델로 돌아간다. 소속이 없는 문·창은 호스트 벽이 옵션에 속하면 호스트 벽의 옵션을 따른다: 자기 소속을 가진 문·창을 호스트 따르기로 되돌리는 길). 옵션에 속하지 않은 요소는 그대로 둔다",
+         args=DoptUnassign, since="0.62", examples=[{"ids": [F.W1]}, {"ids": [F.D2]}])   # 마지막: 소속이 없는 문 D2 는 B안 호스트 W3 의 소속을 따른다(응답의 follows, W2 예순여덟 번째 PR)
 def dopt_unassign(ctx, a: DoptUnassign):
     direct = []
     for eid in dict.fromkeys(a.ids):
@@ -474,7 +484,15 @@ def dopt_unassign(ctx, a: DoptUnassign):
         moved |= ctx.set_prop(eid, DO.PSET, DO.P_OPTION, None)
         if moved:
             changed.append(eid)
-    return {"changed": changed, "unchanged": len(direct) + len(extra) - len(changed), "hosted": extra}
+    out = {"changed": changed, "unchanged": len(direct) + len(extra) - len(changed), "hosted": extra}
+    fol = {}   # 소속을 뺀 요소 중 지금 호스트 벽의 옵션을 따르는 문·창(W2 예순여덟 번째 PR). 따르는 것이 없으면 키를 두지 않는다(이전 응답과 같다)
+    for eid in direct + extra:
+        h = PH.follows_host(ctx, eid, DO.PSET)
+        if h is not None:
+            fol[eid] = h
+    if fol:
+        out["follows"] = fol
+    return out
 
 
 # ================================================================ dopt.copy (W2 예순네 번째 PR)
