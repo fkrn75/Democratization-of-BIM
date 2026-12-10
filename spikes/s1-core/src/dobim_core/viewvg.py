@@ -10,6 +10,7 @@
 재정의 = 범주 재정의(vg[종류]) 위에 걸리는 필터 재정의를 덮는다. 필터는 목록의 위가 우선이다(Revit 의 필터 순서와 같다).
 숨긴 요소는 다른 요소의 가림·이웃 판정에서도 뺀다(drawing.occ_scope): 위상·디자인 옵션이 숨긴 요소는 W2 예순세 번째 PR 부터, 범주·필터(VG)로 숨긴 요소는
 W2 예순여덟 번째 PR 부터(hide_kinds·vg_hidden_pred, baseline.md 127절). 색·굵기·하프톤처럼 그려지지만 모양만 바뀌는 재정의는 가림에 그대로 참여한다.
+숨긴 요소는 GUI 장면(shown_scene: view.scene·view.pick·geom.snap)과 장면의 절단선 합집합(scene.view_scene)에서도 빠진다: W2 예순아홉 번째 PR 부터(row_hidden_pred, baseline.md 128절).
 단면·입면의 문 선분은 벽 선분에 섞여 있어 벽을 따른다.
 모든 함수는 그래프 질의(g.q)라 바뀐 요소·뷰만 다시 계산된다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
@@ -175,17 +176,59 @@ def vg_hidden_pred(g, v, kind):
     return hid
 
 
-def shown_scene(g, v):
-    """GUI 가 쓰는 뷰 장면(view.scene·view.pick·geom.snap): scene.view_scene 에서 위상 필터·디자인 옵션이 숨기는 요소의 행을 뺀 것(W2 예순세 번째 PR).
-    내보내기 그림(vg_view)과 같은 판정이다: 주석·작도(dim·tag·draft)와 뷰 단위 그림은 그대로 두고 요소 행만 거른다. 범주 숨김·필터 재정의(VG)는 이전처럼
-    걸지 않는다(원본을 낸다). 숨김 설정이 없거나 숨는 요소가 없으면 view_scene 값을 그대로 돌려준다(이전 경로와 같다)."""
-    sc = g.q(SC.view_scene, v)
+def hide_annos(g, v):
+    """뷰 VG 가 숨기는 주석 범주(dim·tag·draft)의 frozenset 또는 None(숨기는 주석 범주가 없다)(W2 예순아홉 번째 PR, baseline.md 128절)."""
+    s = g.q(view_settings, v)
+    if s is None:
+        return None
+    return frozenset(k for k in K.VG_ANNO_CATS if s[0].get(k, {}).get("hidden")) or None
+
+
+def row_hidden_pred(g, v):
+    """장면 행 (종류, id) -> 그려지지 않는가 판정 함수, 숨기는 설정이 없으면 None(W2 예순아홉 번째 PR, baseline.md 128절).
+    그림(vg_view)이 행을 빼는 판정과 같다: 위상 필터·디자인 옵션(drawing._hidden_pred: 기준 요소는 면제, 벽 스윕·리빌 행은 호스트 벽으로 판정)과
+    뷰 VG(범주·필터 숨김: el_override 의 hidden, 숨기는 종류만 요소마다 묻는다)와 숨긴 주석 범주(dim·tag·draft 행). 뷰 단위 그림(종류 "view")은 늘 보인다.
+    scene.view_scene(절단선 합집합)·shown_scene(GUI 장면)이 쓴다. 호출한 질의의 의존으로 기록된다."""
     hid = D._hidden_pred(g, v)
+    ks = g.q(hide_kinds, v)
+    ha = g.q(hide_annos, v)
+    if hid is None and ks is None and ha is None:
+        return None
+
+    def f(kind, e):
+        if kind == "view":
+            return False
+        if kind in K.VG_ANNO_CATS:
+            return ha is not None and kind in ha
+        if hid is not None and kind not in PH.REFERENCE_KINDS and hid(PHV.follow(g, e) if kind in PH.HOST_FOLLOW_KINDS else e):
+            return True
+        if ks is not None and kind in ks:
+            o = g.q(el_override, v, kind, e)
+            return o is not None and ("hidden", True) in o
+        return False
+    return f
+
+
+def shown_scene(g, v):
+    """GUI 가 쓰는 뷰 장면(view.scene·view.pick·geom.snap): scene.view_scene 에서 그려지지 않는 요소의 행을 뺀 것. 위상 필터·디자인 옵션이 숨기는 요소는 W2 예순세 번째 PR 부터,
+    뷰 VG(범주 숨김·필터 숨김)와 숨긴 주석 범주(dim·tag·draft)는 W2 예순아홉 번째 PR 부터(baseline.md 128절): 보이지 않는 요소를 집거나 거기에 스냅하지 않는다.
+    판정은 내보내기 그림(vg_view)과 같은 row_hidden_pred 다. 숨긴 치수 범주면 뷰 단위 행에 딸린 뷰 치수(배치도·계단·승강기)도 뺀다.
+    색·굵기·하프톤 재정의는 요소를 그리므로 걸지 않는다(원본을 낸다). 숨길 것이 없으면 view_scene 값을 그대로 돌려준다(이전 경로와 같다)."""
+    sc = g.q(SC.view_scene, v)
+    hid = row_hidden_pred(g, v)
     if hid is None:
         return sc
-    out = tuple(t for t in sc if t[0] in K.VG_ANNO_CATS or t[0] == "view" or t[0] in PH.REFERENCE_KINDS
-                or not hid(PHV.follow(g, t[1]) if t[0] in PH.HOST_FOLLOW_KINDS else t[1]))   # 기준 요소(통심선 등)는 거르지 않는다(W2 예순네 번째 PR). 벽 스윕·리빌 행은 호스트 벽으로 판정한다(W2 예순다섯 번째 PR)
-    return sc if len(out) == len(sc) else out
+    ha = g.q(hide_annos, v)
+    out = []
+    for t in sc:
+        if hid(t[0], t[1]):
+            continue
+        if ha is not None and "dim" in ha and t[0] == "view" and t[5]:   # 뷰 단위 행에 붙은 치수만 뺀다(선·문자는 남는다)
+            t = t[:5] + ((), SC._bbox(t[2], t[3], t[4]))
+            if not (t[2] or t[3] or t[4]):
+                continue
+        out.append(t)
+    return sc if len(out) == len(sc) and all(a is b for a, b in zip(out, sc)) else tuple(out)
 
 
 def vg_view(g, v, hier=False):
@@ -243,4 +286,4 @@ def vg_view(g, v, hier=False):
 
 
 # 뷰를 지우면 뷰에 딸린 질의 노드를 치운다(drawing.forget_views 가 이 집합을 본다)
-D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({view_settings, el_override, vg_view, shown_scene, hide_kinds})
+D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({view_settings, el_override, vg_view, shown_scene, hide_kinds, hide_annos})

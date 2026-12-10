@@ -4361,29 +4361,35 @@ def all_sites(g):
 
 def building_polys(g):
     """건물이 차지하는 평면 다각형들(모든 레벨의 그리는 벽 윤곽 + 저작 슬래브 경계), 모두 반시계. 레벨은 구분하지 않는다(배치도는 건물 전체의 외곽)."""
-    return _footprints(g, None)
+    return _footprints(g, None, None)
 
 
-def _footprints(g, hid):
-    """building_polys 의 계산. hid 가 있으면(요소 id -> 숨는가) 숨는 벽·슬래브를 뺀다(배치도가 위상·옵션을 따른다, W2 예순세 번째 PR). None 이면 이전과 같다."""
+def _footprints(g, hid_w, hid_s):
+    """building_polys 의 계산. hid_w·hid_s 가 있으면(요소 id -> 숨는가) 숨는 벽·슬래브를 뺀다(배치도가 위상·옵션을 따른다, W2 예순세 번째 PR. 뷰 VG 숨김도 W2 예순아홉 번째 PR).
+    None 이면 이전과 같다."""
     out = []
     for w in g.q(all_walls):
-        if hid is not None and hid(w):
+        if hid_w is not None and hid_w(w):
             continue
         x, y, c, s, _ = g.q(Q.wall_frame, w)
         out.append(tuple((x + u * c - v * s, y + u * s + v * c) for u, v in g.q(Q.wall_footprint, w)))
     for sl in g.q(all_slabs):
         if Q.el(g, sl)["params"].get("use") == "pad":   # 건물 패드(W2 서른다섯 번째 PR)는 지형이라 건물 외곽에 들지 않는다
             continue
-        if hid is not None and hid(sl):
+        if hid_s is not None and hid_s(sl):
             continue
         out.append(g.q(slab_info, sl)[2])
     return tuple(out)
 
 
+def _site_hides(g, v) -> bool:
+    """배치도 뷰 v 가 건물에서 뺄 벽·슬래브가 있을 수 있는가(위상·옵션 숨김 또는 VG 가 벽·슬래브를 숨기는 설정). 없으면 site_dims·site_lines 가 이전 질의를 그대로 쓴다."""
+    return _hidden_kind_pred(g, v, "wall") is not None or _hidden_kind_pred(g, v, "slab") is not None
+
+
 def building_polys_in(g, v):
-    """뷰 v 의 건물 다각형: building_polys 에서 v 의 위상 필터·디자인 옵션이 숨기는 벽·슬래브를 뺀 것. 숨김 설정이 없는 뷰에서는 부르지 않는다(site_dims·site_lines 가 가른다)."""
-    return _footprints(g, _hidden_pred(g, v))
+    """뷰 v 의 건물 다각형: building_polys 에서 v 의 위상 필터·디자인 옵션·뷰 VG 가 숨기는 벽·슬래브를 뺀 것. 숨김 설정이 없는 뷰에서는 부르지 않는다(site_dims·site_lines 가 가른다)."""
+    return _footprints(g, _hidden_kind_pred(g, v, "wall"), _hidden_kind_pred(g, v, "slab"))
 
 
 def building_outline_in(g, v):
@@ -4723,11 +4729,11 @@ def site_dims(g, v):
     if cfg is None or cfg[0] != "site":
         return ()
     scale = cfg[4]
-    hid = _hidden_pred(g, v)   # 위상 필터·옵션이 숨기는 벽·슬래브는 이격 거리의 건물에 들지 않는다(W2 예순세 번째 PR). 숨김 설정이 없으면 이전 경로 그대로
+    hid = _site_hides(g, v)   # 위상 필터·옵션·뷰 VG 가 숨기는 벽·슬래브는 이격 거리의 건물에 들지 않는다(W2 예순세·예순아홉 번째 PR). 숨김 설정이 없으면 이전 경로 그대로
     out = []
     for s in g.q(all_sites):
         poly, _name, _north, roads, _el = g.q(site_info, s)
-        for i, d, foot, vert in (g.q(site_setbacks, s) if hid is None else g.q(site_setbacks_in, v, s)):
+        for i, d, foot, vert in (g.q(site_setbacks, s) if not hid else g.q(site_setbacks_in, v, s)):
             if abs(d) < 1.0:
                 continue
             out.append(_dim_item(f"site:{s[-6:]}:setback:{i}", foot, vert, scale, _fmt_mm(d)))
@@ -4758,8 +4764,8 @@ def site_lines(g, v):
         for e in g.q(PQ.site_pad_ids, s):                # 건물 패드(W2 서른다섯 번째 PR): 경계·구멍 윤곽과 해치. 패드가 없으면 비어 있다
             pg = g.q(PQ.pad_geom, e)
             segs.extend(_pad_outline(pg[0], pg[1], scale))
-    hid = _hidden_pred(g, v)   # 위상 필터·옵션이 숨기는 벽·슬래브는 건물 외곽에 들지 않는다(W2 예순세 번째 PR). 숨김 설정이 없으면 이전 경로 그대로
-    segs.extend(("cut", x0, y0, x1, y1) for x0, y0, x1, y1 in (g.q(building_outline) if hid is None else g.q(building_outline_in, v)))
+    hid = _site_hides(g, v)   # 위상 필터·옵션·뷰 VG 가 숨기는 벽·슬래브는 건물 외곽에 들지 않는다(W2 예순세·예순아홉 번째 PR). 숨김 설정이 없으면 이전 경로 그대로
+    segs.extend(("cut", x0, y0, x1, y1) for x0, y0, x1, y1 in (g.q(building_outline) if not hid else g.q(building_outline_in, v)))
     boxes, north = g.q(_site_extent)
     if boxes:
         segs.extend(_north_symbol(boxes, scale, north)[0])
@@ -5512,6 +5518,21 @@ def _hidden_pred(g, v):
     return hid
 
 
+def _hidden_kind_pred(g, v, kind):
+    """종류 kind(장면 행 종류: wall·slab·stair·elevator·railing·finst ...)의 요소가 뷰에서 그려지지 않는가 판정 함수 e -> bool, 숨기는 설정이 없으면 None(W2 예순아홉 번째 PR, baseline.md 128절).
+    위상·디자인 옵션 숨김(_hidden_pred)과 뷰 VG 숨김(viewvg.vg_hidden_pred: 범주·필터)을 하나로 합친 것이다. 그림이 요소를 빼는 판정(el_override 의 hidden)과 같아서
+    가림(occ_scope)·배치도·계단·승강기 치수·GUI 축선 스냅이 모두 같은 규약("그려지지 않는 것 = 쓰지 않는 것")을 따른다. 한쪽만 있으면 그 판정 함수 객체를 그대로 돌려준다.
+    일람표·수량(schedopt)과 면적 평면은 모델 수량이라 VG 를 모르는 _hidden_pred 를 그대로 쓴다(VG 로 숨겨도 수량은 그대로)."""
+    hid = _hidden_pred(g, v)
+    from dobim_core import viewvg as VG   # 지연 import: viewvg 가 drawing 을 import 한다
+    vh = VG.vg_hidden_pred(g, v, kind)    # 이 종류를 숨기는 VG 설정이 없으면 None
+    if vh is None:
+        return hid
+    if hid is None:
+        return vh
+    return lambda e: hid(e) or vh(e)
+
+
 # occ_scope 의 종류 k -> 장면(scene.view_scene)과 VG 가 요소를 부르는 행 종류(el_override 의 kind 인자). 자립형 패밀리 인스턴스(fams)는 모두 finst 다
 _OCC_KIND = {"walls": "wall", "fams": "finst", "slabs": "slab", "stairs": "stair", "roofs": "roof", "solids": "solid", "curtains": "curtwall",
              "beams": "beam", "found": "foundation", "foreign": "foreign"}
@@ -5530,40 +5551,38 @@ def occ_scope(g, v, k, plan=False):
     cfg = g.q(view_cfg, v)
     if cfg is None or (cfg[0] not in ("sec", "elev") and k != "foreign" and not (plan and cfg[0] == "plan")):
         return es
-    hid = _hidden_pred(g, v)
-    from dobim_core import viewvg as VG   # 지연 import: viewvg 가 drawing 을 import 한다
-    vh = VG.vg_hidden_pred(g, v, _OCC_KIND[k])   # 이 종류를 숨기는 VG 설정이 없으면 None
-    if hid is None and vh is None:
+    hid = _hidden_kind_pred(g, v, _OCC_KIND[k])   # 위상·옵션 + 이 종류를 숨기는 VG 설정(없으면 None)
+    if hid is None:
         return es
-    out = tuple(e for e in es if not ((hid is not None and hid(e)) or (vh is not None and vh(e))))
+    out = tuple(e for e in es if not hid(e))
     return es if len(out) == len(es) else out
 
 
 def view_dims(g, v):
     """dims 옵션을 켠 평면·단면 뷰의 계단·승강기 치수 항목들(annot 의 "dim" 항목과 같은 모양). 옵션이 없으면 빈 값. crop 이 있으면 그 사각형과 겹치는 요소만.
-    위상 필터·디자인 옵션이 숨기는 계단·승강기·난간의 치수는 그리지 않는다(W2 예순두 번째 PR)."""
+    위상 필터·디자인 옵션이 숨기는 계단·승강기·난간의 치수는 그리지 않는다(W2 예순두 번째 PR). 뷰 VG(범주·필터)로 숨긴 것도 같다(W2 예순아홉 번째 PR)."""
     cfg = g.q(view_cfg, v)
     opts = g.q(view_opts, v)
     if cfg is None or "dims" not in opts or cfg[0] not in ("plan", "sec"):
         return ()
     crop = opts.get("crop")
     plan = cfg[0] == "plan"
-    hid = _hidden_pred(g, v)
+    hid_s, hid_e, hid_r = _hidden_kind_pred(g, v, "stair"), _hidden_kind_pred(g, v, "elevator"), _hidden_kind_pred(g, v, "railing")
     out = []
     for s in g.q(scope_stairs, v):
-        if hid is not None and hid(s):
+        if hid_s is not None and hid_s(s):
             continue
         if _hits(detail_extent(g, s, "plan" if plan else "sec", None if plan else cfg), crop):
             out.extend(_plan_stair_dims(g, s, cfg) if plan else _sec_stair_dims(g, s, cfg))
     for e in g.q(scope_elevators, v):
-        if hid is not None and hid(e):
+        if hid_e is not None and hid_e(e):
             continue
         if _hits(detail_extent(g, e, "plan" if plan else "sec", None if plan else cfg), crop):
             out.extend(_plan_elev_dims(g, e, cfg) if plan else _sec_elev_dims(g, e, cfg))
     if not plan:
         seen = set()   # 계단 양옆 난간처럼 단면에서 같은 자리·같은 높이로 겹치는 난간 치수는 하나만 단다
         for r in g.q(scope_railings, v):
-            if hid is not None and hid(r):
+            if hid_r is not None and hid_r(r):
                 continue
             info = g.q(railing_info, r)
             if info is None:
@@ -5585,7 +5604,7 @@ def view_dim_labels(g, v):
     crop = opts.get("crop")
     plan = cfg[0] == "plan"
     sc = cfg[4] if plan else cfg[10]
-    hid = _hidden_pred(g, v)   # 숨은 계단의 단수·층참 문자도 그리지 않는다(W2 예순두 번째 PR)
+    hid = _hidden_kind_pred(g, v, "stair")   # 숨은 계단의 단수·층참 문자도 그리지 않는다(W2 예순두 번째 PR, 뷰 VG 숨김도 W2 예순아홉 번째 PR)
     out = []
     for s in g.q(scope_stairs, v):
         if hid is not None and hid(s):

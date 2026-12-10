@@ -309,27 +309,37 @@ def view_scene(g, v):
     vdims = g.q(D.site_dims, v) + g.q(D.view_dims, v)   # 뷰가 계산해 붙이는 치수(대지 경계·계단·승강기): 요소가 아니라 뷰에 딸린다
     if vl or vt:
         groups.append(("view", v, tuple(vl), (), tuple(vt)))
-    # 요소별 정규화·잘라내기 뒤, 모든 요소의 절단선이 덮는 구간을 모은다
+    # 요소별 정규화·잘라내기 뒤, 모든 요소의 절단선이 덮는 구간을 모은다.
+    # 그려지지 않는 요소(위상 필터·디자인 옵션·뷰 VG 가 숨긴 요소, W2 예순아홉 번째 PR)의 절단선은 보이는 요소의 선을 지우지 않는다: 보이는 행에는 보이는 요소의 절단선만 건다.
+    # 숨은 행은 이전처럼 모든 절단선을 건다(숨은 요소 수·행 유무를 세는 dopt.status·phase.status 가 이전과 같다). 숨길 것이 없으면 이전 경로 그대로다
+    from dobim_core import viewvg as VG   # 지연 import: viewvg 가 이 모듈을 import 한다
+    hid = VG.row_hidden_pred(g, v)
     normed = []
     cuts: dict = {}
+    vcuts: dict = {}
     for kind, e, lines, fills, texts in groups:
         ml = D.merge_lines(lines)
         if crop is not None:
             ml = D._crop_lines(ml, crop)
+        dead = hid is not None and hid(kind, e)
         for ln in ml:
             if ln[0] == "cut":
                 k = _key(ln)
                 if k is not None:
                     cuts.setdefault(k[0], []).append((k[4], k[5]))
+                    if hid is not None and not dead:
+                        vcuts.setdefault(k[0], []).append((k[4], k[5]))
         fl = _round_polys(fills)
         if crop is not None:
             fl = D._crop_polys(fl, crop)
             texts = _crop_texts(texts, crop)
-        normed.append((kind, e, ml, fl, tuple(texts)))
+        normed.append((kind, e, ml, fl, tuple(texts), dead))
     cuts = {k: _union(ivs) for k, ivs in cuts.items()}
+    vcuts = {k: _union(ivs) for k, ivs in vcuts.items()} if hid is not None else cuts
     out = []
-    for kind, e, ml, fl, tx in normed:
-        ml = _minus_cut(ml, cuts) if cuts else ml
+    for kind, e, ml, fl, tx, dead in normed:
+        cs = cuts if dead else vcuts
+        ml = _minus_cut(ml, cs) if cs else ml
         if ml or fl or tx:
             out.append((kind, e, ml, fl, tx, (), _bbox(ml, fl, tx)))
     return _with_items(g, v, out, vdims)

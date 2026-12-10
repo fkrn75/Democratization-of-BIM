@@ -5,7 +5,7 @@
 1. 재현: VG 범주·필터로 숨긴 앞 요소(벽·솔리드·계단)가 단면·입면에서 뒤 벽의 선을 지우던 것 -> 숨은 요소가 없는 것과 같은 그림
 2. 규약: 그려지지 않는 것 = 가리지 않는 것(그림이 요소를 빼는 함수 el_override 의 hidden 과 같다), 색·하프톤 재정의는 가림에 그대로 참여
 3. 평면 이웃 합침(plan_nbr_index)·외래 가림 자료·상세 선·숨은 선도 같은 규약, 위상·옵션 숨김과 함께, 뷰 템플릿
-4. 하위호환: VG 숨김이 없는 뷰는 이전 경로 그대로(가림 목록이 scope 목록 객체 그대로), GUI 장면(shown_scene)은 이전처럼 VG 를 걸지 않는다
+4. 하위호환: VG 숨김이 없는 뷰는 이전 경로 그대로(가림 목록이 scope 목록 객체 그대로). GUI 장면(shown_scene)의 VG 숨김은 W2 예순아홉 번째 PR(128절)에서 걸었다
 합성 데이터만 쓴다."""
 import pytest
 
@@ -326,13 +326,19 @@ def test_4_VG_숨김이_없는_뷰는_이전_경로_그대로다(tmp_path):
     s.close()
 
 
-def test_4_GUI_장면은_이전처럼_VG_를_걸지_않는다(tmp_path):
+def test_4_GUI_장면은_VG_숨김을_걸고_원본_장면은_숨은_요소를_그대로_가진다(tmp_path):
+    """W2 예순아홉 번째 PR(baseline.md 128절)이 바꾼 규약: 127 까지는 VG 숨김을 GUI 장면(view.scene·view.pick·geom.snap)에 걸지 않았다(122.3).
+    이제 shown_scene 은 VG 로 숨긴 요소의 행을 뺀다(원본 view_scene 은 숨은 요소를 그대로 가진다: dopt.status·phase.status 가 센다)."""
     s = build(tmp_path / "a.dobim", "solid", "hide")
     s.eng.sync()
     g = s.eng.g
-    assert g.q(VG.shown_scene, VE) is g.q(SC.view_scene, VE)                                    # VG 숨김은 view.scene·view.pick·geom.snap 에 걸지 않는다(122.3 의 규약)
-    assert FE in {t[1] for t in g.q(SC.view_scene, VE)}
+    assert FE in {t[1] for t in g.q(SC.view_scene, VE)}                                         # 원본 장면은 그대로
+    assert FE not in {t[1] for t in g.q(VG.shown_scene, VE)} and g.q(VG.shown_scene, VE) is not g.q(SC.view_scene, VE)
     s.close()
+    c = build(tmp_path / "b.dobim", "solid", "color")                                           # 색만 건 설정은 요소를 그리므로 장면은 값 객체 그대로
+    c.eng.sync()
+    assert c.eng.g.q(VG.shown_scene, VE) is c.eng.g.q(SC.view_scene, VE)
+    c.close()
 
 
 @pytest.mark.parametrize("kind", ("wall", "solid"))

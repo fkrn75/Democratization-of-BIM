@@ -7,6 +7,7 @@ geom.snap    점 근처의 끝점·중점·교점·벽 축선·수선의 발·�
 
 셋 다 조회(query·read)라 저장소를 바꾸지 않는다. 그림은 scene.view_scene(그래프 질의)에서 나오므로 바뀐 요소만 다시 계산된다.
 위상 필터·디자인 옵션이 숨기는 요소는 장면에서 뺀다(viewvg.shown_scene, W2 예순세 번째 PR): 보이지 않는 요소를 집거나 스냅하지 않는다.
+뷰 VG(범주·필터)로 숨긴 요소와 숨긴 주석 범주(dim·tag·draft)도 같다(W2 예순아홉 번째 PR, baseline.md 128절). 색·굵기·하프톤 재정의는 요소를 그리므로 걸지 않는다.
 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -165,7 +166,7 @@ def geom_snap(ctx, a: GeomSnap):
     kinds = set(a.kinds or SC.SNAP_KINDS)
     axes = []
     if "axis" in kinds and r["params"]["type"] == "plan":   # 벽 축선(그리기 이어 붙이기의 기준): 평면 뷰에서만
-        hid = D._hidden_pred(ctx.g, a.view)   # 위상 필터·옵션이 숨기는 벽의 축선에는 붙지 않는다(W2 예순세 번째 PR). 숨김 설정이 없으면 None
+        hid = D._hidden_kind_pred(ctx.g, a.view, "wall")   # 위상 필터·옵션·뷰 VG 가 숨기는 벽의 축선에는 붙지 않는다(W2 예순세·예순아홉 번째 PR). 숨김 설정이 없으면 None
         for w in ctx.g.q(D.scope_walls, a.view):
             if hid is not None and hid(w):
                 continue
