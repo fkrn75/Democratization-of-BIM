@@ -203,8 +203,8 @@ def test_3_공사_전후_비교는_임시를_전에도_후에도_세지_않는�
     s = mk(tmp_path / "a.dobim")
     r = ok(s.run("schedule.compare", {"by": "phases", "phase": P1, "table": {"category": "walls", "fields": ["phase_status", "area", "count"], "group_by": ["phase_status"], "itemize": False, "units": "m"}}))
     assert r["before"]["totals"]["count"] == 2 and r["after"]["totals"]["count"] == 2                 # before = WE + WD, after = WE + WN
-    assert [x["state"] for x in r["states"]] == ["existing", "demolished", "new"]                       # 상태 목록은 그대로(임시는 필터 temporary 로 따로 센다)
-    assert {x["state"]: x["matched"] for x in r["states"]} == {"existing": 1, "demolished": 1, "new": 1}
+    assert [x["state"] for x in r["states"]] == ["existing", "demolished", "new", "temporary"]          # 임시가 있으면 상태 항목이 더해진다(W2 일흔두 번째 PR: 이전에는 세 개, 임시는 필터 temporary 로 따로 셌다)
+    assert {x["state"]: x["matched"] for x in r["states"]} == {"existing": 1, "demolished": 1, "new": 1, "temporary": 1}
     s.close()
 
 

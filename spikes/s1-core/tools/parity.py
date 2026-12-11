@@ -118,6 +118,9 @@ _LL1 = ("coords.set", {"latitude": 37.5665, "longitude": 126.978})   # 프로젝
 _PH1 = ("phase.add", {"name": "철거"})   # 위상 예시의 준비(W2 예순 번째 PR, VIEW-22): 위상 하나를 더한 뒤의 phase.delete·phase.rename·phase.list 와 뷰 위상 설정 예시를 본다
 _PH2 = ("phase.set", {"ids": [F.W2], "demolished": "철거"})   # 철거 위상이 정해진 요소 하나(phase.status 가 철거로 판정하는 요소)
 _PH3 = ("phase.set", {"ids": [F.W3], "demolished": "철거"})   # 철거 위상이 정해진 호스트 벽 W3(그 벽의 문 D2 는 위상 속성이 없어 호스트의 철거 판정을 따른다: W2 예순일곱 번째 PR)
+_PH5 = ("phase.set", {"ids": [F.W3], "created": "철거", "demolished": "철거"})   # 같은 위상(철거)에서 짓고 헐린 임시 벽 W3(schedule.compare by=phases 의 임시 상태 항목: W2 일흔두 번째 PR)
+_PHF1 = ("phase.filter.set", {"name": "검토용", "shows": {"existing": "override", "new": "show", "demolished": "override", "temporary": "hide"}})   # 사용자 위상 필터 하나(뷰·phase.list·phase.status 예시의 준비: W2 일흔두 번째 PR)
+_PHG1 = ("phase.graphic.set", {"status": "existing", "color": "#3366aa", "proj_weight": 0.25})   # 기존 상태의 위상 그래픽을 고친 프로젝트(phase.list 의 graphics 키)
 _DO1 = ("dopt.set.add", {"name": "로비 배치", "options": ["A안", "B안"]})   # 디자인 옵션 예시의 준비(W2 예순두 번째 PR, VIEW-23): 옵션 세트 하나(A안·B안)
 _DO2 = ("dopt.assign", {"ids": [F.W1], "set": "로비 배치", "option": "B안"})   # B안에 속한 요소 하나(벽 W1 과 호스트된 문 D1)
 _DO3 = ("dopt.assign", {"ids": [F.W3], "set": "로비 배치", "option": "B안", "hosted": False})   # B안에 속한 호스트 벽 W3 하나(문 D2 는 소속이 없어 호스트의 B안 소속을 따른다: W2 예순일곱 번째 PR)
@@ -212,13 +215,14 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "annot.dim.format.set": [_V1, _DL1], "annot.dim.format.get": [_V1, _DL1, _DF1],   # 치수 형식 덮어쓰기·피트-인치 분수(W2 마흔네 번째 PR, DATA-07 후속)
        "coords.get": [_CRD1, _LL1], "coords.transform": [_CRD1],   # 공유 좌표·기준점(W2 마흔다섯 번째 PR, COL-06)
        "cad.link": [_V1], "cad.reload": [_V1, _CAD1], "cad.set": [_V1, _CAD1], "cad.unlink": [_V1, _CAD1], "cad.list": [_V1, _CAD1, _VX1], "cad.explode": [_V1, _CAD1],   # DXF 가져오기·링크 CAD(W2 마흔일곱 번째 PR, IO-11)
-       "phase.delete": [_PH1], "phase.rename": [_PH1], "phase.list": [_V1, _PH1, _PH2], "phase.set": [_PH1, _PH3], "phase.work.set": [_PH1], "phase.status": [_V1, _PH1, _PH2, _PH3, ("view.phase.set", {"id": F.V1, "phase": "철거"})], "view.phase.set": [_V1, _PH1, _VT1],   # 위상 기초(W2 예순 번째 PR, VIEW-22)
+       "phase.delete": [_PH1], "phase.rename": [_PH1], "phase.list": [_V1, _PH1, _PH2, _PHF1, _PHG1], "phase.set": [_PH1, _PH3], "phase.work.set": [_PH1], "phase.status": [_V1, _PH1, _PH2, _PH3, _PHF1, ("view.phase.set", {"id": F.V1, "phase": "철거", "filter": "검토용"})], "view.phase.set": [_V1, _PH1, _VT1, _PHF1],   # 위상 기초(W2 예순 번째 PR, VIEW-22). 사용자 위상 필터·그래픽(W2 일흔두 번째 PR): 필터가 있어야 phase.list 의 사용자 필터 키·phase.status 의 필터·view.phase.set 의 사용자 필터 예시가 통한다
+       "phase.filter.set": [_PHF1],   # 사용자 필터 "검토용" 하나가 있어야 고치기·이름 바꾸기·지우기 예시가 통한다(예시마다 새 프로젝트에서 돈다)
        "dopt.list": [_DO1, _DO2], "dopt.status": [_V1, _DO1, _DO2, _DO3], "dopt.set.rename": [_DO1], "dopt.set.delete": [_DO1], "dopt.add": [_DO1], "dopt.rename": [_DO1], "dopt.main": [_DO1],
        "dopt.delete": [_DO1], "dopt.assign": [_DO1], "dopt.unassign": [_DO1, _DO2, _DO3], "view.dopt.set": [_V1, _DO1],   # 디자인 옵션 기초(W2 예순두 번째 PR, VIEW-23)
        "phase.follow_host": [_PH1, _PH3, _PH4, _DO1, _DO3, _DO4],   # 위상·옵션 일괄 호스트 따르기(W2 일흔 번째 PR): 호스트 벽 W3 와 그 문 D2 가 같은 위상(철거)·옵션(B안)을 자기 속성으로 가진다
        "dopt.work.set": [_DO1],   # 작업 옵션(W2 예순세 번째 PR): 세트 하나(A안·B안)가 있어야 set·option 예시가 통한다
        "dopt.copy": [_DO1, _DO2],   # 옵션 간 복사(W2 예순네 번째 PR): 세트 하나와 B안에 속한 벽 W1(호스트된 문 D1 포함)이 있어야 B안 -> A안 예시가 통한다
-       "schedule.compare": [_DO1, _DO2, _PH1, _PH2],   # 옵션별 일람표·물량 비교(W2 예순다섯 번째 PR): 세트 하나와 B안에 속한 벽이 있어야 옵션마다 다른 숫자가 나온다. 위상별 비교(W2 예순여섯 번째 PR): 위상 철거와 철거 벽
+       "schedule.compare": [_DO1, _DO2, _PH1, _PH2, _PH5],   #옵션별 일람표·물량 비교(W2 예순다섯 번째 PR): 세트 하나와 B안에 속한 벽이 있어야 옵션마다 다른 숫자가 나온다. 위상별 비교(W2 예순여섯 번째 PR): 위상 철거와 철거 벽
        "clash.check": [_DO1, _DO2], "model.check": [_DO1, _DO2],   # 옵션을 아는 간섭 검사·모델 검사(W2 예순여섯 번째 PR): 세트 하나와 B안에 속한 벽이 있어야 옵션 인자 예시가 통한다
        "schedule.rows": [_V1, _DO1, _DO2, _PH1, _PH2], "schedule.summary": [_V1, _DO1, _DO2, _PH1, _PH2], "schedule.categories": [_V1, _DO1, _DO2, _PH1, _PH2],   # 일람표·수량의 옵션·뷰 기준 인자(같은 PR): 옵션 예시가 통하도록 세트와 뷰를 준비한다
        "cad.copy_to_view": [_V1, _V2, _CAD1],

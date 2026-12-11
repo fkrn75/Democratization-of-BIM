@@ -208,7 +208,8 @@ def test_2_행_검사는_정규형만_받는다():
 def test_2_고정_id는_commands_det_id_와_같고_22자_id다():
     assert PH.ID == C._det_id("phases", "project") and K.id_ok(PH.ID)
     assert PH.view_keys_error({"phase": "x", "phase_filter": "new"}) is None
-    assert PH.view_keys_error({"phase": ""}) is not None and PH.view_keys_error({"phase_filter": "bad"}) is not None
+    # 뷰의 phase_filter 는 내장 필터 이름이거나 프로젝트의 사용자 필터 이름이라(W2 일흔두 번째 PR) 행 검사는 글인지만 본다(없는 이름은 명령이 PHASE_FILTER_UNKNOWN 으로 거절한다)
+    assert PH.view_keys_error({"phase": ""}) is not None and PH.view_keys_error({"phase_filter": ""}) is not None and PH.view_keys_error({"phase_filter": 3}) is not None
 
 
 def test_2_종류_표와_정의_왕복_표가_맞다():
@@ -317,8 +318,10 @@ def test_3_뷰_위상_설정과_종속_뷰(vb):
     assert vb.eng.st.el[V]["params"]["phase"] == "신설" and vb.eng.st.el[V]["params"]["phase_filter"] == "demolition"
     err(vb.run("view.phase.set", {"id": V, "phase": "없는 위상"}), "PHASE_UNKNOWN")
     err(vb.run("view.phase.set", {"id": F.W1, "phase": "신설"}), "NOT_FOUND")
-    for bad in ({"id": V}, {"id": V, "clear": True, "phase": "신설"}, {"id": V, "filter": "bad"}):
+    for bad in ({"id": V}, {"id": V, "clear": True, "phase": "신설"}):
         assert vb.run("view.phase.set", bad)["error"]["code"] == "SCHEMA_INVALID"
+    err(vb.run("view.phase.set", {"id": V, "filter": "bad"}), "PHASE_FILTER_UNKNOWN")   # 내장 필터도 사용자 필터도 아닌 이름(W2 일흔두 번째 PR: 이전에는 스키마 오류)
+    assert vb.eng.st.el[V]["params"]["phase_filter"] == "demolition"                    # 거절한 호출은 아무것도 바꾸지 않았다
     ok(vb.run("view.legend", {"id": F.VL1, "name": "창호 범례", "content": "symbols"}))
     err(vb.run("view.phase.set", {"id": F.VL1, "phase": "신설"}))                                       # 모델을 그리지 않는 뷰
     # 종속 뷰는 부모의 위상 설정을 따른다(부모에서만 고친다)
@@ -749,7 +752,7 @@ def test_7_정의_검사_변조와_범위를_벗어난_값은_되살리지_않�
         VD.parse_def(PH.ID, VD.canon(d))
     v = {"name": "평면", "type": "plan", "level": F.LV1, "cut_height": 1200, "view_depth": 0, "scale": 100, "phase": "신설", "phase_filter": "new"}
     assert K.row_params_error("view", v) is None
-    assert K.row_params_error("view", {**v, "phase_filter": "x"}) is not None and K.row_params_error("view", {**v, "phase": ""}) is not None
+    assert K.row_params_error("view", {**v, "phase_filter": ""}) is not None and K.row_params_error("view", {**v, "phase": ""}) is not None   # 필터 이름은 글이기만 하면 된다(사용자 필터, W2 일흔두 번째 PR): 없는 이름은 명령·가져오기가 거른다
     assert K.row_params_error("view", {"name": "범례", "type": "legend", "legend": "symbols", "scale": 100, "phase": "신설"}) is not None
 
 

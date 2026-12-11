@@ -5498,16 +5498,15 @@ def _sec_elev_dims(g, e, cfg):
 def _hidden_pred(g, v):
     """뷰에서 위상 필터나 디자인 옵션이 숨기는 요소가 있으면 '요소 id -> 숨는가' 함수, 없으면 None(W2 예순두 번째 PR). 뷰가 요소에서 자동으로 만드는 치수·문자(계단·승강기
     dims)가 숨은 요소를 참조하면 그리지 않게 한다. 위상·옵션을 쓰지 않은 뷰는 None 이라 이전 경로 그대로다. 호출한 질의의 의존으로 기록된다."""
-    from dobim_core import phases as PH
     from dobim_core import viewopt as OPV   # 지연 import: 이 모듈들이 drawing 을 import 한다
     from dobim_core import viewphase as PHV
     ho = g.q(OPV.hidden_set, v)
-    ph = g.q(PHV.view_phase, v)
+    ph = g.q(PHV.view_rule, v)   # (위상 번호, 필터 이름, 보이는 상태, 위상 그래픽): 필터 규칙은 프로젝트의 사용자 설정을 따른다(W2 일흔두 번째 PR, PHV.filter_rule 한 곳)
     if ph is None:
         return None if ho is None else ho.__contains__
     # 표를 한 번만 읽어 쥐고 요소마다 판정한다(W2 예순세 번째 PR: 가림 판정이 요소 수만큼 부른다). 판정식은 viewphase.override_of 와 같다(PHV.hidden_of: 같은 (생성, 철거) 쌍은 한 번만 계산).
     # 위상 표는 호스트 따르기를 더한 PHV.phase_eff 다: 위상 속성이 없는 문·창은 호스트 벽의 판정을 쓴다(W2 예순일곱 번째 PR). 옵션 쪽(ho)은 hidden_set 이 따르기를 이미 담았다
-    pm, shows = g.q(PHV.phase_eff), PH.FILTER_SHOWS[ph[1]]
+    pm, shows = g.q(PHV.phase_eff), ph[2]
     out = PHV.hidden_of(g.q(PHV.phase_names), shows, ph[0])
 
     def hid(e):

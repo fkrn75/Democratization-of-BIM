@@ -184,7 +184,7 @@ def parse_def(eid: str, text) -> dict:
     try:
         if not _name_ok(params["name"]) or (kind == "sheet" and not all(_name_ok(params[k]) for k in ("project_name", "sheet_name", "sheet_number", "client", "office"))):
             raise ValueError("이름에 짝 없는 서로게이트가 있다")
-        if kind in ("view", "vtemplate") and not all(_strs_ok(params.get(k)) for k in ("vg", "filters", "subdiscipline", "view_group", "phase", "design_options")):   # 가시성·필터(W1 1-C)·뷰 분류 글(W2 서른여섯 번째 PR)
+        if kind in ("view", "vtemplate") and not all(_strs_ok(params.get(k)) for k in ("vg", "filters", "subdiscipline", "view_group", "phase", "phase_filter", "design_options")):   # 가시성·필터(W1 1-C)·뷰 분류 글(W2 서른여섯 번째 PR)
             raise ValueError("가시성·필터 글에 짝 없는 서로게이트가 있다")
         if kind == "vtemplate":   # 뷰 템플릿(W1 1-C): 값 범위는 kinds 의 파라미터 검사가 커맨드 범위로 본다
             pass
@@ -193,7 +193,7 @@ def parse_def(eid: str, text) -> dict:
         elif kind == "guidegrid":   # 안내 격자(W2 마흔세 번째 PR, DOC-03): 값 범위·정규형은 kinds 의 파라미터 검사(guidegrid.shape_error)가 커맨드 범위로 본다. 이름의 짝 없는 서로게이트는 위에서 막는다
             pass
         elif kind == "phases":   # 위상 목록(W2 예순 번째 PR, VIEW-22): 값 범위·정규형은 kinds 의 파라미터 검사(phases.params_error)가 커맨드 범위로 본다. 이름의 짝 없는 서로게이트만 막고, 고정 id 인지는 되살릴 때 foreign 이 본다
-            if not _strs_ok(params["names"]):
+            if not _strs_ok(params["names"]) or not _strs_ok(params.get("filters")):   # 사용자 위상 필터 이름(W2 일흔두 번째 PR)도 같다
                 raise ValueError("위상 이름에 짝 없는 서로게이트가 있다")
         elif kind == "doptions":   # 디자인 옵션 세트 목록(W2 예순두 번째 PR, VIEW-23): 값 범위·정규형은 kinds 의 파라미터 검사(dopts.params_error)가 커맨드 범위로 본다. 세트·옵션 이름의 짝 없는 서로게이트만 막고, 고정 id 인지는 되살릴 때 foreign 이 본다
             if not _strs_ok(params["sets"]):

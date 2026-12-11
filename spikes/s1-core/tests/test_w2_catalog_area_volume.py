@@ -483,7 +483,7 @@ def test_7_면적_체적_매개변수가_없는_프로젝트의_IFC_바이트는
 # ---------------------------------------------------------------- 8. 레지스트리·스키마·예시·동작 표
 def test_8_레지스트리_스키마_예시():
     r = registry.load()
-    assert len(r) == 442                                                                                          # 명령 9개를 더한 W2 예순 번째 PR 이 기대 개수를 417 -> 426 으로 고쳤고, 명령 12개를 더한 W2 예순두 번째 PR 이 426 -> 438 로, 명령 1개(dopt.work.set)를 더한 W2 예순세 번째 PR 이 438 -> 439 로 고쳤다, 명령 1개(dopt.copy)를 더한 W2 예순네 번째 PR 이 439 -> 440 으로 고쳤다, 명령 1개(schedule.compare)를 더한 W2 예순다섯 번째 PR 이 440 -> 441 로 고쳤다, 명령 1개(phase.follow_host)를 더한 W2 일흔 번째 PR 이 441 -> 442 로 고쳤다
+    assert len(r) == 444                                                                                          # 명령 9개를 더한 W2 예순 번째 PR 이 기대 개수를 417 -> 426 으로 고쳤고, 명령 12개를 더한 W2 예순두 번째 PR 이 426 -> 438 로, 명령 1개(dopt.work.set)를 더한 W2 예순세 번째 PR 이 438 -> 439 로 고쳤다, 명령 1개(dopt.copy)를 더한 W2 예순네 번째 PR 이 439 -> 440 으로 고쳤다, 명령 1개(schedule.compare)를 더한 W2 예순다섯 번째 PR 이 440 -> 441 로 고쳤다, 명령 1개(phase.follow_host)를 더한 W2 일흔 번째 PR 이 441 -> 442 로 고쳤다, 명령 2개(phase.filter.set·phase.graphic.set)를 더한 W2 일흔두 번째 PR 이 442 -> 444 로 고쳤다
     props = r["family.catalog.export"].args_model.model_json_schema()["properties"]
     assert props["area_unit"]["default"] == "SQUARE_MILLIMETERS" and props["volume_unit"]["default"] == "CUBIC_MILLIMETERS"
     assert props["area_unit"]["enum"] == list(CAT.AREA_UNITS) and props["volume_unit"]["enum"] == list(CAT.VOLUME_UNITS)
