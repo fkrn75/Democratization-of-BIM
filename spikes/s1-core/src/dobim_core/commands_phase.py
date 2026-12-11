@@ -7,7 +7,7 @@
 - phase.delete    위상을 지운다(쓰는 요소·뷰·기준이 없고 첫 위상이 아닐 때만)
 - phase.set       요소의 생성 위상·철거 위상을 정하거나 지운다(철거 위상은 생성 위상보다 앞일 수 없다)
 - phase.work.set  새 요소가 생성 위상을 어디서 받을지 정한다(뷰의 위상 / 이름 / 기본 = 마지막 위상)
-- phase.status    뷰 기준으로 요소를 기존·신설·철거·미래·이미 철거로 판정한 개수와 요소별 판정
+- phase.status    뷰 기준으로 요소를 기존·신설·철거·(임시)·미래·이미 철거로 판정한 개수와 요소별 판정(임시 = 같은 위상에서 짓고 헐린 요소, baseline.md 130절)
 - view.phase.set  뷰의 위상과 위상 필터를 정한다(위상 설정이 없는 뷰는 이전과 같이 그린다)
 요소의 위상은 속성셋 Phasing 이라 undo·병합·IFC 내보내기·가져오기가 보통 속성과 같게 따라간다. 위상 목록은 비 IFC 의도 요소(phases, 프로젝트당 하나, 기본이면 행이 없다).
 이 모듈은 ifcopenshell 을 import 하지 않는다.
@@ -272,6 +272,8 @@ class PhaseFollowHost(A):
                                  description="대상 문·창 id 또는 호스트 벽 id(벽을 주면 그 벽에 놓인 문·창 전부). 생략하면 프로젝트의 호스트에 놓인 문·창 전부")
     attrs: list[Literal["phase", "option"]] = Field(default_factory=lambda: ["phase", "option"], min_length=1, max_length=2,
                                                     description="되돌릴 속성: phase(생성·철거 위상), option(디자인 옵션 소속). 기본은 둘 다")
+    same_effect: bool = Field(False, description="true = 값이 글자 그대로 같지 않아도 그림에 미치는 효과(위상: 생성·철거 위상의 번호, 옵션: 알려진 소속)가 호스트와 같으면 지운다"
+                                                 "(예: 호스트에 위상 속성이 없고 문 자신의 생성 위상이 첫 위상인 경우). false(기본) = 글자 그대로 같은 값만. 지운 요소의 그림·일람표는 어느 쪽이든 달라지지 않는다")
 
 
 def _prop_pair(ctx, eid, pset, p1, p2):
@@ -279,11 +281,21 @@ def _prop_pair(ctx, eid, pset, p1, p2):
     return cur.get(p1), cur.get(p2)
 
 
+def _effect_key(key, names, sets, pair):
+    """속성 쌍의 판정 효과(같은 효과면 같은 값). 위상: (생성 번호, 철거 번호 또는 None) — 판정(phases.status)이 이름을 번호로 바꾸는 규칙과 같다(속성이 없거나 목록에 없는 생성은 첫 위상,
+    없거나 목록에 없는 철거는 철거 없음). 옵션: 알려진 (세트, 옵션) 소속, 없거나 모르는 값이면 None(주 모델처럼 늘 보인다, dopts.membership)."""
+    if key == "phase":
+        c, d = pair
+        return (names.index(c) if isinstance(c, str) and c in names else 0, names.index(d) if isinstance(d, str) and d in names else None)
+    from dobim_core import dopts as DO
+    return DO.membership(sets, pair if pair != (None, None) else None)
+
+
 @command("phase.follow_host", kind="mutation", risk="write", group="project.phases",
          summary="문·창의 위상·옵션 속성을 호스트 벽과 같은 것만 한꺼번에 지워 호스트 따르기로 바꾼다(ids 를 생략하면 프로젝트 전체, 벽을 주면 그 벽의 문·창). 호스트와 값이 다른 문·창은 건드리지 않고 kept 로 알린다. "
                  "지운 속성의 판정은 호스트와 같은 값이었으므로 그림·일람표는 달라지지 않는다. 한 트랜잭션이라 실행 취소 한 번에 돌아오고 dry_run 으로 미리 볼 수 있다",
          args=PhaseFollowHost, since="0.70",
-         examples=[{}, {"ids": [F.W3]}, {"ids": [F.D2], "attrs": ["phase"]}])   # 준비: 호스트 벽 W3 와 그 문 D2 가 같은 철거 위상을 자기 속성으로 가진다(_PH3·_PH4)
+         examples=[{}, {"ids": [F.W3]}, {"ids": [F.D2], "attrs": ["phase"]}, {"ids": [F.D2], "same_effect": True}])   # 준비: 호스트 벽 W3 와 그 문 D2 가 같은 철거 위상을 자기 속성으로 가진다(_PH3·_PH4)
 def phase_follow_host(ctx, a: PhaseFollowHost):
     from dobim_core import dopts as DO
     attrs = set(a.attrs)
@@ -309,25 +321,34 @@ def phase_follow_host(ctx, a: PhaseFollowHost):
             "option": (DO.PSET, DO.P_SET, DO.P_OPTION, "set", "option")}
     out = {"openings": len(pairs)}
     changed = set()
+    names = _names(ctx) if a.same_effect else None   # 효과 비교(same_effect)에 쓸 위상 이름 목록·옵션 세트
+    sets = None
+    if a.same_effect:
+        from dobim_core import viewopt as OPV
+        sets = ctx.g.q(OPV.option_sets)
     for key in ("phase", "option"):
         if key not in attrs:
             continue
         pset, p1, p2, n1, n2 = spec[key]
-        cleared, kept, already = [], [], 0
+        cleared, kept, already, by_effect = [], [], 0, []
         for d, w in pairs.items():
             own = _prop_pair(ctx, d, pset, p1, p2)
             if own == (None, None):
                 already += 1   # 자기 속성이 없다: 이미 호스트를 따른다(호스트에 속성이 없으면 둘 다 기본 판정)
                 continue
             host = _prop_pair(ctx, w, pset, p1, p2)
-            if own != host:   # 호스트와 값이 다르면 자기 것이다: 건드리지 않는다
-                kept.append({"id": d, "host": w, "own": {n1: own[0], n2: own[1]}, "host_value": {n1: host[0], n2: host[1]}})
-                continue
+            if own != host:   # 호스트와 값이 다르면 자기 것이다: 건드리지 않는다. same_effect 면 효과가 같은 값은 지운다(그림이 같다)
+                if not (a.same_effect and _effect_key(key, names, sets, own) == _effect_key(key, names, sets, host)):
+                    kept.append({"id": d, "host": w, "own": {n1: own[0], n2: own[1]}, "host_value": {n1: host[0], n2: host[1]}})
+                    continue
+                by_effect.append(d)
             ctx.set_prop(d, pset, p1, None)
             ctx.set_prop(d, pset, p2, None)
             cleared.append(d)
         changed.update(cleared)
         out[key] = {"cleared": cleared, "already": already, "kept_count": len(kept), "kept": kept[:FOLLOW_KEPT_MAX]}
+        if a.same_effect:
+            out[key]["by_effect"] = by_effect   # 글자는 달랐지만 효과가 같아 지운 요소(same_effect 를 켰을 때만 이 키가 나온다)
     out["changed"] = [d for d in pairs if d in changed]
     if skipped:
         out["skipped"] = skipped[:FOLLOW_KEPT_MAX]
@@ -378,7 +399,7 @@ class ViewPhaseSet(A):
                                "템플릿이 정한 키를 따르는 뷰에서는 못 고친다)")
     phase: Name | None = Field(None, description="뷰의 위상 이름. 요소의 상태(기존·신설·철거·미래)가 이 위상을 기준으로 판정된다. 정하지 않으면(위상 필터만 주면) 마지막 위상")
     filter: PhaseFilter | None = Field(None, description="위상 필터: all(전체 보기: 기존·신설·철거를 모두, 기존은 회색·철거는 파선), new(신설만), existing_new(기존+신설: 철거 숨김), "
-                                                       "demolition(철거 표시: 기존+철거, 신설 숨김). 정하지 않으면(위상만 주면) all")
+                                                       "demolition(철거 표시: 기존+철거, 신설 숨김). 같은 위상에서 짓고 헐린 임시 요소는 all 에서만 보인다(파선). 정하지 않으면(위상만 주면) all")
     clear: bool = Field(False, description="참이면 뷰의 위상 설정을 모두 지운다(이전처럼 위상과 무관하게 그린다). 다른 필드와 함께 줄 수 없다")
 
     @model_validator(mode="after")
@@ -456,7 +477,7 @@ class PhaseStatus(A):
 
 
 @command("phase.status", kind="query", risk="read", group="project.phases",
-         summary="뷰 기준 위상 판정: 뷰가 그리는 모델 요소의 기존·신설·철거·미래·이미 철거 개수와 필터가 거른 요소 수, ids 를 주면 요소별 생성·철거 위상과 판정",
+         summary="뷰 기준 위상 판정: 뷰가 그리는 모델 요소의 기존·신설·철거·미래·이미 철거 개수(같은 위상에서 짓고 헐린 임시 요소가 있을 때만 temporary 키가 더해진다)와 필터가 거른 요소 수, ids 를 주면 요소별 생성·철거 위상과 판정",
          args=PhaseStatus, idempotent=True, since="0.60", examples=[{"view": F.V1}, {"view": F.V1, "ids": [F.W1]}, {"view": F.V1, "ids": [F.W3, F.D2]}])   # 마지막: 위상 속성이 없는 문 D2 는 호스트 벽 W3 의 판정을 따른다(W2 예순일곱 번째 PR)
 def phase_status(ctx, a: PhaseStatus):
     from dobim_core import kinds as K
@@ -478,6 +499,8 @@ def phase_status(ctx, a: PhaseStatus):
         if kind in K.VG_ANNO_CATS or kind == "view" or kind in PH.REFERENCE_KINDS:   # 기준 요소(통심선 등)는 위상 판정 대상이 아니다(W2 예순네 번째 PR)
             continue
         counts[judge(PHV.follow(ctx.g, e) if kind in PH.HOST_FOLLOW_KINDS else e)[2]] += 1   # 벽 스윕·리빌은 호스트 벽의 상태로 센다(W2 예순다섯 번째 PR)
+    if not counts["temporary"]:
+        del counts["temporary"]   # 임시(W2 일흔한 번째 PR) 요소가 없으면 키를 내지 않는다: 임시를 쓰지 않은 프로젝트의 응답은 이전과 같다(baseline.md 130절)
     shown = sum(n for s, n in counts.items() if s in shows)
     vp = ctx.st.el[a.view]["params"]
     tp = _template_params(ctx.st, vp)

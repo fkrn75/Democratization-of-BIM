@@ -12,10 +12,11 @@
     그 뷰가 지금 보이는 요소만: 뷰(또는 뷰 템플릿)의 옵션 선택과 위상 필터(drawing._hidden_pred 와 같은 판정)를 따른다. 도면에 안 보이면 일람표에서도 뺀다.
   phase·phase_filter 인자(옵션과 함께 쓸 수 있다)
     phase = 기준 위상 이름(생략하면 마지막 위상, 뷰의 규칙과 같다), phase_filter = 위상 필터. 요소의 상태(phases.classify)가 필터가 보이는 상태에 없으면 뺀다.
-    필터 이름은 뷰의 위상 필터(all·new·existing_new·demolition)와 같고 일람표에는 철거만(demolished)·기존만(existing)이 더해진다
-    (뷰의 "철거 표시"는 기존 + 철거를 함께 보이지만 철거 물량은 철거 상태만 세야 한다). 둘 다 생략하면 위상으로 거르지 않는다(이전과 같다).
+    필터 이름은 뷰의 위상 필터(all·new·existing_new·demolition)와 같고 일람표에는 철거만(demolished)·기존만(existing)·임시만(temporary)이 더해진다
+    (뷰의 "철거 표시"는 기존 + 철거를 함께 보이지만 철거 물량은 철거 상태만 세야 한다. 임시는 그 위상에서 짓고 헐린 요소라 철거 물량에 들지 않는다, baseline.md 130절).
+    둘 다 생략하면 위상으로 거르지 않는다(이전과 같다).
   phase_status 필드
-    일람표 열(그룹·정렬·필터에 쓴다): 기준 위상에서 본 요소의 상태 이름(기존·신설·철거·미래·이전 철거). 뷰를 주면 그 뷰의 위상이 기준이다.
+    일람표 열(그룹·정렬·필터에 쓴다): 기준 위상에서 본 요소의 상태 이름(기존·신설·철거·임시·미래·이전 철거). 뷰를 주면 그 뷰의 위상이 기준이다.
 
 간섭 검토(clash.*)와 모델 점검(model.check)도 같은 options 규약을 쓴다: option_filter 가 구성(빼는 요소)을, coexist_conflict·member_of 가 "한 구성에 함께 있을 수 없는 쌍"(같은 세트의 다른 옵션)을 정한다.
 
@@ -33,10 +34,10 @@ from dobim_core.errors import DobimError
 
 OPTIONS_MODES = ("main", "all")
 PHASE_FIELD = "phase_status"   # 일람표 필드(기준 위상에서 본 상태). 범주마다 있는 필드가 아니라 어느 범주·다중 범주 일람표에서나 쓴다(schedule.categories 의 필드 목록에는 싣지 않는다)
-SCHED_FILTERS = PH.FILTERS + ("existing", "demolished")   # 일람표의 위상 필터: 뷰의 필터 + 기존만·철거만
-SCHED_FILTER_LABEL = {**PH.FILTER_LABEL, "existing": "기존만", "demolished": "철거만"}
-SCHED_SHOWS = {**PH.FILTER_SHOWS, "existing": frozenset({"existing"}), "demolished": frozenset({"demolished"})}
-STATUS_LABEL = {"existing": "기존", "new": "신설", "demolished": "철거", "future": "미래", "gone": "이전 철거"}   # phase_status 열의 값(phases.STATUSES 와 같은 다섯 가지)
+SCHED_FILTERS = PH.FILTERS + ("existing", "demolished", "temporary")   # 일람표의 위상 필터: 뷰의 필터 + 기존만·철거만·임시만(임시는 W2 일흔한 번째 PR)
+SCHED_FILTER_LABEL = {**PH.FILTER_LABEL, "existing": "기존만", "demolished": "철거만", "temporary": "임시만"}
+SCHED_SHOWS = {**PH.FILTER_SHOWS, "existing": frozenset({"existing"}), "demolished": frozenset({"demolished"}), "temporary": frozenset({"temporary"})}
+STATUS_LABEL = {"existing": "기존", "new": "신설", "demolished": "철거", "temporary": "임시", "future": "미래", "gone": "이전 철거"}   # phase_status 열의 값(phases.STATUSES 와 같은 여섯 가지)
 
 
 def _unknown(sets, s, o):
