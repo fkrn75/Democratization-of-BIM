@@ -122,8 +122,9 @@ def test_2_위상만_주면_전체_보기_필터만_주면_마지막_위상이_�
 
 def test_2_기준_위상마다_판정이_달라진다(tmp_path):
     s = mk(tmp_path / "a.dobim")
-    assert ids_of(s, phase=P0, phase_filter="demolished") == {WG}          # 기존 위상에서 철거하는 것
-    assert ids_of(s, phase=P0, phase_filter="all") == {WE, WD, WG}         # 기존 위상에서는 WN·WF 가 아직 없다
+    assert ids_of(s, phase=P0, phase_filter="demolished") == set()         # WG 는 기존 위상에서 짓고(표시 없음 = 첫 위상) 같은 위상에서 헐려 임시다(W2 일흔한 번째 PR 전에는 철거로 셌다)
+    assert ids_of(s, phase=P0, phase_filter="temporary") == {WG}
+    assert ids_of(s, phase=P0, phase_filter="all") == {WE, WD, WG}         # 기존 위상에서는 WN·WF 가 아직 없다. 전체 보기는 임시도 센다
     assert ids_of(s, phase=P2, phase_filter="demolished") == set()
     s.close()
 
@@ -211,7 +212,7 @@ def test_3_상태_열_값은_기준_위상에서_본_상태이다(tmp_path):
     t = table(s, fields=["id", "phase_status"])                              # 위상 인자 없음: 기준은 마지막 위상(추후), 아무것도 빼지 않는다
     assert {r[0]: r[1] for r in t["items"]} == {WE: "기존", WD: "이전 철거", WN: "기존", WF: "신설", WG: "이전 철거"}
     t = table(s, fields=["id", "phase_status"], phase=P0)
-    assert {r[0]: r[1] for r in t["items"]} == {WE: "신설", WD: "신설", WG: "철거"}   # 기준 위상에서 지은 것은 신설(첫 위상 요소는 첫 위상에서 신설), 그 위상에서 헐리는 WG 는 철거, 아직 안 지은 것은 빠진다
+    assert {r[0]: r[1] for r in t["items"]} == {WE: "신설", WD: "신설", WG: "임시"}   # 기준 위상에서 지은 것은 신설(첫 위상 요소는 첫 위상에서 신설), 같은 위상에서 짓고 헐리는 WG 는 임시(W2 일흔한 번째 PR 전에는 철거), 아직 안 지은 것은 빠진다
     s.close()
 
 

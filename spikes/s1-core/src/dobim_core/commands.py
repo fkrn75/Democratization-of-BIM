@@ -4445,11 +4445,12 @@ OPTIONS_DESC = ("디자인 옵션 기준. 생략·main: 주 모델 + 세트마�
                 "all: 모든 옵션 요소(이전 동작). view 와 함께 못 쓴다")
 VIEW_SCOPE_DESC = ("뷰 id. 주면 그 뷰에 보이는 요소만 센다: 뷰(또는 뷰 템플릿)의 옵션 선택과 위상 필터를 따른다(도면에 안 보이는 요소는 일람표에서도 뺀다). "
                    "options·phase·phase_filter 와 함께 못 쓴다")
-PHASE_DESC = ("기준 위상 이름(W2 예순여섯 번째 PR). 주면 요소를 이 위상에서 본 상태(기존·신설·철거·미래·이전 철거)로 판정해 phase_filter 가 보이는 상태만 센다. "
+PHASE_DESC = ("기준 위상 이름(W2 예순여섯 번째 PR). 주면 요소를 이 위상에서 본 상태(기존·신설·철거·임시·미래·이전 철거)로 판정해 phase_filter 가 보이는 상태만 센다. "
               "생략하면 phase_filter 를 줬을 때 마지막 위상. 위상 인자를 모두 생략하면 위상으로 거르지 않는다. 목록에 없는 이름은 PHASE_UNKNOWN. view 와 함께 못 쓴다")
-SchedPhaseFilter = Literal["all", "new", "existing_new", "demolition", "existing", "demolished"]
+SchedPhaseFilter = Literal["all", "new", "existing_new", "demolition", "existing", "demolished", "temporary"]
 PHASE_FILTER_DESC = ("위상 필터. all(전체 보기: 기존·신설·철거, 미래·이전 철거는 뺀다), new(신설만), existing_new(기존+신설), demolition(철거 표시: 기존+철거), "
-                     "existing(기존만), demolished(철거만: 이 위상에서 철거하는 요소의 물량). 생략하고 phase 만 주면 all. view 와 함께 못 쓴다")
+                     "existing(기존만), demolished(철거만: 이 위상에서 철거하는 요소의 물량. 같은 위상에서 짓고 헐린 임시 요소는 들지 않는다), temporary(임시만: 이 위상에서 짓고 헐린 요소). "
+                     "all 은 임시도 센다(전체 보기). 생략하고 phase 만 주면 all. view 와 함께 못 쓴다")
 
 
 def sched_scope(ctx, a):
@@ -4483,7 +4484,7 @@ class ScheduleRows(OptionScope):
 
 
 @command("schedule.rows", kind="query", risk="read", group="schedule", summary="문·벽 일람표 행",
-         args=ScheduleRows, idempotent=True, examples=[{"kind": "door", "limit": 5}, {"kind": "wall", "options": {"로비 배치": "B안"}}, {"kind": "wall", "phase": "철거", "phase_filter": "demolished"}])
+         args=ScheduleRows, idempotent=True, examples=[{"kind": "door", "limit": 5}, {"kind": "wall", "options": {"로비 배치": "B안"}}, {"kind": "wall", "phase": "철거", "phase_filter": "demolished"}, {"kind": "wall", "phase": "철거", "phase_filter": "temporary"}])
 def schedule_rows(ctx, a: ScheduleRows):
     rows = ctx.g.q(Q.schedule_sorted, a.kind)
     hid, oinfo = sched_scope(ctx, a)   # 옵션·뷰가 숨기는 요소는 뺀다(W2 예순다섯 번째 PR). 뺄 것이 없으면 이전 경로 그대로
@@ -5606,11 +5607,13 @@ class TagAll(A):
     offset: Annotated[list[Off], Field(min_length=2, max_length=2)] | None = Field(None, description="글 자리 간격 mm. 없으면 지시선 태그 [400, 400], 보 축 방향 태그 [0, 0]")
     align: Literal["leader", "axis"] | None = Field(None, description="보·보 시스템·트러스 태그의 모양: axis(기본) = 축 방향 글, leader = 지시선 가로 글. 이 범주가 아니면 쓰지 않는다")
     avoid: bool = Field(False, description="true = 새로 단 태그들을 서로, 그리고 치수·문자와 겹치지 않게 배치한다(annot.tag.arrange 와 같은 배치). 기존 태그는 그대로")
+    include_hidden: bool = Field(False, description="false(기본) = 이 뷰에 그려지지 않는 요소(위상 필터·디자인 옵션·뷰 VG 범주·필터가 숨긴 것)는 건너뛰고 건너뛴 수를 skipped_hidden 으로 알린다. "
+                                                  "true = 이전처럼 숨은 요소에도 태그를 단다(태그는 그려지지 않을 뿐이고 숨김을 걷으면 나타난다)")
 
 
 @command("annot.tag.all", kind="mutation", risk="write", group="annot",
-         summary="평면 뷰 레벨(단면·입면은 뷰에 보이는)의 아직 태그가 없는 요소에 범주별로 태그를 한꺼번에 단다(다중 범주 태그)",
-         args=TagAll, since="0.7", examples=[{"view": F.V1, "kinds": ["wall", "door"], "fields": ["name", "ifc_class"]}])
+         summary="평면 뷰 레벨(단면·입면은 뷰에 보이는)의 아직 태그가 없는 요소에 범주별로 태그를 한꺼번에 단다(다중 범주 태그). 이 뷰에 그려지지 않는(위상·옵션·VG 로 숨은) 요소는 건너뛴다(include_hidden 로 되돌린다)",
+         args=TagAll, since="0.7", examples=[{"view": F.V1, "kinds": ["wall", "door"], "fields": ["name", "ifc_class"]}, {"view": F.V1, "kinds": ["wall"], "include_hidden": True}])
 def annot_tag_all(ctx, a: TagAll):
     vr = ctx.row(a.view, "view")
     sec = vr["params"]["type"] in AN.SECTION_VIEW_TYPES   # 단면·입면 뷰(W2 스물일곱 번째 PR): 레벨 대신 뷰에 보이는 요소(그려진 선이 있는 것)에 단다
@@ -5637,6 +5640,11 @@ def annot_tag_all(ctx, a: TagAll):
     if "dependent_of" in vr["params"]:   # 종속 뷰(W2 서른 번째 PR): 부모 태그 중 이 뷰 자르기 안에 보이는 것도 이미 달린 것으로 본다(같은 대상에 태그가 두 번 보이지 않게)
         from dobim_core import viewdep_q as VQ
         tagged |= {st.el[t]["params"]["target"] for t in ctx.fresh().q(VQ.parent_annot_ids, a.view) if st.el[t]["kind"] == "tag"}
+    hid = None   # 이 뷰가 그리지 않는 요소 판정(위상 필터·디자인 옵션·뷰 VG: 그림이 요소를 빼는 것과 같은 함수, W2 일흔한 번째 PR). 숨기는 설정이 없으면 None(아무것도 묻지 않는다)
+    if not a.include_hidden:
+        from dobim_core import viewvg as VG
+        hid = VG.row_hidden_pred(ctx.fresh(), a.view)
+    skipped = 0
     out = []
     for k in kinds:
         for e in sorted(st.by_kind.get(k, ())):
@@ -5646,6 +5654,9 @@ def annot_tag_all(ctx, a: TagAll):
                 if AN.tag_anchor_in(ctx.fresh(), a.view, e) is None:   # 이 뷰에 그려지지 않은(범위 밖이거나 가려진) 요소는 건너뛴다
                     continue
             elif not ((e in rcp_beams) if k == "beam" and rcp_beams is not None else _level_of(ctx, k, e) == vr["params"]["level"]):
+                continue
+            if hid is not None and hid(k, e):   # 숨은 요소에는 태그를 달지 않는다(달아도 그려지지 않는다)
+                skipped += 1
                 continue
             tid = _det_id("annot.tag.all", a.view, e)
             if tid in st.el:   # 같은 id 의 다른 요소가 있다(정상 흐름에서는 없다): 건너뛴다
@@ -5660,6 +5671,9 @@ def annot_tag_all(ctx, a: TagAll):
     if not out:
         ctx.warn("새로 단 태그가 없다(대상이 없거나 이미 태그가 있다)")
     res = {"view": a.view, "created": [t["id"] for t in out], "tags": out}
+    if skipped:   # 숨은 요소가 있을 때만 키가 생긴다: 숨김을 쓰지 않은 뷰의 응답은 이전과 같다
+        res["skipped_hidden"] = skipped
+        ctx.warn(f"이 뷰에 그려지지 않는(위상·옵션·VG 로 숨은) 요소 {skipped}개는 태그를 달지 않았다(include_hidden=true 로 이전처럼 달 수 있다)")
     if a.avoid and out:   # 겹침 회피 배치(W2 스물여섯 번째 PR): 새 태그끼리·기존 태그와 겹치지 않게
         from dobim_core import commands_annot_tag as CT
         arr = CT.arrange_tags(ctx, a.view, res["created"])

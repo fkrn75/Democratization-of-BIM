@@ -19,7 +19,8 @@ ifcopenshell 을 import 하지 않는다.
 판정(status): 요소의 (생성 번호 c, 철거 번호 d)와 뷰 위상 번호 v 로
     c > v            -> future     (아직 짓지 않았다: 안 보인다)
     d < v            -> gone       (이미 철거했다: 안 보인다)
-    d == v           -> demolished (철거: 같은 위상에서 짓고 헐어도 철거로 본다)
+    d == v, c == v   -> temporary  (임시: 같은 위상에서 짓고 헐린 것. W2 일흔한 번째 PR 전에는 철거로 판정했다)
+    d == v           -> demolished (철거: 이 위상에서 헐린다)
     c == v           -> new        (신설)
     그 밖(c < v)      -> existing   (기존)
 위상 이름이 목록에 없으면(외래 파일 등) 생성은 첫 위상, 철거는 없는 것으로 본다.
@@ -36,13 +37,14 @@ PSET = "Phasing"
 P_CREATED = "PhaseCreated"
 P_DEMOLISHED = "PhaseDemolished"
 
-STATUSES = ("existing", "new", "demolished", "future", "gone")
+STATUSES = ("existing", "new", "demolished", "temporary", "future", "gone")   # temporary(임시)는 W2 일흔한 번째 PR: 뷰 위상에서 짓고 같은 위상에서 헐린 요소(baseline.md 130절)
 FILTERS = ("all", "new", "existing_new", "demolition")
 FILTER_LABEL = {"all": "전체 보기", "new": "신설만", "existing_new": "기존+신설", "demolition": "철거 표시"}
-FILTER_SHOWS = {"all": frozenset({"existing", "new", "demolished"}), "new": frozenset({"new"}),
+# 임시(Revit 의 Temporary: 같은 위상에서 짓고 헐린 것, 위상 필터 표에서 별도 줄)는 전체 보기에서만 보인다. 신설만·기존+신설·철거 표시에서는 숨는다: 임시는 기존도 신설도 철거 대상도 아닌 공사 중 가설물이다(baseline.md 130절 규약표)
+FILTER_SHOWS = {"all": frozenset({"existing", "new", "demolished", "temporary"}), "new": frozenset({"new"}),
                 "existing_new": frozenset({"existing", "new"}), "demolition": frozenset({"existing", "demolished"})}
 GRAY = "#808080"
-STYLE = {"existing": {"color": GRAY}, "demolished": {"dash": True}}   # 상태별 기본 그래픽(없으면 재정의 없음). dash 는 위상만 만드는 내부 재정의다(선을 파선 조각으로 나눈다)
+STYLE = {"existing": {"color": GRAY}, "demolished": {"dash": True}, "temporary": {"dash": True}}   # 상태별 기본 그래픽(없으면 재정의 없음). dash 는 위상만 만드는 내부 재정의다(선을 파선 조각으로 나눈다). 임시는 이전(철거로 판정)과 같은 파선이라 전체 보기 그림이 바뀌지 않는다
 REFERENCE_KINDS = frozenset({"grid", "refplane", "level", "modelline", "modeltext"})   # 기준·주석 요소(W2 예순네 번째 PR): 위상·옵션 속성을 줄 수 없는 종류라 위상 필터·위상 그래픽(회색·파선)·옵션 숨김을 받지 않는다(통심선·참조 평면·레벨·모델 선·모델 문자). 늘 첫 위상으로 판정돼 "신설만" 뷰에서 사라지던 것을 막는다
 HOST_FOLLOW_KINDS = frozenset({"wallsweep"})   # 호스트 종속 요소(W2 예순다섯 번째 PR): 위상·옵션 속성을 줄 수 없고 호스트 벽의 판정(필터·회색·파선·옵션 숨김)을 그대로 따른다(viewphase.follow). 벽 스윕·리빌 인스턴스 행. 문·창은 속성을 줄 수 있어 이 집합이 아니라 속성이 없을 때만 따른다(W2 예순일곱 번째 PR: viewphase.phase_eff·viewopt.option_eff)
 STAMP_EXTRA = frozenset({"space.from_walls", "railing.from_stair", "railing.from_slab", "beam.grid"})   # 이름이 .create·.place 가 아니어도 새 요소를 만드는 커맨드
@@ -145,7 +147,7 @@ def classify(c: int, d, v: int) -> str:
         if d < v:
             return "gone"
         if d == v:
-            return "demolished"
+            return "temporary" if c == v else "demolished"   # c > v 는 위에서 미래로 갔다: 여기서 c == v 면 생성 = 철거 = 뷰 위상
     return "new" if c == v else "existing"
 
 

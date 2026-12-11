@@ -166,8 +166,8 @@ def test_1_재현_위상_명령이_없던_때의_요소는_위상_속성도_위�
     (0, None, 0, "new"), (0, None, 1, "existing"), (0, None, 2, "existing"),                         # 첫 위상에서 짓고 철거 없음
     (1, None, 0, "future"), (1, None, 1, "new"), (1, None, 2, "existing"),                          # 둘째 위상에서 지음
     (0, 1, 0, "new"), (0, 1, 1, "demolished"), (0, 1, 2, "gone"),                                   # 둘째 위상에서 철거
-    (1, 1, 0, "future"), (1, 1, 1, "demolished"), (1, 1, 2, "gone"),                                # 같은 위상에서 짓고 헐면 철거로 본다
-    (0, 0, 0, "demolished"), (0, 0, 1, "gone"), (2, 2, 2, "demolished"), (2, None, 1, "future"),
+    (1, 1, 0, "future"), (1, 1, 1, "temporary"), (1, 1, 2, "gone"),                                # 같은 위상에서 짓고 헐면 임시(W2 일흔한 번째 PR 전에는 철거로 보았다)
+    (0, 0, 0, "temporary"), (0, 0, 1, "gone"), (2, 2, 2, "temporary"), (2, None, 1, "future"),
 ])
 def test_2_판정표(c, d, v, want):
     assert PH.classify(c, d, v) == want
@@ -175,7 +175,7 @@ def test_2_판정표(c, d, v, want):
 
 def test_2_이름으로_판정하고_모르는_이름은_첫_위상과_철거_없음이다():
     n = ("기존", "신설", "철거")
-    assert PH.status(n, None, None, 1) == "existing" and PH.status(n, "신설", None, 1) == "new" and PH.status(n, "신설", "신설", 1) == "demolished"
+    assert PH.status(n, None, None, 1) == "existing" and PH.status(n, "신설", None, 1) == "new" and PH.status(n, "신설", "신설", 1) == "temporary"
     assert PH.status(n, "없는 이름", "없는 이름", 1) == "existing"                                       # 외래 파일의 모르는 이름
     assert PH.status(n, 7, 3, 2) == "existing"                                                       # 글이 아닌 값도 모르는 이름이다
     assert PH.view_index(n, None) == 2 and PH.view_index(n, "기존") == 0 and PH.view_index(n, "없음") == 2
@@ -183,11 +183,11 @@ def test_2_이름으로_판정하고_모르는_이름은_첫_위상과_철거_�
 
 def test_2_위상_필터는_네_가지이고_미래와_이미_철거는_어디서도_안_보인다():
     assert PH.FILTERS == ("all", "new", "existing_new", "demolition")
-    assert PH.FILTER_SHOWS["all"] == {"existing", "new", "demolished"} and PH.FILTER_SHOWS["new"] == {"new"}
+    assert PH.FILTER_SHOWS["all"] == {"existing", "new", "demolished", "temporary"} and PH.FILTER_SHOWS["new"] == {"new"}   # 임시는 전체 보기에서만 보인다(W2 일흔한 번째 PR)
     assert PH.FILTER_SHOWS["existing_new"] == {"existing", "new"} and PH.FILTER_SHOWS["demolition"] == {"existing", "demolished"}
     assert all(not ({"future", "gone"} & s) for s in PH.FILTER_SHOWS.values())
-    assert set(PH.STATUSES) == {"existing", "new", "demolished", "future", "gone"}
-    assert PH.STYLE == {"existing": {"color": "#808080"}, "demolished": {"dash": True}}
+    assert set(PH.STATUSES) == {"existing", "new", "demolished", "temporary", "future", "gone"}
+    assert PH.STYLE == {"existing": {"color": "#808080"}, "demolished": {"dash": True}, "temporary": {"dash": True}}
 
 
 def test_2_행_검사는_정규형만_받는다():
