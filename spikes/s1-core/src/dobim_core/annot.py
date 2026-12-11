@@ -1158,6 +1158,10 @@ def view_annots(g, v):
     hid = g.q(OPV.hidden_set, v)
     if hid is not None:
         ids = [a for a in ids if not OPV.annot_hidden(g, v, a, hid)]
+    from dobim_core import viewvg as VG   # 뷰 VG(범주·필터)로 숨긴 요소에 붙은 주석도 그리지 않는다(W2 일흔 번째 PR, baseline.md 129절). 숨기는 설정이 없는 뷰(hide_kinds 가 None)는 이전 경로 그대로다
+    ks = g.q(VG.hide_kinds, v)
+    if ks is not None:
+        ids = [a for a in ids if not VG.annot_hidden(g, v, a, ks)]
     return tuple(it for it in (g.q(annot_draw, a) for a in ids if Q.el(g, a) is None or Q.el(g, a)["kind"] in ("dim", "tag"))
                  if it is not None)   # 같은 관계로 뷰에 속한 2D 작도 요소(draft, 27단계)는 drafting.view_drafts 가 그린다
 

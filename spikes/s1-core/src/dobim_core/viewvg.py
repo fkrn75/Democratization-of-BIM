@@ -11,6 +11,8 @@
 숨긴 요소는 다른 요소의 가림·이웃 판정에서도 뺀다(drawing.occ_scope): 위상·디자인 옵션이 숨긴 요소는 W2 예순세 번째 PR 부터, 범주·필터(VG)로 숨긴 요소는
 W2 예순여덟 번째 PR 부터(hide_kinds·vg_hidden_pred, baseline.md 127절). 색·굵기·하프톤처럼 그려지지만 모양만 바뀌는 재정의는 가림에 그대로 참여한다.
 숨긴 요소는 GUI 장면(shown_scene: view.scene·view.pick·geom.snap)과 장면의 절단선 합집합(scene.view_scene)에서도 빠진다: W2 예순아홉 번째 PR 부터(row_hidden_pred, baseline.md 128절).
+숨은 요소를 가리키는 주석(태그·연관 치수)도 그리지 않는다: 위상·옵션이 숨기는 요소는 W2 예순한·예순두 번째 PR 부터, 범주·필터(VG)로 숨긴 요소는 W2 일흔 번째 PR 부터
+(annot_hidden, annot.view_annots, baseline.md 129절). 대상이 없는 자유 주석(2D 작도)은 영향이 없다.
 단면·입면의 문 선분은 벽 선분에 섞여 있어 벽을 따른다.
 모든 함수는 그래프 질의(g.q)라 바뀐 요소·뷰만 다시 계산된다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
@@ -182,6 +184,24 @@ def hide_annos(g, v):
     if s is None:
         return None
     return frozenset(k for k in K.VG_ANNO_CATS if s[0].get(k, {}).get("hidden")) or None
+
+
+def annot_hidden(g, v, a, ks) -> bool:
+    """뷰 v 에서 주석 a(태그·치수)가 가리키는 요소 중 뷰 VG(범주·필터)가 숨기는 것이 있는가(W2 일흔 번째 PR, baseline.md 129절). ks = hide_kinds(g, v)(None 이 아닌 값).
+    규약(Revit 관례): 태그는 대상이 숨으면 함께 숨고, 연관 치수는 참조 하나라도 숨으면 숨는다. 판정은 그림이 요소를 빼는 함수 el_override 의 hidden 이라 "그려지지 않는 요소의 주석은 그리지 않는다"가 된다.
+    숨기는 종류가 아닌 대상(레벨·다른 범주 요소)은 묻지 않는다: 위상·옵션이 숨기는 요소의 주석 거르기(viewphase.annot_hidden·viewopt.annot_hidden)는 이전처럼 따로 거치고
+    이 판정은 VG 숨김만 더한다. 질의 노드를 따로 만들지 않는 보통 함수다(부른 질의 view_annots 의 의존으로 기록된다)."""
+    row = Q.el(g, a)
+    if row is None or row["kind"] not in ("tag", "dim"):
+        return False
+    for e in PHV.annot_targets(row):
+        t = Q.el(g, e)
+        if t is None or t["kind"] not in ks:
+            continue
+        o = g.q(el_override, v, t["kind"], e)
+        if o is not None and ("hidden", True) in o:
+            return True
+    return False
 
 
 def row_hidden_pred(g, v):

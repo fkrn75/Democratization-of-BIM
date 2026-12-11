@@ -5765,6 +5765,12 @@ def _annot_item(ctx, aid):
         if _hid is not None and OPV.annot_hidden(ctx.g, p["view"], aid, _hid):
             out["visible"] = False
             out["hidden_by"] = "design_option"
+        else:   # 뷰 VG(범주·필터)가 숨기는 요소에 붙은 주석(W2 일흔 번째 PR, baseline.md 129절): VG 로 숨긴 요소가 있는 뷰의 주석에만 이 키가 나온다
+            from dobim_core import viewvg as VG
+            _ks = ctx.g.q(VG.hide_kinds, p["view"])
+            if _ks is not None and VG.annot_hidden(ctx.g, p["view"], aid, _ks):
+                out["visible"] = False
+                out["hidden_by"] = "vg"
     flags = ctx.g.q(AN.annot_flags, aid)
     if flags:
         out["warnings"] = list(flags)

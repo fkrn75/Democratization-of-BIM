@@ -262,6 +262,80 @@ def phase_set(ctx, a: PhaseSet):
     return out
 
 
+# ================================================================ phase.follow_host (W2 일흔 번째 PR, baseline.md 129절)
+FOLLOW_KEPT_MAX = 50   # 응답에 싣는 "호스트와 다른 값이라 건드리지 않은" 요소 표본 수(전체 개수는 kept_count)
+
+
+class PhaseFollowHost(A):
+    forbid_null = True
+    ids: list[Id] | None = Field(None, min_length=1, max_length=2000,
+                                 description="대상 문·창 id 또는 호스트 벽 id(벽을 주면 그 벽에 놓인 문·창 전부). 생략하면 프로젝트의 호스트에 놓인 문·창 전부")
+    attrs: list[Literal["phase", "option"]] = Field(default_factory=lambda: ["phase", "option"], min_length=1, max_length=2,
+                                                    description="되돌릴 속성: phase(생성·철거 위상), option(디자인 옵션 소속). 기본은 둘 다")
+
+
+def _prop_pair(ctx, eid, pset, p1, p2):
+    cur = ctx.psets(eid).get(pset, {})
+    return cur.get(p1), cur.get(p2)
+
+
+@command("phase.follow_host", kind="mutation", risk="write", group="project.phases",
+         summary="문·창의 위상·옵션 속성을 호스트 벽과 같은 것만 한꺼번에 지워 호스트 따르기로 바꾼다(ids 를 생략하면 프로젝트 전체, 벽을 주면 그 벽의 문·창). 호스트와 값이 다른 문·창은 건드리지 않고 kept 로 알린다. "
+                 "지운 속성의 판정은 호스트와 같은 값이었으므로 그림·일람표는 달라지지 않는다. 한 트랜잭션이라 실행 취소 한 번에 돌아오고 dry_run 으로 미리 볼 수 있다",
+         args=PhaseFollowHost, since="0.70",
+         examples=[{}, {"ids": [F.W3]}, {"ids": [F.D2], "attrs": ["phase"]}])   # 준비: 호스트 벽 W3 와 그 문 D2 가 같은 철거 위상을 자기 속성으로 가진다(_PH3·_PH4)
+def phase_follow_host(ctx, a: PhaseFollowHost):
+    from dobim_core import dopts as DO
+    attrs = set(a.attrs)
+    pairs: dict = {}   # 문·창 -> 호스트 벽(입력 순서, 중복 없이)
+    skipped = []
+    if a.ids is None:
+        for w in sorted(ctx.st.by_kind.get("wall", ())):
+            for d in sorted(ctx.rels_out("hosts", w)):
+                pairs.setdefault(d, w)
+    else:
+        for eid in dict.fromkeys(a.ids):
+            r = ctx.row(eid)
+            if r["kind"] == "wall":
+                for d in sorted(ctx.rels_out("hosts", eid)):
+                    pairs.setdefault(d, eid)
+                continue
+            hs = ctx.rels_in("hosts", eid)
+            if hs:
+                pairs.setdefault(eid, hs[0])
+            else:
+                skipped.append(eid)   # 호스트 벽에 놓이지 않은 요소(자립 인스턴스·슬래브 등): 따를 호스트가 없다
+    spec = {"phase": (PH.PSET, PH.P_CREATED, PH.P_DEMOLISHED, "created", "demolished"),
+            "option": (DO.PSET, DO.P_SET, DO.P_OPTION, "set", "option")}
+    out = {"openings": len(pairs)}
+    changed = set()
+    for key in ("phase", "option"):
+        if key not in attrs:
+            continue
+        pset, p1, p2, n1, n2 = spec[key]
+        cleared, kept, already = [], [], 0
+        for d, w in pairs.items():
+            own = _prop_pair(ctx, d, pset, p1, p2)
+            if own == (None, None):
+                already += 1   # 자기 속성이 없다: 이미 호스트를 따른다(호스트에 속성이 없으면 둘 다 기본 판정)
+                continue
+            host = _prop_pair(ctx, w, pset, p1, p2)
+            if own != host:   # 호스트와 값이 다르면 자기 것이다: 건드리지 않는다
+                kept.append({"id": d, "host": w, "own": {n1: own[0], n2: own[1]}, "host_value": {n1: host[0], n2: host[1]}})
+                continue
+            ctx.set_prop(d, pset, p1, None)
+            ctx.set_prop(d, pset, p2, None)
+            cleared.append(d)
+        changed.update(cleared)
+        out[key] = {"cleared": cleared, "already": already, "kept_count": len(kept), "kept": kept[:FOLLOW_KEPT_MAX]}
+    out["changed"] = [d for d in pairs if d in changed]
+    if skipped:
+        out["skipped"] = skipped[:FOLLOW_KEPT_MAX]
+    if not pairs:
+        ctx.warn("호스트 벽에 놓인 문·창이 없다")
+    return out
+
+
 # ================================================================ phase.work.set
 class PhaseWorkSet(A):
     forbid_null = True

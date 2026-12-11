@@ -121,6 +121,8 @@ _PH3 = ("phase.set", {"ids": [F.W3], "demolished": "철거"})   # 철거 위상�
 _DO1 = ("dopt.set.add", {"name": "로비 배치", "options": ["A안", "B안"]})   # 디자인 옵션 예시의 준비(W2 예순두 번째 PR, VIEW-23): 옵션 세트 하나(A안·B안)
 _DO2 = ("dopt.assign", {"ids": [F.W1], "set": "로비 배치", "option": "B안"})   # B안에 속한 요소 하나(벽 W1 과 호스트된 문 D1)
 _DO3 = ("dopt.assign", {"ids": [F.W3], "set": "로비 배치", "option": "B안", "hosted": False})   # B안에 속한 호스트 벽 W3 하나(문 D2 는 소속이 없어 호스트의 B안 소속을 따른다: W2 예순일곱 번째 PR)
+_PH4 = ("phase.set", {"ids": [F.D2], "demolished": "철거"})   # 호스트 벽 W3 와 같은 철거 위상을 자기 속성으로 가진 문 D2(phase.follow_host 가 그 속성을 지워 호스트 따르기로 바꾼다: W2 일흔 번째 PR)
+_DO4 = ("dopt.assign", {"ids": [F.D2], "set": "로비 배치", "option": "B안", "hosted": False})   # 호스트 벽 W3 와 같은 B안 소속을 자기 속성으로 가진 문 D2
 _CAD2 = ("cad.copy_to_view", {"id": F.CL1, "view": F.VX1})   # 겹치는 직접 링크 정리 예시의 준비(W2 예순 번째 PR): 종속 뷰 VX1 에 부모(V1)의 링크 CL1 과 같은 직접 링크를 둔다
 _GG1 = ("guidegrid.create", {"id": F.GG1, "name": "A3 격자 10", "spacing": 10})   # 안내 격자 예시의 준비(W2 마흔세 번째 PR, DOC-03): 격자 하나와 그것을 지정한 시트
 _GA1 = ("guidegrid.assign", {"grid": "A3 격자 10", "sheets": [F.SH1]})
@@ -213,6 +215,7 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "phase.delete": [_PH1], "phase.rename": [_PH1], "phase.list": [_V1, _PH1, _PH2], "phase.set": [_PH1, _PH3], "phase.work.set": [_PH1], "phase.status": [_V1, _PH1, _PH2, _PH3, ("view.phase.set", {"id": F.V1, "phase": "철거"})], "view.phase.set": [_V1, _PH1, _VT1],   # 위상 기초(W2 예순 번째 PR, VIEW-22)
        "dopt.list": [_DO1, _DO2], "dopt.status": [_V1, _DO1, _DO2, _DO3], "dopt.set.rename": [_DO1], "dopt.set.delete": [_DO1], "dopt.add": [_DO1], "dopt.rename": [_DO1], "dopt.main": [_DO1],
        "dopt.delete": [_DO1], "dopt.assign": [_DO1], "dopt.unassign": [_DO1, _DO2, _DO3], "view.dopt.set": [_V1, _DO1],   # 디자인 옵션 기초(W2 예순두 번째 PR, VIEW-23)
+       "phase.follow_host": [_PH1, _PH3, _PH4, _DO1, _DO3, _DO4],   # 위상·옵션 일괄 호스트 따르기(W2 일흔 번째 PR): 호스트 벽 W3 와 그 문 D2 가 같은 위상(철거)·옵션(B안)을 자기 속성으로 가진다
        "dopt.work.set": [_DO1],   # 작업 옵션(W2 예순세 번째 PR): 세트 하나(A안·B안)가 있어야 set·option 예시가 통한다
        "dopt.copy": [_DO1, _DO2],   # 옵션 간 복사(W2 예순네 번째 PR): 세트 하나와 B안에 속한 벽 W1(호스트된 문 D1 포함)이 있어야 B안 -> A안 예시가 통한다
        "schedule.compare": [_DO1, _DO2, _PH1, _PH2],   # 옵션별 일람표·물량 비교(W2 예순다섯 번째 PR): 세트 하나와 B안에 속한 벽이 있어야 옵션마다 다른 숫자가 나온다. 위상별 비교(W2 예순여섯 번째 PR): 위상 철거와 철거 벽
