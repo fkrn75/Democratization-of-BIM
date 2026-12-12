@@ -2553,11 +2553,37 @@ class SpaceFromWalls(A):
         return self
 
 
-def _free_columns(ctx, level) -> list:
-    """레벨의 저작 기둥(호스트 없이 서는 column 계열 패밀리 인스턴스)의 바닥 윤곽 [(id, 세계 좌표 반시계 다각형)] (id 순). 가장 넓은 각기둥 단면을 쓴다."""
+def _room_scope(ctx, g):
+    """새 공간(방)이 받을 위상·옵션 기준에서 경계에 들지 않는 요소 판정 (판정 함수 또는 None, 응답에 더할 설명 dict)(W2 일흔세 번째 PR, baseline.md 132절).
+    공간은 만든 직후 엔진 훅이 작업 기준(phases.new_target·dopts.work_of)으로 위상·옵션 소속을 표시한다. 경계도 그 기준으로 모은다: 그 위상이 끝났을 때 남아 있는 벽·기둥
+    (기존·신설. 그 위상에서 철거되는 것·임시·미래·이미 철거는 뺀다)과, 주 모델 + 작업 옵션(없으면 세트마다 주 옵션)의 요소만. 위상·옵션을 쓰지 않은 프로젝트는 뺄 것이 없다(None).
+    설명은 위상 목록이 둘 이상일 때 phase, 옵션 세트가 있을 때 options_used 키만 가진다."""
+    from dobim_core import dopts as DO
+    from dobim_core import phases as PH
+    from dobim_core import schedopt as SOP
+    from dobim_core import viewphase as PHV
+    st = ctx.st
+    names = PH.names_of(PH.row_params(st))
+    target, _src = PH.new_target(st)
+    work = DO.work_of(DO.row_params(st))
+    oh, oinfo = SOP.option_filter(g, {work[0]: work[1]} if work is not None else None)
+    hid = PHV.bound_pred(g, PH.view_index(names, target), oh)
+    info: dict = {}
+    if len(names) > 1:
+        info["phase"] = target
+    if oinfo is not None:
+        info["options_used"] = dict(oinfo["choice"])
+    return hid, info
+
+
+def _free_columns(ctx, level, hid=None) -> list:
+    """레벨의 저작 기둥(호스트 없이 서는 column 계열 패밀리 인스턴스)의 바닥 윤곽 [(id, 세계 좌표 반시계 다각형)] (id 순). 가장 넓은 각기둥 단면을 쓴다.
+    hid 가 있으면 위상·옵션이 경계에서 빼는 기둥은 건너뛴다."""
     g = ctx.fresh()
     out = []
     for e in sorted(ctx.rels_in("on_level", level)):
+        if hid is not None and hid(e):
+            continue
         r = ctx.row(e)
         if r["kind"] != "finst" or r["origin"] != "authored" or not str(r.get("family_id", "")).startswith("column"):
             continue
@@ -2602,10 +2628,16 @@ def _room_holes(ctx, a, RG, face, poly, columns) -> list:
          summary="레벨의 벽으로 닫힌 영역을 찾아 공간 자동 생성(점 지정 또는 전체). 같은 입력이면 같은 id·순서",
          args=SpaceFromWalls, since="0.3", examples=[{"level": F.LV1, "all": True}])
 def space_from_walls(ctx, a: SpaceFromWalls):
+    """벽 영역은 새 공간이 받을 위상·옵션 기준의 벽으로 만든다(W2 일흔세 번째 PR, baseline.md 132절). 위상은 새 요소 기준(phase.work.set, 생략하면 마지막 위상)이 끝났을 때 남아 있는 벽·기둥
+    (기존·신설)만이고, 그 위상에서 철거되는 것·임시·미래·이미 철거는 뺀다. 옵션은 주 모델 + 작업 옵션(dopt.work.set, 없으면 세트마다 주 옵션). 이미 있는 같은 경계의 공간은
+    그 기준에 있는 공간만 본다. 위상·옵션을 쓰지 않은 프로젝트는 이전과 같고 응답에는 phase(위상 목록이 둘 이상)·options_used(옵션 세트가 있을 때)만 더해진다."""
     from dobim_core import regions as RG
     ctx.authored(a.level, "level", what="레벨에 공간을 추가하는 것")
+    hid, scope_info = _room_scope(ctx, ctx.fresh())   # 새 공간의 위상·옵션 기준에서 경계에 들지 않는 요소(W2 일흔세 번째 PR): 위상·옵션을 쓰지 않으면 None
     walls = []
     for w in sorted(ctx.rels_in("on_level", a.level)):
+        if hid is not None and hid(w):
+            continue
         r = ctx.row(w)
         if r["kind"] != "wall" or r["origin"] != "authored":
             continue
@@ -2616,9 +2648,11 @@ def space_from_walls(ctx, a: SpaceFromWalls):
         x1, y1, x2, y2 = r["params"]["axis"]
         walls.append((w, (x1, y1), (x2, y2), r["params"]["thickness"]))
     faces = RG.find_faces(walls, islands=a.islands)
-    columns = _free_columns(ctx, a.level) if a.islands else []   # 방 안에 선 기둥의 바닥 윤곽(구멍 후보)
-    existing = []   # 이 레벨의 저작 공간 경계(같은 경계가 이미 있으면 건너뛴다)
+    columns = _free_columns(ctx, a.level, hid) if a.islands else []   # 방 안에 선 기둥의 바닥 윤곽(구멍 후보)
+    existing = []   # 이 레벨의 저작 공간 경계(같은 경계가 이미 있으면 건너뛴다). 그 위상·옵션에 없는 공간(미래·이미 철거·다른 옵션)은 같은 경계여도 건너뛰는 근거가 아니다
     for sp in sorted(ctx.rels_in("on_level", a.level)):
+        if hid is not None and hid(sp):
+            continue
         r = ctx.row(sp)
         if r["kind"] == "space" and r["origin"] == "authored":
             existing.append([(float(x), float(y)) for x, y in r["params"]["boundary"]])
@@ -2665,7 +2699,7 @@ def space_from_walls(ctx, a: SpaceFromWalls):
         created.append(sid)
     if not created and a.points is None:
         ctx.warn("닫힌 벽 영역이 없거나 모두 이미 공간이다")
-    return {"created": created, "skipped": skipped, "regions": len(picked)}
+    return {"created": created, "skipped": skipped, "regions": len(picked), **scope_info}   # phase·options_used 는 위상 목록이 둘 이상·옵션 세트가 있을 때만(없으면 이전 응답과 같은 키)
 
 
 # ---------------------------------------------------------------- 승강기 (설계: elements-design.md 13절)
@@ -4449,7 +4483,8 @@ PHASE_DESC = ("기준 위상 이름(W2 예순여섯 번째 PR). 주면 요소를
               "생략하면 phase_filter 를 줬을 때 마지막 위상. 위상 인자를 모두 생략하면 위상으로 거르지 않는다. 목록에 없는 이름은 PHASE_UNKNOWN. view 와 함께 못 쓴다")
 SchedPhaseFilter = Literal["all", "new", "existing_new", "demolition", "existing", "demolished", "temporary"]
 PHASE_FILTER_DESC = ("위상 필터. all(전체 보기: 기존·신설·철거, 미래·이전 철거는 뺀다), new(신설만), existing_new(기존+신설), demolition(철거 표시: 기존+철거), "
-                     "existing(기존만), demolished(철거만: 이 위상에서 철거하는 요소의 물량. 같은 위상에서 짓고 헐린 임시 요소는 들지 않는다), temporary(임시만: 이 위상에서 짓고 헐린 요소). "
+                     "existing(기존만), demolished(철거만: 이 위상에서 철거하는 요소의 물량. 같은 위상에서 짓고 헐린 임시 요소는 들지 않는다), temporary(임시만: 이 위상에서 짓고 헐린 요소), "
+                     "또는 phase.filter.set 으로 만든 사용자 필터 이름(숨김이 아닌 상태를 센다. 없는 이름은 PHASE_FILTER_UNKNOWN). "
                      "all 은 임시도 센다(전체 보기). 생략하고 phase 만 주면 all. view 와 함께 못 쓴다")
 
 
@@ -4466,7 +4501,7 @@ class OptionScope(A):
     options: OptionsArg | None = Field(None, description=OPTIONS_DESC)
     view: Id | None = Field(None, description=VIEW_SCOPE_DESC)
     phase: Name | None = Field(None, description=PHASE_DESC)
-    phase_filter: SchedPhaseFilter | None = Field(None, description=PHASE_FILTER_DESC)
+    phase_filter: SchedPhaseFilter | Name | None = Field(None, description=PHASE_FILTER_DESC)   # 내장·일람표 전용 이름 또는 사용자 필터 이름(W2 일흔세 번째 PR)
 
     @model_validator(mode="after")
     def _options_xor_view(self):

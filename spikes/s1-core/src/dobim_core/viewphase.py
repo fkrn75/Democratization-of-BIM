@@ -92,6 +92,34 @@ def hidden_of(names, shows, vi):
     return f
 
 
+BOUND_STATES = frozenset({"existing", "new"})   # 경계·면적에 드는 상태(W2 일흔세 번째 PR, baseline.md 132절): 그 위상이 끝났을 때 남아 있는 요소. 그 위상에서 철거되는(demolished)·임시(temporary)·미래·이미 철거(gone)는 들지 않는다
+
+
+def bound_pred(g, vi, oh=None):
+    """실 경계·면적 평면이 모으는 요소(벽·기둥·공간)를 빼는 판정 함수 e -> bool(참이면 뺀다) 또는 None(뺄 것이 없다)(W2 일흔세 번째 PR, baseline.md 132절).
+    vi = 기준 위상 번호(None 이면 위상으로 거르지 않는다), oh = 옵션이 빼는 요소 판정 함수 또는 None(주 모델 + 고른 옵션 밖의 옵션 요소를 뺀다).
+    위상 판정은 그림·일람표와 같은 함수(phase_eff 표·hidden_of·phases.status)이고 "보이는 상태"만 BOUND_STATES 로 다르다: 위상 필터(보이기 설정)는 걸지 않는다(면적은 모델 수량이다, 128.4).
+    위상 속성이 없는 프로젝트(표가 비고 위상 없는 요소가 경계에 든다)는 위상 쪽이 아무것도 빼지 않아 oh 를 그대로 돌려준다(이전 경로)."""
+    if vi is None:
+        return oh
+    pm = g.q(phase_eff)
+    out = hidden_of(g.q(phase_names), BOUND_STATES, vi)
+    if not pm and not out(None, None):
+        return oh
+    if oh is None:
+        return lambda e: out(*pm.get(e, (None, None)))
+    return lambda e: oh(e) or out(*pm.get(e, (None, None)))
+
+
+def view_bound_pred(g, v):
+    """뷰 v(면적 평면)의 경계 판정 함수 또는 None. 위상은 뷰의 위상 설정(없으면 위상으로 거르지 않는다), 옵션은 뷰가 고른 옵션(생략하면 주 옵션)이다(viewopt.hidden_set).
+    질의 노드를 따로 만들지 않는 보통 함수다(부른 질의의 의존으로 기록된다)."""
+    from dobim_core import viewopt as OPV   # 지연 import: viewopt 가 drawing 을 import 한다
+    ph = g.q(view_phase, v)
+    ho = g.q(OPV.hidden_set, v)
+    return bound_pred(g, None if ph is None else ph[0], None if ho is None else ho.__contains__)
+
+
 def view_phase(g, v):
     """뷰의 위상 설정 (위상 번호, 위상 필터 이름) 또는 None(위상 설정 없음). 번호는 뷰의 phase 이름의 위치이고 이름이 없거나 목록에 없으면 마지막 위상이다."""
     row = Q.el(g, v)
