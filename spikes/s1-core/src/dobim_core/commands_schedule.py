@@ -20,8 +20,11 @@ from dobim_core import fixture as F
 from dobim_core import punits as PU
 from dobim_core import schedopt as SOP
 from dobim_core import schedules as S
+from dobim_core import spaceredund as SR
 from dobim_core.commands import A, Name, OptionScope, Text, command
 from dobim_core.errors import DobimError
+
+REDUNDANT_MAX = 200   # 응답에 싣는 중복 실 개수 상한(넘으면 앞에서부터 싣고 redundant_count 로 전체 수를 알린다)
 
 Category = Literal["walls", "doors", "windows", "floors", "roofs", "ceilings", "finishes", "stairs", "railings", "columns", "beams", "foundations", "pads",
                    "rooms", "elevators", "plumbing_fixtures", "furniture", "piping", "ducts", "mechanical", "electrical",
@@ -132,15 +135,26 @@ def compute(ctx, a: TableSpec, scope=None) -> tuple[list, dict]:
         r = dict(r)
         if label is not None:
             r[SOP.PHASE_FIELD] = label(e)
+        rows.append(r)
+    redundant = []
+    if a.category == "rooms":   # 같은 영역을 차지한 중복 실은 한 번만 센다(W2 일흔다섯 번째 PR, baseline.md 134절): 셈에 드는 행 중 id 순 첫 실이 대표, 나머지는 면적·둘레·부피 0(행·데이터는 그대로). 중복이 없으면 아무것도 바뀌지 않는다
+        skip = SR.skipped_of(g, {r["id"] for r in rows})
+        for r in rows:
+            rep = skip.get(r["id"])
+            if rep is not None:
+                r.update(area=0.0, perimeter=0.0, volume=0.0)
+                redundant.append({"id": r["id"], "counted": rep})
+    for r in rows:
         for name, t in trees:
             r[name] = S.eval_expr(t, r)
-        rows.append(r)
     cols = columns_of(a)
     additive = set(S.ADDITIVE) | {name for name, _ in trees}   # 계산 필드도 합계를 낸다(수일 때)
     t = S.build_table(rows, cols, [f.model_dump() for f in a.filters], [s.model_dump() for s in a.sort], list(a.group_by), a.itemize, additive)
     if mode == "project":   # 프로젝트 단위의 자릿수로 반올림(합계는 반올림 전 값을 더한 뒤 반올림한다)
         t = S.round_table(t, cols, S.project_places(S.FIELD_UNIT, specs))
     t["excluded"] = excluded
+    if redundant:   # 한 번만 세려고 값을 0 으로 본 중복 실(없으면 키 자체가 없다: 응답이 이전과 같다)
+        t["redundant"] = redundant
     return cols, t
 
 
@@ -223,6 +237,11 @@ def schedule_table(ctx, a: ScheduleTable):
         base["categories"] = sorted(a.categories)
     if scope[1] is not None:   # 옵션 세트가 있는 프로젝트(또는 view 를 준 호출)에만: 어느 옵션 기준인지와 뺀 요소 수. 옵션을 쓰지 않은 프로젝트의 응답은 이전과 같다(키가 없다)
         base["design_options"] = {**scope[1], "excluded": t["excluded"]}
+    if "redundant" in t:   # 실 일람표에서 중복 실을 한 번만 셌다: 값을 0 으로 본 실과 대표 실(W2 일흔다섯 번째 PR). 중복이 없으면 키가 없다
+        base["redundant"] = t["redundant"][:REDUNDANT_MAX]
+        if len(t["redundant"]) > REDUNDANT_MAX:
+            base["redundant_count"] = len(t["redundant"])
+        ctx.warn(f"같은 영역을 차지한 중복 실 {len(t['redundant'])}개는 면적·둘레·부피를 0 으로 세어 합계에 한 번만 든다(대표 실이 값을 가진다)")
     items, cut = C._fit(window, base=base, cursor_of=lambda i: str(a.offset + i + 1))
     end = a.offset + len(items)
     nxt = str(end) if end < len(t["rows"]) else None
@@ -409,6 +428,8 @@ def schedule_export(ctx, a: ScheduleExport):
         unit_of, legacy = S.FIELD_UNIT, "mm"
         title = a.title or ("다중 범주 일람표" if a.table.category == S.MULTI else f"{S.CATEGORIES[a.table.category]} 일람표")
         nrows = len(t["rows"])
+        if "redundant" in t:   # 중복 실은 한 번만 센다(값 0): 내보낸 표에도 같다
+            ctx.warn(f"같은 영역을 차지한 중복 실 {len(t['redundant'])}개는 면적·둘레·부피를 0 으로 세어 합계에 한 번만 든다(대표 실이 값을 가진다)")
     else:
         scope = option_scope(ctx, a.takeoff)
         rows = takeoff_rows(ctx, a.takeoff, scope)

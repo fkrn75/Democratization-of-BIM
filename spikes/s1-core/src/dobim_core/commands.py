@@ -4261,6 +4261,11 @@ def element_get(ctx, a: ElementGet):
         if "holes" in r["params"]:   # 섬 구멍이 있으면 면적(㎡)은 구멍을 뺀 값이다(구멍 없는 공간의 응답은 그대로)
             holes = sum(abs(polygon_area2(o)) for o in r["params"]["holes"]) / 2.0 / 1e6
             out["derived"].update({"area_m2": out["derived"]["area_m2"] - holes, "hole_area_m2": holes, "holes": len(r["params"]["holes"])})
+        if r["origin"] == "authored":   # 같은 영역을 차지한 중복 실이면 대표 실과 셈 면적(W2 일흔다섯 번째 PR, baseline.md 134절). 중복이 아니면 키가 없다(응답이 이전과 같다)
+            from dobim_core import spaceredund as SR
+            rep = SR.redundant_of(ctx.g, a.id)
+            if rep is not None:
+                out["derived"].update({"redundant_of": rep, "counted_area_m2": 0.0})
     elif r["kind"] == "site":
         b = r["params"]["boundary"]
         out["derived"] = {"area_m2": abs(polygon_area2(b)) / 2.0 / 1e6, "roads": len(r["params"]["roads"])}

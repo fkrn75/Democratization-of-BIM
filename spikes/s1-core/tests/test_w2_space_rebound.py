@@ -132,7 +132,7 @@ def test_1_칸막이를_지우면_두_실은_같은_영역이_되고_중복으�
     assert [c["id"] for c in r["changed"]] == sorted([a, b]) and r["not_enclosed"] == []
     assert rooms(s) == [BOX, BOX]                                                      # 지우지도 바꾸지도 않고 둘 다 같은 영역을 가리킨다
     assert r["redundant"] == [{"level": LV, "ids": sorted([a, b])}]
-    assert sched_area(s) == ([22.04, 22.04], 44.08)                                    # 중복은 면적이 이중으로 잡힌다(알림만: 133.7)
+    assert sched_area(s) == ([0.0, 22.04], 22.04)                                      # 중복은 면적을 한 번만 센다(W2 일흔다섯 번째 PR, 134절: 133 에서는 [22.04, 22.04] 합 44.08 이중)
     ok(s.run("space.delete", {"id": b}))
     s.eng.sync()
     assert rebound(s)["redundant"] == [] and rooms(s) == [BOX]
@@ -155,7 +155,7 @@ def test_1_철거_위상으로_바꾼_칸막이는_신설_위상_실을_합친�
     t = build(tmp_path / "t.dobim", MAIN)                                              # 처음부터 칸막이가 없는 프로젝트와 같은 영역
     make_rooms(t)
     assert rooms(t) == [BOX]
-    assert sched_area(s) == ([22.04, 22.04], 44.08) and plan_areas(s) == ([22.04, 22.04], 44.08)   # 일람표·면적 평면까지 따라간다
+    assert sched_area(s) == ([0.0, 22.04], 22.04) and plan_areas(s) == ([22.04], 22.04)   # 일람표·면적 평면까지 따라가되 중복 실은 한 번만 센다(W2 일흔다섯 번째 PR, 134절: 133 에서는 둘 다 44.08 이중)
     s.close(), t.close()
 
 
