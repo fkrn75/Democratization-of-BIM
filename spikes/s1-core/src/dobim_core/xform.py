@@ -133,6 +133,8 @@ def space(p: dict, xf: Xf) -> dict:
     q = dict(p, boundary=_pts(xf, p["boundary"]))
     if "holes" in p:
         q["holes"] = [_pts(xf, o) for o in p["holes"]]
+    if "src_walls" in p:   # 벽에서 만든 공간의 기준점도 함께 옮긴다(W2 일흔네 번째 PR): 기준점은 늘 자기 경계 안에 있다
+        q["src_walls"] = dict(p["src_walls"], seed=xf.pt(p["src_walls"]["seed"][0], p["src_walls"]["seed"][1]))
     return q
 
 

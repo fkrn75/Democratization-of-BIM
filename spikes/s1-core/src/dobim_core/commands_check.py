@@ -8,6 +8,8 @@ model.validate 는 IFC 투영의 유효성을, annot.check 는 주석을 본다.
   orphan       호스트 벽이 없는 문, 레벨 관계가 없는 요소
   off_level    바닥이 위 레벨 높이 이상이거나 벽 전체가 자기 레벨 아래에 있는 벽(다른 층에 놓인 셈)
   space_open   공간 경계 변 가운데 같은 레벨 벽(축선에서 두께/2 + tol 안, 평행)이 덮지 않는 구간이 tol 보다 긴 것
+  space_unenclosed  벽에서 만든 공간(space.from_walls)의 기준점이 현재 닫힌 벽 영역에 들지 않는 것(W2 일흔네 번째 PR, baseline.md 133절: 닫히지 않음)
+  space_redundant   같은 위상·옵션에서 같은 영역을 둘 이상의 공간이 차지한 묶음(중복). 둘 다 벽에서 만든 공간이 있는 프로젝트에서만 기본으로 본다
 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -24,8 +26,10 @@ from dobim_core import walltop as WT
 from dobim_core.commands import OPTIONS_DESC, A, Id, OptionsArg, command
 from dobim_core.errors import DobimError
 
-CHECKS = ("short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open")
-Check = Literal["short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open"]
+BASE_CHECKS = ("short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open")
+SPACE_CHECKS = ("space_unenclosed", "space_redundant")   # W2 일흔네 번째 PR: 벽에서 만든 공간(src_walls)이 있는 프로젝트에서만 기본 점검에 든다(없으면 응답이 이전과 같다). checks 로 고르면 늘 본다
+CHECKS = BASE_CHECKS + SPACE_CHECKS
+Check = Literal["short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open", "space_unenclosed", "space_redundant"]
 DUP_KINDS = ("wall", "slab", "door", "space", "stair", "railing", "roof", "solid", "finst")   # 중복을 보는 형상 요소
 LEVEL_KINDS = ("wall", "slab", "stair", "space", "railing", "roof", "solid")                # 레벨 관계가 꼭 있어야 하는 요소
 ANG_TOL = 0.5 * pi / 180.0      # 평행 판정 각(0.5도)
@@ -34,7 +38,7 @@ MSG_CHARS = 120
 
 
 class ModelCheck(A):
-    checks: list[Check] | None = Field(None, min_length=1, max_length=len(CHECKS), description="볼 항목(생략하면 전부)")
+    checks: list[Check] | None = Field(None, min_length=1, max_length=len(CHECKS), description="볼 항목(생략하면 기본 항목: 벽에서 만든 공간이 있는 프로젝트는 전부, 없으면 앞의 여섯 가지. space_unenclosed·space_redundant 는 고르면 늘 본다)")
     level: Id | None = Field(None, description="이 레벨의 요소만 본다")
     tol: float = Field(10.0, ge=0.1, le=1000.0, description="길이 허용치 mm(짧은 벽·겹침·열린 경계)")
     options: OptionsArg | None = Field(None, description="디자인 옵션 기준(W2 예순여섯 번째 PR). " + OPTIONS_DESC + ". 이 구성에 있는 요소만 본다. "
@@ -231,13 +235,38 @@ def _space_open(ctx, spaces, walls, tol, conflict=None):
     return out
 
 
-@command("model.check", kind="query", risk="read", group="model", summary="모델 품질 점검: 짧은 벽·겹친 벽·중복·고아·레벨 밖·열린 공간 경계",
+def _space_unenclosed(ctx, spaces):
+    """벽에서 만든 공간(출처 표식 + 기준점이 자기 경계 안)의 기준점이 현재 벽(그 공간의 위상·옵션 기준)이 닫는 영역에 드는가. 닫는 영역이 없으면 닫히지 않음."""
+    from dobim_core import commands_spacebound as CSB
+    st = ctx.st
+    sids = [s for s in spaces if st.el[s]["origin"] == "authored" and CSB.src_of(st.el[s]) is not None]
+    res = CSB.analyze(ctx, ctx.g, sids, shapes=False) if sids else {}
+    return [([s], "벽에서 만든 공간의 기준점이 닫힌 벽 영역에 없다(벽이 열렸거나 지워졌다)") for s, r in res.items() if r["status"] == "not_enclosed"]
+
+
+def _space_redundant(ctx, spaces):
+    """같은 위상·옵션에서 같은 영역(한쪽의 기준점이 다른 쪽 영역 안)을 차지한 공간 묶음."""
+    from dobim_core import commands_spacebound as CSB
+    keep = set(spaces)
+    levels = {_lv(ctx, s) for s in spaces}
+    out = []
+    for _lv_, ids in CSB.redundant_groups(ctx, ctx.g, levels):
+        got = [i for i in ids if i in keep]
+        if len(got) > 1:
+            out.append((got, f"같은 위상·옵션에서 같은 영역을 공간 {len(got)}개가 차지한다(중복)"))
+    return out
+
+
+@command("model.check", kind="query", risk="read", group="model", summary="모델 품질 점검: 짧은 벽·겹친 벽·중복·고아·레벨 밖·열린 공간 경계·닫히지 않은 실·중복 실",
          args=ModelCheck, since="0.12", idempotent=True, examples=[{}, {"checks": ["overlap_wall", "duplicate"], "level": F.LV1}, {"checks": ["overlap_wall", "duplicate"], "options": "all"}])
 def model_check(ctx, a: ModelCheck):
     st = ctx.st
     if a.level is not None:
         ctx.row(a.level, "level")
-    want = set(a.checks or CHECKS)
+    if a.checks:
+        want = set(a.checks)
+    else:   # 벽에서 만든 공간이 없는 프로젝트는 이전 여섯 항목만(응답 키가 이전과 같다)
+        want = set(CHECKS if any(st.el[s]["origin"] == "authored" and "src_walls" in st.el[s]["params"] for s in st.by_kind.get("space", ())) else BASE_CHECKS)
     from dobim_core import schedopt as SOP
     hid, oinfo = SOP.option_filter(ctx.g, a.options)   # 옵션 세트가 없는 프로젝트는 (None, None): 이전 경로 그대로
     conflict = SOP.coexist_conflict(ctx.g)
@@ -261,6 +290,8 @@ def model_check(ctx, a: ModelCheck):
         "orphan": lambda: _orphan(ctx, kinds_ids),
         "off_level": lambda: _off_level(ctx, walls),
         "space_open": lambda: _space_open(ctx, kinds_ids["space"], walls, a.tol, conflict),
+        "space_unenclosed": lambda: _space_unenclosed(ctx, kinds_ids["space"]),
+        "space_redundant": lambda: _space_redundant(ctx, kinds_ids["space"]),
     }
     rows, counts = [], {}
     for c in CHECKS:

@@ -2266,11 +2266,21 @@ def is_corridor(name, category) -> bool:
     return cat in CORRIDOR_WORDS or any(nm.endswith(w) for w in CORRIDOR_WORDS)
 
 
+SPACE_SRC_KEY = "src_walls"   # 벽에서 만든 공간의 출처 표식(W2 일흔네 번째 PR, baseline.md 133절). space.from_walls 가 남기고 space.rebound 가 읽는다. 없으면 키 자체가 없다(손으로 그린 공간)
+
+
+def _src_walls_ok(v) -> bool:
+    """출처 표식 {"edge": inner|center, "islands": 참거짓, "seed": [x, y]}: 경계를 어떻게 모았는가(안쪽 면·중심선, 섬 구멍)와 그 방 안쪽의 기준점(다시 계산할 때 이 점을 둘러싼 닫힌 영역을 찾는다)."""
+    return (isinstance(v, dict) and set(v) == {"edge", "islands", "seed"} and v["edge"] in ("inner", "center")
+            and type(v["islands"]) is bool and _pt_ok(v["seed"]))
+
+
 def _space_params(p):
     def boundary(v):
         return isinstance(v, list) and SLAB_PTS_MIN <= len(v) <= SLAB_PTS_MAX and all(_pt_ok(x) for x in v) and polygon_area2(v) > 0   # 반시계로 저장한다
     err = _check_opt("space", p, {"name": _name, "category": lambda v: text_ok(v, 0, 255), "boundary": boundary, "height": _pos},
-                     {"ceiling_height": _pos, "holes": lambda v: isinstance(v, list) and 1 <= len(v) <= SLAB_OPENINGS_MAX and all(_poly_pts_ok(o) for o in v)})
+                     {"ceiling_height": _pos, "holes": lambda v: isinstance(v, list) and 1 <= len(v) <= SLAB_OPENINGS_MAX and all(_poly_pts_ok(o) for o in v),
+                      SPACE_SRC_KEY: _src_walls_ok})
     if err is None and "ceiling_height" in p and p["ceiling_height"] > p["height"]:
         return "space.ceiling_height 가 공간 높이보다 크다"
     if err is None and "holes" in p and (why := openings_problem(p["boundary"], p["holes"])):   # 섬 구멍 = 슬래브 구멍과 같은 규칙(경계 안쪽·서로 겹치지 않음)

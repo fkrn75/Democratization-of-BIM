@@ -2051,6 +2051,8 @@ def space_set(ctx, a: SpaceSet):
         p["holes"] = _space_holes(a.holes)
     if a.clear_holes:
         p.pop("holes", None)
+    if a.boundary is not None or a.holes is not None or a.clear_holes:
+        p.pop(K.SPACE_SRC_KEY, None)   # 경계·구멍을 손으로 고친 공간은 더 이상 벽에서 계산한 공간이 아니다(W2 일흔네 번째 PR): space.rebound 가 건드리지 않는다
     if "holes" in p:
         _space_checked(p)
     ctx.put_el(a.id, dict(r, params=p))
@@ -2065,6 +2067,9 @@ def space_move(ctx, a: SlabMove):
     p = dict(r["params"], boundary=b)
     if "holes" in p:   # 섬 구멍도 함께 옮긴다
         p["holes"] = [[[x + a.dx, y + a.dy] for x, y in o] for o in p["holes"]]
+    if K.SPACE_SRC_KEY in p:   # 벽에서 만든 공간의 기준점도 함께 옮긴다(W2 일흔네 번째 PR). 옮긴 공간은 새 자리를 둘러싼 벽에서 다시 계산된다(없으면 닫히지 않음으로 알린다)
+        sd = p[K.SPACE_SRC_KEY]["seed"]
+        p[K.SPACE_SRC_KEY] = dict(p[K.SPACE_SRC_KEY], seed=[sd[0] + a.dx, sd[1] + a.dy])
     ctx.put_el(a.id, dict(r, params=p))
     return {"id": a.id, "boundary": b}
 
@@ -2576,10 +2581,38 @@ def _room_scope(ctx, g):
     return hid, info
 
 
-def _free_columns(ctx, level, hid=None) -> list:
+def _level_walls(ctx, level, hid=None) -> list:
+    """레벨의 저작 벽 [(id, (x1,y1), (x2,y2), 두께)] — 공간 경계를 찾는 입력(곡선 벽은 중심선 조각 현들). hid 가 있으면 위상·옵션이 경계에서 빼는 벽은 건너뛴다.
+    space.from_walls 와 space.rebound(W2 일흔네 번째 PR)가 함께 쓴다."""
+    walls = []
+    for w in sorted(ctx.rels_in("on_level", level)):
+        if hid is not None and hid(w):
+            continue
+        r = ctx.row(w)
+        if r["kind"] != "wall" or r["origin"] != "authored":
+            continue
+        if "arc" in r["params"]:   # 곡선 벽(W2 ARC-04): 중심선을 조각 현들로
+            walls.extend(AG.center_segs(w, r["params"]))
+            continue
+        x1, y1, x2, y2 = r["params"]["axis"]
+        walls.append((w, (x1, y1), (x2, y2), r["params"]["thickness"]))
+    return walls
+
+
+def _room_shape(ctx, RG, edge, face) -> list:
+    """닫힌 영역(face)의 공간 경계 다각형: edge=inner 는 벽 안쪽 면(구하지 못하면 중심선), center 는 벽 중심선. 소수 3자리로 반올림한다."""
+    if edge == "inner":
+        poly = RG.inner_polygon(face)
+        if poly is not None:
+            return [(round(x, 3), round(y, 3)) for x, y in poly]
+        ctx.warn("벽 안쪽 면을 구하지 못한 영역은 벽 중심선으로 만들었다")
+    return [(round(x, 3), round(y, 3)) for x, y in face["center"]]
+
+
+def _free_columns(ctx, level, hid=None, g=None) -> list:
     """레벨의 저작 기둥(호스트 없이 서는 column 계열 패밀리 인스턴스)의 바닥 윤곽 [(id, 세계 좌표 반시계 다각형)] (id 순). 가장 넓은 각기둥 단면을 쓴다.
-    hid 가 있으면 위상·옵션이 경계에서 빼는 기둥은 건너뛴다."""
-    g = ctx.fresh()
+    hid 가 있으면 위상·옵션이 경계에서 빼는 기둥은 건너뛴다. g 가 있으면 그 그래프를 쓴다(space.rebound 가 여러 묶음에 한 그래프를 나눠 쓴다)."""
+    g = g if g is not None else ctx.fresh()
     out = []
     for e in sorted(ctx.rels_in("on_level", level)):
         if hid is not None and hid(e):
@@ -2630,23 +2663,13 @@ def _room_holes(ctx, a, RG, face, poly, columns) -> list:
 def space_from_walls(ctx, a: SpaceFromWalls):
     """벽 영역은 새 공간이 받을 위상·옵션 기준의 벽으로 만든다(W2 일흔세 번째 PR, baseline.md 132절). 위상은 새 요소 기준(phase.work.set, 생략하면 마지막 위상)이 끝났을 때 남아 있는 벽·기둥
     (기존·신설)만이고, 그 위상에서 철거되는 것·임시·미래·이미 철거는 뺀다. 옵션은 주 모델 + 작업 옵션(dopt.work.set, 없으면 세트마다 주 옵션). 이미 있는 같은 경계의 공간은
-    그 기준에 있는 공간만 본다. 위상·옵션을 쓰지 않은 프로젝트는 이전과 같고 응답에는 phase(위상 목록이 둘 이상)·options_used(옵션 세트가 있을 때)만 더해진다."""
+    그 기준에 있는 공간만 본다. 위상·옵션을 쓰지 않은 프로젝트는 이전과 같고 응답에는 phase(위상 목록이 둘 이상)·options_used(옵션 세트가 있을 때)만 더해진다.
+    만든 공간에는 출처 표식(src_walls: 경계 방식·섬 여부·방 안쪽 기준점)을 남긴다(W2 일흔네 번째 PR, baseline.md 133절): space.rebound 가 벽·위상·옵션이 바뀐 뒤 이 기준점으로 경계를 다시 계산한다."""
     from dobim_core import regions as RG
+    from dobim_core import spacebound as SB
     ctx.authored(a.level, "level", what="레벨에 공간을 추가하는 것")
     hid, scope_info = _room_scope(ctx, ctx.fresh())   # 새 공간의 위상·옵션 기준에서 경계에 들지 않는 요소(W2 일흔세 번째 PR): 위상·옵션을 쓰지 않으면 None
-    walls = []
-    for w in sorted(ctx.rels_in("on_level", a.level)):
-        if hid is not None and hid(w):
-            continue
-        r = ctx.row(w)
-        if r["kind"] != "wall" or r["origin"] != "authored":
-            continue
-        if "arc" in r["params"]:   # 곡선 벽(W2 ARC-04): 중심선을 조각 현들로
-            from dobim_core import arcgeom as AG
-            walls.extend(AG.center_segs(w, r["params"]))
-            continue
-        x1, y1, x2, y2 = r["params"]["axis"]
-        walls.append((w, (x1, y1), (x2, y2), r["params"]["thickness"]))
+    walls = _level_walls(ctx, a.level, hid)
     faces = RG.find_faces(walls, islands=a.islands)
     columns = _free_columns(ctx, a.level, hid) if a.islands else []   # 방 안에 선 기둥의 바닥 윤곽(구멍 후보)
     existing = []   # 이 레벨의 저작 공간 경계(같은 경계가 이미 있으면 건너뛴다). 그 위상·옵션에 없는 공간(미래·이미 철거·다른 옵션)은 같은 경계여도 건너뛰는 근거가 아니다
@@ -2658,12 +2681,7 @@ def space_from_walls(ctx, a: SpaceFromWalls):
             existing.append([(float(x), float(y)) for x, y in r["params"]["boundary"]])
 
     def shape(face):
-        if a.edge == "inner":
-            poly = RG.inner_polygon(face)
-            if poly is not None:
-                return [(round(x, 3), round(y, 3)) for x, y in poly]
-            ctx.warn("벽 안쪽 면을 구하지 못한 영역은 벽 중심선으로 만들었다")
-        return [(round(x, 3), round(y, 3)) for x, y in face["center"]]
+        return _room_shape(ctx, RG, a.edge, face)
 
     picked: list = []
     if a.points is not None:
@@ -2693,6 +2711,7 @@ def space_from_walls(ctx, a: SpaceFromWalls):
         sp = {"name": f"SP-{sid[-6:]}", "category": a.category, "boundary": [[x, y] for x, y in poly], "height": a.height}
         if holes:   # 섬 구멍(없으면 키 자체가 없다: 섬 없는 방의 행은 이전과 같다)
             sp["holes"] = [[[x, y] for x, y in h] for h in holes]
+        sp[K.SPACE_SRC_KEY] = {"edge": a.edge, "islands": a.islands, "seed": SB.interior_point(poly, holes)}   # 벽에서 만든 공간의 출처 표식(W2 일흔네 번째 PR): space.rebound 가 이 기준점을 둘러싼 영역을 다시 찾는다
         ctx.put_el(sid, row("space", "IfcSpace", "space.basic", sp))
         ctx.rel("on_level", sid, a.level, True)
         existing.append(list(poly))
@@ -6692,3 +6711,4 @@ from dobim_core import commands_ftype  # noqa: E402,F401   패밀리 유형 이�
 from dobim_core import commands_cad  # noqa: E402,F401   DXF 가져오기·링크 CAD(W2 마흔일곱 번째 PR, IO-11)
 from dobim_core import commands_phase  # noqa: E402,F401   위상(단계) 기초(W2 예순 번째 PR, VIEW-22)
 from dobim_core import commands_dopt  # noqa: E402,F401   디자인 옵션 기초(W2 예순두 번째 PR, VIEW-23)
+from dobim_core import commands_spacebound  # noqa: E402,F401   벽에서 만든 공간(실) 경계 다시 계산(W2 일흔네 번째 PR)
