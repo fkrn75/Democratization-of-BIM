@@ -661,7 +661,7 @@ def test_8_명령_등록과_오류_코드(base):
     from dobim_core import registry
     from dobim_core.errors import EXIT_CODES
     reg = registry.load()
-    assert len(reg) == 444
+    assert len(reg) == 445
     for n in ("phase.filter.set", "phase.graphic.set"):
         assert n in reg and reg[n].examples and reg[n].kind == "mutation" and reg[n].risk == "write" and reg[n].group == "project.phases" and reg[n].since == "0.72", n
     assert {"PHASE_FILTER_UNKNOWN", "PHASE_FILTER_IN_USE"} <= set(EXIT_CODES)
