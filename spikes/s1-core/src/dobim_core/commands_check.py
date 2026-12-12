@@ -26,9 +26,9 @@ from dobim_core import walltop as WT
 from dobim_core.commands import OPTIONS_DESC, A, Id, OptionsArg, command
 from dobim_core.errors import DobimError
 
-BASE_CHECKS = ("short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open")
+CHECKS = ("short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open")   # 기본 점검 여섯 가지(이전과 같다)
 SPACE_CHECKS = ("space_unenclosed", "space_redundant")   # W2 일흔네 번째 PR: 벽에서 만든 공간(src_walls)이 있는 프로젝트에서만 기본 점검에 든다(없으면 응답이 이전과 같다). checks 로 고르면 늘 본다
-CHECKS = BASE_CHECKS + SPACE_CHECKS
+ALL_CHECKS = CHECKS + SPACE_CHECKS
 Check = Literal["short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open", "space_unenclosed", "space_redundant"]
 DUP_KINDS = ("wall", "slab", "door", "space", "stair", "railing", "roof", "solid", "finst")   # 중복을 보는 형상 요소
 LEVEL_KINDS = ("wall", "slab", "stair", "space", "railing", "roof", "solid")                # 레벨 관계가 꼭 있어야 하는 요소
@@ -38,7 +38,7 @@ MSG_CHARS = 120
 
 
 class ModelCheck(A):
-    checks: list[Check] | None = Field(None, min_length=1, max_length=len(CHECKS), description="볼 항목(생략하면 기본 항목: 벽에서 만든 공간이 있는 프로젝트는 전부, 없으면 앞의 여섯 가지. space_unenclosed·space_redundant 는 고르면 늘 본다)")
+    checks: list[Check] | None = Field(None, min_length=1, max_length=len(ALL_CHECKS), description="볼 항목(생략하면 기본 항목: 벽에서 만든 공간이 있는 프로젝트는 전부, 없으면 앞의 여섯 가지. space_unenclosed·space_redundant 는 고르면 늘 본다)")
     level: Id | None = Field(None, description="이 레벨의 요소만 본다")
     tol: float = Field(10.0, ge=0.1, le=1000.0, description="길이 허용치 mm(짧은 벽·겹침·열린 경계)")
     options: OptionsArg | None = Field(None, description="디자인 옵션 기준(W2 예순여섯 번째 PR). " + OPTIONS_DESC + ". 이 구성에 있는 요소만 본다. "
@@ -266,7 +266,7 @@ def model_check(ctx, a: ModelCheck):
     if a.checks:
         want = set(a.checks)
     else:   # 벽에서 만든 공간이 없는 프로젝트는 이전 여섯 항목만(응답 키가 이전과 같다)
-        want = set(CHECKS if any(st.el[s]["origin"] == "authored" and "src_walls" in st.el[s]["params"] for s in st.by_kind.get("space", ())) else BASE_CHECKS)
+        want = set(ALL_CHECKS if any(st.el[s]["origin"] == "authored" and "src_walls" in st.el[s]["params"] for s in st.by_kind.get("space", ())) else CHECKS)
     from dobim_core import schedopt as SOP
     hid, oinfo = SOP.option_filter(ctx.g, a.options)   # 옵션 세트가 없는 프로젝트는 (None, None): 이전 경로 그대로
     conflict = SOP.coexist_conflict(ctx.g)
@@ -294,7 +294,7 @@ def model_check(ctx, a: ModelCheck):
         "space_redundant": lambda: _space_redundant(ctx, kinds_ids["space"]),
     }
     rows, counts = [], {}
-    for c in CHECKS:
+    for c in ALL_CHECKS:
         if c not in want:
             continue
         got = sorted(found[c](), key=lambda x: x[0])
