@@ -136,11 +136,14 @@ def area_list(ctx, a: AreaList):
 
 
 # ---------------------------------------------------------------- 법정 면적표
-def _wall_polys(ctx, lv: str) -> list:
-    """레벨의 저작 벽 중심선으로 닫힌 영역들(반시계 다각형). 면적 평면 legal 과 같은 면 찾기(viewplans.faces_of)."""
+def _wall_polys(ctx, lv: str, hid=None) -> list:
+    """레벨의 저작 벽 중심선으로 닫힌 영역들(반시계 다각형). 면적 평면 legal 과 같은 면 찾기(viewplans.faces_of).
+    hid = 위상·옵션이 경계에서 빼는 벽 판정 함수 또는 None(W2 일흔세 번째 PR: schedopt.bound_resolve)."""
     from dobim_core import viewplans as VP
     walls = []
     for w in sorted(ctx.rels_in("on_level", lv)):
+        if hid is not None and hid(w):
+            continue
         r = ctx.st.el[w]
         if r["kind"] == "wall" and r["origin"] == "authored":
             if "arc" in r["params"]:   # 곡선 벽(W2 ARC-04): 중심선을 조각 현들로
@@ -165,6 +168,10 @@ class _LegalArgs(A):
     basement_levels: Annotated[list[Id], Field(max_length=200)] | None = Field(None, description="지하층으로 볼 레벨 id 목록. 주면 자동 판정 대신 이것을 쓴다")
     coverage_max: float | None = Field(None, gt=0, le=100, description="건폐율 한도 %(국토계획법·조례 값, 사용자가 준다)")
     far_max: float | None = Field(None, gt=0, le=10000, description="용적률 한도 %")
+    phase: C.Name | None = Field(None, description="기준 위상 이름. 주면 층의 벽 영역을 그 위상이 끝났을 때 남아 있는 벽(기존·신설)으로만 만든다: 미래·이미 철거·그 위상에서 철거되는 벽·임시 벽은 뺀다. "
+                                                  "생략하면 위상으로 거르지 않는다(법정 면적 평면은 뷰의 위상을 따른다). 목록에 없는 이름은 PHASE_UNKNOWN")
+    options: C.OptionsArg | None = Field(None, description="디자인 옵션 기준(일람표와 같다). 생략·main: 주 모델 + 세트마다 주 옵션, {세트: 옵션}: 그 옵션을 보고 적지 않은 세트는 주 옵션, "
+                                                           "all: 모든 옵션 요소. 옵션을 쓰지 않은 프로젝트는 영향이 없다")
 
 
 class AreaLegal(_LegalArgs):
@@ -176,10 +183,12 @@ LEVEL_COLUMNS = ["id", "name", "elevation", "height", "basement", "building", "w
 
 @command("area.legal", kind="query", risk="read", group="model.area",
          summary="법정 면적표: 대지면적·층별 바닥면적·건축면적·연면적·용적률 산정용 연면적·건폐율·용적률(건축법 시행령 119조)",
-         args=AreaLegal, idempotent=True, since="0.14", examples=[{"site": F.SI1}, {"site_area_m2": 300, "coverage_max": 60, "far_max": 200}])
+         args=AreaLegal, idempotent=True, since="0.14", examples=[{"site": F.SI1}, {"site_area_m2": 300, "coverage_max": 60, "far_max": 200}, {"site_area_m2": 300, "phase": "신설"}])
 def area_legal(ctx, a: AreaLegal):
     """층 표(items)는 LEVEL_COLUMNS 순서의 행. basement = 지하층(null = 판정 못 함), building = 건축면적에 넣은 층.
-    walls_m2 = 벽 중심선 영역, adjust_m2 = 바닥면적 객체 합(더함·노대 산입·뺌), far_m2 = 용적률 산정용(지하층 0, 용적률 제외 객체 뺌)."""
+    walls_m2 = 벽 중심선 영역, adjust_m2 = 바닥면적 객체 합(더함·노대 산입·뺌), far_m2 = 용적률 산정용(지하층 0, 용적률 제외 객체 뺌).
+    벽 영역은 위상·옵션 기준의 벽으로 만든다(W2 일흔세 번째 PR): phase 를 주면 그 위상이 끝났을 때 남아 있는 벽(기존·신설)만, options 는 주 모델 + 주 옵션(생략)·{세트: 옵션}·all.
+    법정 면적 평면(view.area_plan legal)에 같은 위상·옵션을 주면 값이 같다. 응답의 phase(위상을 줬을 때)·options_used(옵션 세트가 있을 때)는 쓴 기준이다."""
     result, rows = _legal(ctx, a)
     start = C._dec_cursor(a.cursor, "int") or 0
     window = rows[start:]
@@ -190,9 +199,11 @@ def area_legal(ctx, a: AreaLegal):
 
 def _legal(ctx, a: _LegalArgs) -> tuple:
     """법정 면적표 계산(area.legal·area.export 공용): (요약 result, LEVEL_COLUMNS 순서의 층 표 rows)."""
+    from dobim_core import schedopt as SOP
     st = ctx.st
     unverified: list = []
     used = {"119-1-2", "119-1-3", "119-1-4", "법-2-1-5"}
+    hid, binfo = SOP.bound_resolve(ctx.g, a.phase, a.options)   # 층의 벽 영역에서 뺄 벽(위상·옵션). 위상·옵션을 쓰지 않은 프로젝트는 None(W2 일흔세 번째 PR, baseline.md 132절)
     # 대지면적(1호)
     site = None
     if a.site_area_m2 is not None:
@@ -247,7 +258,7 @@ def _legal(ctx, a: _LegalArgs) -> tuple:
             base = LA.is_basement(e, h, a.ground)
             if base is None:
                 unverified.append({"code": "법-2-1-5", "message": f"레벨 {st.el[lv]['params']['name']} 는 지표면 아래인데 위 레벨이 없어 층 높이를 몰라 지하층을 판정하지 못했다(지상으로 셈, basement_levels 로 준다)"})
-        polys = _wall_polys(ctx, lv)
+        polys = _wall_polys(ctx, lv, hid)
         walls = _m2(_union_mm2(polys))
         adj = round(floor_adj.get(lv, 0.0), 2)
         fl = round(max(0.0, walls + adj), 2)
@@ -293,6 +304,7 @@ def _legal(ctx, a: _LegalArgs) -> tuple:
         result["limits"] = lim
     result["basis"] = {c: (LA.AUTO_BASIS.get(c) or LA.RULES[c][2]) for c in sorted(used)}
     result["unverified"] = unverified[:20]
+    result.update(binfo)   # phase(위상을 줬을 때)·options_used(옵션 세트가 있을 때): 없으면 이전 응답과 같은 키다
     return result, rows
 
 
@@ -429,9 +441,11 @@ def seumteo_plan(ctx, o) -> dict:
                  지하층 위의 겹침 객체는 이 셈에서 두 번 빠질 수 있다(area.legal 은 지하층 용적률 산정 면적을 0 으로 둔다).
     건축면적(B): 하나, 값 = area.legal 건축면적(조정 포함), 형상 = 건축면적에 넣은 층 벽 중심선 영역의 합집합 바깥선(선분 묶음).
     대지면적(S): 대지면적이 있으면 하나, 값 = area.legal 대지면적(제외 뒤), 형상 = 대지 경계(site_area_m2 로 주면 형상 없음)."""
+    from dobim_core import schedopt as SOP
     from dobim_core import viewplans as VP
     la = _LegalArgs(**{k: getattr(o, k) for k in ("site", "site_area_m2", "ground", "basement_levels") if getattr(o, k) is not None})
     result, rows = _legal(ctx, la)
+    hid, _binfo = SOP.bound_resolve(ctx.g, la.phase, la.options)   # area.legal 과 같은 기본(위상 거르지 않음·주 모델 + 주 옵션)이라 값이 같다
     st = ctx.st
     codes = {}
     for x in o.level_use_codes or ():
@@ -443,7 +457,7 @@ def seumteo_plan(ctx, o) -> dict:
     for r in rows:
         lv, name, base, inb = r[0], r[1], bool(r[4]), r[5]   # 지하층 판정 못 함(None)은 area.legal 처럼 지상으로 셈
         names[lv] = name
-        polys = _wall_polys(ctx, lv)
+        polys = _wall_polys(ctx, lv, hid)
         if inb:
             bpolys += polys
         for k, poly in enumerate(polys):

@@ -9,6 +9,9 @@
 범례 뷰        : 뷰 종류 legend(legend = "symbols" 문·창·패밀리 기호, "materials" 재료 해치). 모델을 자르지 않고 모델에서 쓰는 종류를
                  행마다 기호 + 이름으로 늘어놓는다. view_cfg 가 None 이라 다른 모델 질의는 모두 빈 값이다.
 모드가 없는 평면·다른 뷰는 이 모듈을 거치지 않는다(기존 도면 바이트 불변). 이 모듈은 ifcopenshell 을 import 하지 않는다.
+
+위상·옵션(W2 일흔세 번째 PR, baseline.md 132절): 면적 평면의 gross(벽)·rooms(공간)·legal(벽 중심선 영역)은 뷰의 위상이 끝났을 때 남아 있는 요소(기존·신설)와 뷰의 옵션
+(주 모델 + 고른 옵션)에 있는 요소만 모은다(viewphase.view_bound_pred). 위상 필터·VG 는 보이기 설정이라 걸지 않는다(면적은 모델 수량, 128.4). 위상·옵션을 쓰지 않은 뷰는 이전과 같다.
 """
 from __future__ import annotations
 
@@ -173,6 +176,26 @@ def ceiling_grid_lines(g, e):
 
 
 # ---------------------------------------------------------------- 면적 평면
+def _bound_pred(g, v):
+    """면적 평면 v 가 모으는 요소(벽·공간)를 빼는 판정 함수 또는 None(뺄 것이 없다 = 이전 경로). viewphase.view_bound_pred 한 곳이다."""
+    from dobim_core import viewphase as PHV   # 지연 import: viewphase 가 drawing 을 import 한다
+    return PHV.view_bound_pred(g, v)
+
+
+def bound_info(g, v) -> dict:
+    """면적 평면이 쓴 위상·옵션을 알리는 응답 키: {"phase": 위상 이름}(뷰에 위상 설정이 있을 때만), {"options_used": {세트: 옵션}}(옵션 세트가 있을 때만). 둘 다 없으면 빈 사전."""
+    from dobim_core import viewopt as OPV
+    from dobim_core import viewphase as PHV
+    out = {}
+    ph = g.q(PHV.view_phase, v)
+    if ph is not None:
+        out["phase"] = g.q(PHV.phase_names)[ph[0]]
+    ch = g.q(OPV.view_choice, v)
+    if ch:
+        out["options_used"] = dict(ch)
+    return out
+
+
 def area_items(g, v):
     """면적 평면의 면적 항목: ((이름, 경계 선분들, 면적 mm2, 문자 위치), ...). 면적 평면이 아니면 빈 값.
     gross: 그 평면이 자르는 벽(scope_walls) 바닥 윤곽 합집합의 바깥선(외벽 바깥면 기준) 하나. rooms: 공간마다(섬 구멍은 뺀다)."""
@@ -182,9 +205,12 @@ def area_items(g, v):
     if cfg[5] == "legal":   # 법정 바닥면적(ARC-36): 값은 산입 면적(빼는 객체는 음수). 층 바닥면적 합은 legal_totals 로 읽는다
         return tuple((it[1], it[4], it[6], it[7]) for it in g.q(legal_items, v))
     out = []
+    hid = _bound_pred(g, v)   # 뷰의 위상(그 위상이 끝났을 때 남은 요소)·옵션(주 모델 + 고른 옵션)에 없는 벽·공간은 면적에 넣지 않는다(W2 일흔세 번째 PR, baseline.md 132절). 둘 다 쓰지 않으면 None
     if cfg[5] == "gross":
         polys = []
         for w in g.q(D.scope_walls, v):
+            if hid is not None and hid(w):
+                continue
             if "arc" in Q.el(g, w)["params"]:   # 곡선 벽(W2 ARC-04): 바깥·안쪽 면 호를 조각 꼭짓점으로 이은 윤곽
                 polys.append(g.q(D.wall_plan_poly, w))
                 continue
@@ -201,6 +227,8 @@ def area_items(g, v):
             out.append(("바닥면적", tuple(((x0, y0), (x1, y1)) for x0, y0, x1, y1 in segs), a2 / 2.0, (cx, cy)))
     else:
         for s in g.q(D.scope_spaces, v):
+            if hid is not None and hid(s):
+                continue
             info = g.q(D.space_info, s)
             holes = g.q(D.space_holes, s)
             edges = []
@@ -271,10 +299,13 @@ def union_mm2(polys) -> float:
     return max(0.0, sum(x0 * y1 - x1 * y0 for x0, y0, x1, y1 in segs) / 2.0)
 
 
-def legal_floor_polys(g, lv):
-    """레벨의 저작 벽 중심선으로 닫힌 영역들(area.legal 의 바닥면적 3호 본문과 같은 입력)."""
+def legal_floor_polys(g, lv, ex=None):
+    """레벨의 저작 벽 중심선으로 닫힌 영역들(area.legal 의 바닥면적 3호 본문과 같은 입력). ex = 영역을 만들 때 뺄 벽 id 의 frozenset 또는 None
+    (위상·옵션이 경계에서 빼는 벽, W2 일흔세 번째 PR: legal_excluded). 질의 인자라 값으로 비교된다: 뺄 벽이 없으면 None 이라 이전과 같은 입력이다."""
     walls = []
     for w in sorted(Q.rel_in(g, "on_level", lv)):
+        if ex is not None and w in ex:
+            continue
         r = Q.el(g, w)
         if r is not None and r["kind"] == "wall" and r["origin"] == "authored":
             if "arc" in r["params"]:   # 곡선 벽(W2 ARC-04): 중심선을 조각 현들로
@@ -283,6 +314,15 @@ def legal_floor_polys(g, lv):
             x1, y1, x2, y2 = r["params"]["axis"]
             walls.append((w, (x1, y1), (x2, y2), r["params"]["thickness"]))
     return tuple(faces_of(walls))
+
+
+def legal_excluded(g, v, lv):
+    """법정 면적 평면 v 의 레벨 lv 에서 위상·옵션이 경계에서 빼는 벽 id 의 frozenset, 없으면 None(이전과 같은 질의 입력). 질의 노드를 따로 만들지 않는 보통 함수다."""
+    hid = _bound_pred(g, v)
+    if hid is None:
+        return None
+    ex = frozenset(w for w in g.q(D.level_walls, lv) if hid(w))
+    return ex or None
 
 
 def legal_lareas(g, lv):
@@ -313,7 +353,7 @@ def legal_items(g, v):
     if cfg is None or len(cfg) != 6 or cfg[5] != "legal" or cfg[1] is None or Q.el(g, cfg[1])["kind"] != "level":
         return ()
     out = []
-    segs = union_segs(g.q(legal_floor_polys, cfg[1]))
+    segs = union_segs(g.q(legal_floor_polys, cfg[1], legal_excluded(g, v, cfg[1])))
     a2 = sum(x0 * y1 - x1 * y0 for x0, y0, x1, y1 in segs)
     if a2 > 1.0:
         cx = sum((x0 + x1) * (x0 * y1 - x1 * y0) for x0, y0, x1, y1 in segs) / (3.0 * a2)

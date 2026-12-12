@@ -15,6 +15,7 @@
     필터 이름은 뷰의 위상 필터(all·new·existing_new·demolition)와 같고 일람표에는 철거만(demolished)·기존만(existing)·임시만(temporary)이 더해진다
     (뷰의 "철거 표시"는 기존 + 철거를 함께 보이지만 철거 물량은 철거 상태만 세야 한다. 임시는 그 위상에서 짓고 헐린 요소라 철거 물량에 들지 않는다, baseline.md 130절).
     둘 다 생략하면 위상으로 거르지 않는다(이전과 같다).
+    phase_filter 는 phase.filter.set 으로 만든 사용자 필터 이름도 받는다(W2 일흔세 번째 PR): 숨김(hide)이 아닌 상태를 센다(없는 이름은 PHASE_FILTER_UNKNOWN). 내장 이름은 이전과 같다.
   phase_status 필드
     일람표 열(그룹·정렬·필터에 쓴다): 기준 위상에서 본 요소의 상태 이름(기존·신설·철거·임시·미래·이전 철거). 뷰를 주면 그 뷰의 위상이 기준이다.
 
@@ -89,7 +90,9 @@ def _phase_pred_q(g, phase, flt):
     from dobim_core import queries as Q
     from dobim_core import viewphase as PHV
     names, vi = phase_ref(g, phase)
-    shows = SCHED_SHOWS[flt]
+    shows = SCHED_SHOWS.get(flt)
+    if shows is None:   # 프로젝트의 사용자 위상 필터(W2 일흔세 번째 PR): 숨김(hide)이 아닌 상태를 센다(보임·재정의의 구분은 그림 몫이다). 이름이 있는지는 phase_hidden 이 먼저 본다
+        shows = g.q(PHV.filter_rule, flt)[0]
     pm = g.q(PHV.phase_eff)   # 위상 속성이 없는 문·창은 호스트 벽의 위상(W2 예순일곱 번째 PR)
     out = PHV.hidden_of(names, shows, vi)
     default_out = out(None, None)   # 위상 속성이 없는 요소의 판정(첫 위상에서 짓고 철거 없음)
@@ -119,6 +122,13 @@ def phase_hidden(g, phase, flt):
     위상 속성이 없는 문·창은 호스트 벽의 판정을 쓴다(PHV.phase_eff)."""
     flt = flt or "all"
     phase_ref(g, phase)   # 목록에 없는 위상 이름은 질의 노드를 만들기 전에 PHASE_UNKNOWN 으로 거절한다
+    if flt not in SCHED_SHOWS:   # 내장·일람표 전용 이름이 아니면 프로젝트의 사용자 필터여야 한다(없는 이름은 PHASE_FILTER_UNKNOWN, 아무것도 계산하지 않는다)
+        from dobim_core import viewphase as PHV
+        cfg = g.q(PHV.phase_cfg)
+        if not PH.filter_known(cfg, flt):
+            raise DobimError("PHASE_FILTER_UNKNOWN", f"위상 필터가 없다: {flt}", path="/phase_filter",
+                             hint="phase.list 의 filters 로 이름을 확인하거나 phase.filter.set 으로 사용자 필터를 만드세요",
+                             details={"filter": flt, "filters": list(SCHED_FILTERS) + list(PH.user_names(cfg))})
     hid, name = g.q(_phase_pred_q, phase, flt)
     return hid, {"phase": name, "filter": flt}
 
@@ -143,6 +153,22 @@ def status_labeler(g, phase, view):
             r = memo[t] = STATUS_LABEL[cls(names, t[0], t[1], vi)]
         return r
     return label
+
+
+def bound_resolve(g, phase, options):
+    """실 경계·면적 계산(area.legal·area.export)이 벽을 모을 때 빼는 요소 (판정 함수 또는 None, 응답에 더할 설명 dict).
+    phase = 기준 위상 이름(None 이면 위상으로 거르지 않는다, 목록에 없으면 PHASE_UNKNOWN), options = 일람표와 같은 옵션 인자(생략·main = 주 모델 + 주 옵션, {세트: 옵션}, all = 거르지 않음).
+    설명은 위상을 줬을 때 phase(이름), 옵션 세트가 있을 때 options_used({세트: 옵션}, all 이면 "all") 키만 가진다. 판정은 면적 평면(viewphase.view_bound_pred)과 같은 함수(viewphase.bound_pred)다."""
+    from dobim_core import viewphase as PHV
+    oh, oinfo = option_filter(g, options)
+    vi = None
+    info: dict = {}
+    if phase is not None:
+        names, vi = phase_ref(g, phase)
+        info["phase"] = names[vi]
+    if oinfo is not None:
+        info["options_used"] = "all" if oinfo["mode"] == "all" else dict(oinfo["choice"])
+    return PHV.bound_pred(g, vi, oh), info
 
 
 def either(h1, h2):
