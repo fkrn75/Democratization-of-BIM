@@ -469,7 +469,7 @@ COMPARE_GROUPS_MAX = 100   # 옵션마다 돌려주는 그룹 소계의 상한(�
 
 
 class ScheduleCompare(A):
-    by: Literal["options", "phases"] = Field("options", description="비교 축(W2 예순여섯 번째 PR). options: 세트의 옵션마다 같은 표를 돌린다(기본). phases: 기준 위상에서 본 기존·철거·신설 상태마다 돌려 공사 전(기존+철거)·공사 후(기존+신설)·순증감을 낸다")
+    by: Literal["options", "phases"] = Field("options", description="비교 축(W2 예순여섯 번째 PR). options: 세트의 옵션마다 같은 표를 돌린다(기본). phases: 기준 위상에서 본 기존·철거·신설 상태마다(같은 위상에서 짓고 헐린 임시 요소가 있으면 임시도) 돌려 공사 전(기존+철거)·공사 후(기존+신설)·순증감을 낸다")
     set: Name | None = Field(None, description="by=options: 비교할 옵션 세트 이름(그 세트의 옵션마다 같은 일람표·물량표를 돌린다). 프로젝트에 세트가 하나뿐이면 생략할 수 있다. by=phases 에서는 주지 않는다(옵션은 주 모델 + 각 세트의 주 옵션)")
     phase: Name | None = Field(None, description="by=phases: 기준 위상 이름(생략하면 마지막 위상). by=options 에서는 주지 않는다(옵션별 표에 위상을 걸려면 table·takeoff 의 phase·phase_filter 를 쓴다)")
     table: TableSpec | None = Field(None, description="돌릴 일람표(table·takeoff 중 하나만). options·view 는 주지 않는다: 이 명령이 옵션을 정한다. by=phases 에서는 phase·phase_filter 도 주지 않는다")
@@ -578,6 +578,14 @@ def schedule_compare(ctx, a: ScheduleCompare):
 PHASE_STATES = ("existing", "demolished", "new")   # 기준 위상에서 일람표가 세는 상태(미래·이전 철거는 그 위상에 없다)
 
 
+def _has_temporary(g, phase) -> bool:
+    """기준 위상에서 임시로 판정되는 요소가 프로젝트에 있는가. 위상 속성이 없는 요소는 첫 위상에서 짓고 철거 없음(기존 또는 신설)이라 임시일 수 없어 속성 표(문·창은 호스트 따르기 포함)만 훑는다."""
+    from dobim_core import phases as PH
+    from dobim_core import viewphase as PHV
+    names, vi = SOP.phase_ref(g, phase)
+    return any(PH.status(names, c, d, vi) == "temporary" for c, d in g.q(PHV.phase_eff).values())
+
+
 def _compare_phases(ctx, a: ScheduleCompare):
     """기준 위상에서 본 기존·철거·신설 상태마다 같은 일람표·물량표를 돌린다. before = 기존 + 철거(공사 전), after = 기존 + 신설(공사 후), net_change = after - before.
     옵션은 주 모델 + 각 세트의 주 옵션으로 고정한다."""
@@ -606,6 +614,9 @@ def _compare_phases(ctx, a: ScheduleCompare):
     for s in PHASE_STATES:
         r, info = run(s)
         states.append({"state": s, "label": SOP.STATUS_LABEL[s], **r})
+    if _has_temporary(g, a.phase):   # 임시(같은 위상에서 짓고 헐린 요소)가 있을 때만 상태 항목을 더한다(W2 일흔두 번째 PR, baseline.md 131절): 없는 프로젝트의 응답은 이전과 같다. before·after 에는 들지 않는다
+        r, info = run("temporary")
+        states.append({"state": "temporary", "label": SOP.STATUS_LABEL["temporary"], **r})
     before, _i = run("demolition")
     after, _i = run("existing_new")
     out = {"by": "phases", "phase": info["phase"], "kind": "table" if a.table is not None else "takeoff", "units": mode,

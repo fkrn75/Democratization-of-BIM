@@ -22,6 +22,29 @@ def phase_names(g) -> tuple:
     return PH.names_of(r["params"] if r is not None and r["kind"] == "phases" else None)
 
 
+def phase_cfg(g):
+    """프로젝트의 위상 필터·그래픽 사용자 설정(phases.cfg_of) 또는 None(설정 없음: 내장 필터·기본 그래픽 그대로)(W2 일흔두 번째 PR, baseline.md 131절).
+    위상 목록·이름과 따로 끊는 질의라 이름만 바뀐 편집은 이 값을 흔들지 않는다."""
+    r = Q.el(g, PH.ID)
+    return PH.cfg_of(r["params"] if r is not None and r["kind"] == "phases" else None)
+
+
+def filter_rule(g, flt):
+    """필터 이름 flt 의 규칙 (보이는 상태 집합, {상태: 위상 그래픽})(phases.rule). 위상 필터의 판정은 모두 이 한 곳을 거친다: 도면(drawing._hidden_pred)·장면·집기·스냅
+    (viewvg.row_hidden_pred)·일람표의 view 인자(schedopt.resolve)·주석 거르기(annot_hidden)·phase.status. 모르는 이름은 전체 보기(all)다."""
+    return PH.rule(g.q(phase_cfg), flt)
+
+
+def view_rule(g, v):
+    """뷰의 위상 규칙 (위상 번호, 필터 이름, 보이는 상태 집합, {상태: 위상 그래픽}) 또는 None(위상 설정 없음). view_phase 에 필터 규칙을 더한 것이라
+    요소마다 부르는 판정(override_of·_hidden_pred)이 질의 호출을 늘리지 않고 규칙을 읽는다."""
+    ph = g.q(view_phase, v)
+    if ph is None:
+        return None
+    shows, style = g.q(filter_rule, ph[1])
+    return ph[0], ph[1], shows, style
+
+
 def phase_map(g) -> dict:
     """위상 속성이 있는 요소 -> (생성 위상 이름 또는 None, 철거 위상 이름 또는 None). 속성이 없는 요소는 들어 있지 않다(= 첫 위상에서 짓고 철거 없음).
     입력 ("phasing",)은 IFC 속성셋 Phasing 을 한 번 훑은 표다: 위상 속성을 쓰는 효과가 있을 때만 바뀐다(다른 속성·요소 편집은 이 질의를 흔들지 않는다)."""
@@ -111,14 +134,14 @@ def status_of(g, v, eid):
 
 def override_of(g, v, eid):
     """요소 하나에 위상이 거는 기본 재정의 (보임 여부, {키: 값}) 또는 None(위상 설정 없음). 보이지 않으면 재정의는 없다."""
-    ph = g.q(view_phase, v)
+    ph = g.q(view_rule, v)   # (위상 번호, 필터 이름, 보이는 상태, 상태별 위상 그래픽): 필터 규칙은 사용자 설정을 따른다(W2 일흔두 번째 PR)
     if ph is None:
         return None
     c, d = g.q(phase_eff).get(eid, (None, None))   # 위상 속성이 없는 문·창은 호스트 벽의 위상(W2 예순일곱 번째 PR)
     s = PH.status(g.q(phase_names), c, d, ph[0])
-    if s not in PH.FILTER_SHOWS[ph[1]]:
+    if s not in ph[2]:
         return False, {}
-    return True, PH.STYLE.get(s, {})
+    return True, ph[3].get(s, {})
 
 
 _PHASEABLE: frozenset | None = None
@@ -160,4 +183,4 @@ def annot_hidden(g, v, a) -> bool:
 
 
 # 뷰를 지우면 뷰에 딸린 질의 노드를 치운다(drawing.forget_views 가 이 집합을 본다)
-D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({view_phase})
+D.VIEW_SCOPED = D.VIEW_SCOPED | frozenset({view_phase, view_rule})

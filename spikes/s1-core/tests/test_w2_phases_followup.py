@@ -465,7 +465,7 @@ def test_2_정의_검사와_IFC_왕복(tmp_path):
     from dobim_core import kinds as K
     t = {"name": "t", "phase": "신설", "phase_filter": "new", "scale": 100}
     assert K.row_params_error("vtemplate", t) is None
-    assert K.row_params_error("vtemplate", {**t, "phase_filter": "x"}) is not None and K.row_params_error("vtemplate", {**t, "phase": ""}) is not None
+    assert K.row_params_error("vtemplate", {**t, "phase_filter": ""}) is not None and K.row_params_error("vtemplate", {**t, "phase": ""}) is not None
     assert K.row_params_error("vtemplate", {"name": "t", "phase_x": 1}) is not None
     b = S.Bench(tmp_path)
     try:

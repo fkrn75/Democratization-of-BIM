@@ -1157,6 +1157,12 @@ def _restore_defs(f, rows: dict, rels: set, taken: set, plan: "ImportPlan") -> N
             plan.warnings.append(f"{eid[:22]}: 뷰의 위상 이름이 위상 목록에 없어 뷰의 위상 지정을 뗀다" if ok[eid]["kind"] == "view"
                                  else f"{eid[:22]}: 뷰 템플릿의 위상 이름이 위상 목록에 없어 템플릿의 위상 지정을 뗀다")
             ok[eid]["params"] = {k: v for k, v in ok[eid]["params"].items() if k != "phase"}
+    # 뷰·뷰 템플릿의 위상 필터 이름(W2 일흔두 번째 PR)은 내장 필터이거나 되살린 사용자 필터여야 한다(뷰 값 검사는 글인지만 본다). 없는 이름은 그 키만 떼고 경고한다(뷰는 전체 보기를 따른다)
+    pcfg = PHS.cfg_of(ok[PHS.ID]["params"] if PHS.ID in ok else None)
+    for eid in sorted(e for e, d in ok.items() if d["kind"] in ("view", "vtemplate") and "phase_filter" in d["params"]):
+        if not PHS.filter_known(pcfg, ok[eid]["params"]["phase_filter"]):
+            plan.warnings.append(f"{eid[:22]}: 위상 필터 이름이 위상 필터 목록에 없어 위상 필터 지정을 뗀다")
+            ok[eid]["params"] = {k: v for k, v in ok[eid]["params"].items() if k != "phase_filter"}
     # 디자인 옵션 세트 목록(W2 예순두 번째 PR, VIEW-23): 프로젝트에 하나뿐이고 id 가 고정이다(dopts.ID). 뷰·뷰 템플릿의 design_options 에서 되살린 목록에 없는 세트·옵션 항목은 떼고 경고한다
     from dobim_core import dopts as DOS
     for eid in sorted(e for e, d in parsed.items() if d["kind"] == "doptions"):

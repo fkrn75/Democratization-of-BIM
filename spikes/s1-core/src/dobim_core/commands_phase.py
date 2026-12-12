@@ -8,27 +8,36 @@
 - phase.set       요소의 생성 위상·철거 위상을 정하거나 지운다(철거 위상은 생성 위상보다 앞일 수 없다)
 - phase.work.set  새 요소가 생성 위상을 어디서 받을지 정한다(뷰의 위상 / 이름 / 기본 = 마지막 위상)
 - phase.status    뷰 기준으로 요소를 기존·신설·철거·(임시)·미래·이미 철거로 판정한 개수와 요소별 판정(임시 = 같은 위상에서 짓고 헐린 요소, baseline.md 130절)
-- view.phase.set  뷰의 위상과 위상 필터를 정한다(위상 설정이 없는 뷰는 이전과 같이 그린다)
+- view.phase.set  뷰의 위상과 위상 필터(내장 또는 사용자 필터)를 정한다(위상 설정이 없는 뷰는 이전과 같이 그린다)
+- phase.filter.set 프로젝트의 사용자 위상 필터를 만들고 고치고 이름을 바꾸고 지운다(상태별 표시·재정의·숨김, W2 일흔두 번째 PR, baseline.md 131절)
+- phase.graphic.set 상태별 위상 그래픽(선 색·파선·굵기·하프톤)을 고친다(내장 필터와 사용자 필터의 재정의가 이 표를 쓴다)
 요소의 위상은 속성셋 Phasing 이라 undo·병합·IFC 내보내기·가져오기가 보통 속성과 같게 따라간다. 위상 목록은 비 IFC 의도 요소(phases, 프로젝트당 하나, 기본이면 행이 없다).
+사용자 필터·그래픽도 같은 phases 행의 선택 키(filters·graphics)라 저장·IFC 왕복·실행 취소·병합을 그대로 탄다.
 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
 
 from collections import Counter
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
 from dobim_core import fixture as F
+from dobim_core import kinds as K
 from dobim_core import phases as PH
 from dobim_core import viewphase as PHV
 from dobim_core.commands import A, Id, Name, command, row
 from dobim_core.errors import DobimError
 
-PhaseFilter = Literal["all", "new", "existing_new", "demolition"]
-assert set(PhaseFilter.__args__) == set(PH.FILTERS)
+PhaseStatusName = Literal["existing", "new", "demolished", "temporary"]
+PhaseMode = Literal["show", "override", "hide"]
+GraphicKey = Literal["color", "dash", "cut_weight", "proj_weight", "halftone"]
+assert set(PhaseStatusName.__args__) == set(PH.FILTER_STATUSES) and set(PhaseMode.__args__) == set(PH.MODES) and set(GraphicKey.__args__) == set(PH.GRAPHIC_KEYS)
+Color = Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{6}$", description='선·채움 색 "#rrggbb"')]
+Weight = Annotated[float, Field(ge=K.VG_WEIGHT[0], le=K.VG_WEIGHT[1], allow_inf_nan=False, description="선 굵기(용지 mm)")]
 SAMPLE_MAX = 5   # 오류 details 에 싣는 쓰는 요소 id 표본 수
 STATUS_ITEMS_MAX = 200
+_KEEP = object()   # _put_list: 이 값은 지금 행의 것을 그대로 둔다
 
 
 # ---------------------------------------------------------------- 공용
@@ -41,10 +50,15 @@ def _marks(ctx) -> dict:
     return {e: m for e, m in ctx.eng.ifc.prop_map(PH.PSET, (PH.P_CREATED, PH.P_DEMOLISHED)).items() if e in ctx.st.el}
 
 
-def _put_list(ctx, names, work_view=None, work_phase=None) -> None:
-    """위상 목록 행을 쓴다. 기본 목록(위상 하나·기준 없음)이면 행을 지운다: 위상을 쓰지 않은 프로젝트와 저장 바이트가 같다."""
+def _put_list(ctx, names, work_view=None, work_phase=None, filters=_KEEP, graphics=_KEEP) -> None:
+    """위상 목록 행을 쓴다. 기본 목록(위상 하나·기준 없음·사용자 설정 없음)이면 행을 지운다: 위상을 쓰지 않은 프로젝트와 저장 바이트가 같다.
+    사용자 필터·그래픽(W2 일흔두 번째 PR)은 따로 주지 않으면 지금 행의 것을 그대로 둔다(이름·기준만 바꾸는 명령이 설정을 잃지 않는다)."""
     old = PH.row_params(ctx.st)
-    new = PH.params_of(names, work_view, work_phase)
+    if filters is _KEEP:
+        filters = old.get("filters") if old is not None else None
+    if graphics is _KEEP:
+        graphics = old.get("graphics") if old is not None else None
+    new = PH.params_of(names, work_view, work_phase, filters, graphics)
     if new is None:
         ctx.put_el(PH.ID, None)
         return
@@ -67,6 +81,22 @@ def _usage(ctx, name: str) -> dict:
     tmpl = sorted(t for t in ctx.st.by_kind.get("vtemplate", ()) if ctx.st.el[t]["params"].get("phase") == name)   # 뷰 템플릿이 정하는 뷰 위상(W2 예순한 번째 PR, 120절)
     p = PH.row_params(ctx.st)
     return {"created": cre, "demolished": dem, "views": views, "templates": tmpl, "work": p is not None and p.get("work_phase") == name}
+
+
+def _filter_unknown(name, cfg, path) -> DobimError:
+    return DobimError("PHASE_FILTER_UNKNOWN", f"위상 필터가 없다: {name}", path=path, hint="phase.list 의 filters 로 이름을 확인하거나 phase.filter.set 으로 사용자 필터를 만드세요",
+                      details={"filter": name, "filters": list(PH.FILTERS) + list(PH.user_names(cfg))})
+
+
+def _filter_usage(ctx) -> dict:
+    """사용자 필터 이름 -> 쓰는 뷰·뷰 템플릿 {"views": [id], "templates": [id]}(내장 필터는 세지 않는다). 종속 뷰의 복사본도 같은 값이라 모두 센다."""
+    use: dict = {}
+    for kind, key in (("view", "views"), ("vtemplate", "templates")):
+        for v in sorted(ctx.st.by_kind.get(kind, ())):
+            f = ctx.st.el[v]["params"].get("phase_filter")
+            if f is not None and f not in PH.FILTER_SHOWS:
+                use.setdefault(f, {"views": [], "templates": []})[key].append(v)
+    return use
 
 
 def _phaseable(ctx, eid: str) -> dict:
@@ -102,6 +132,16 @@ def phase_list(ctx, a: PhaseList):
            "new": {"phase": tgt, "source": src, "view": p.get("work_view") if src == "view" else None},   # 지워진 뷰를 가리키는 기준은 없는 것으로 보고 마지막 위상을 쓴다
            "elements": {"phaseable": total, "marked_created": marked_c, "first_phase_implicit": total - marked_c, "unknown_names": unknown},
            "filters": [{"name": f, "label": PH.FILTER_LABEL[f], "shows": [s for s in PH.STATUSES if s in PH.FILTER_SHOWS[f]]} for f in PH.FILTERS]}
+    cfg = PH.cfg_of(p)
+    if cfg is not None:   # 사용자 필터·그래픽을 쓴 프로젝트에만 나오는 키(W2 일흔두 번째 PR): 쓰지 않은 프로젝트의 응답은 이전과 같다
+        use = _filter_usage(ctx)
+        for n, modes in cfg[0]:
+            md = dict(zip(PH.FILTER_STATUSES, modes))
+            out["filters"].append({"name": n, "label": n, "shows": [s for s in PH.STATUSES if md.get(s, "hide") != "hide"], "custom": True, "modes": md,
+                                   "views": len(use.get(n, {}).get("views", ())), "templates": len(use.get(n, {}).get("templates", ()))})
+        if cfg[1]:
+            out["graphics"] = {s: dict(g) for s, g in PH.graphic_table(cfg).items()}   # 실제로 쓰이는 상태별 위상 그래픽(그래픽이 없는 상태는 빠진다)
+            out["graphics_custom"] = [s for s, _g in cfg[1]]   # 기본과 다르게 고친 상태
     # 호스트 벽의 위상을 따르는 문·창(W2 예순여덟 번째 PR, baseline.md 127절): created·demolished 는 자기 속성만 센다(이전과 같다). 따르는 요소는 별도 키로 더한다.
     # 위상 속성이 없는 문·창을 쓰지 않는 프로젝트(따르는 것이 없다)의 응답은 이전과 같다
     fol = ctx.g.q(PHV.phase_followers)
@@ -398,8 +438,9 @@ class ViewPhaseSet(A):
     id: Id = Field(description="평면·단면·입면·배치도 뷰 id(종속 뷰는 부모 뷰에서 정한다) 또는 뷰 템플릿 id(템플릿이 위상·필터를 가지면 따르는 뷰는 그 값을 쓴다. "
                                "템플릿이 정한 키를 따르는 뷰에서는 못 고친다)")
     phase: Name | None = Field(None, description="뷰의 위상 이름. 요소의 상태(기존·신설·철거·미래)가 이 위상을 기준으로 판정된다. 정하지 않으면(위상 필터만 주면) 마지막 위상")
-    filter: PhaseFilter | None = Field(None, description="위상 필터: all(전체 보기: 기존·신설·철거를 모두, 기존은 회색·철거는 파선), new(신설만), existing_new(기존+신설: 철거 숨김), "
-                                                       "demolition(철거 표시: 기존+철거, 신설 숨김). 같은 위상에서 짓고 헐린 임시 요소는 all 에서만 보인다(파선). 정하지 않으면(위상만 주면) all")
+    filter: Name | None = Field(None, description="위상 필터: all(전체 보기: 기존·신설·철거를 모두, 기존은 회색·철거는 파선), new(신설만), existing_new(기존+신설: 철거 숨김), "
+                                                "demolition(철거 표시: 기존+철거, 신설 숨김)이거나 phase.filter.set 으로 만든 사용자 필터 이름(없는 이름은 PHASE_FILTER_UNKNOWN). "
+                                                "같은 위상에서 짓고 헐린 임시 요소는 all 에서만 보인다(파선). 정하지 않으면(위상만 주면) all")
     clear: bool = Field(False, description="참이면 뷰의 위상 설정을 모두 지운다(이전처럼 위상과 무관하게 그린다). 다른 필드와 함께 줄 수 없다")
 
     @model_validator(mode="after")
@@ -444,12 +485,17 @@ def _template_forces(ctx, r, a) -> None:
 
 @command("view.phase.set", kind="mutation", risk="write", group="view.phase",
          summary="뷰(또는 뷰 템플릿)의 위상과 위상 필터를 정한다(clear 면 지운다). 템플릿이 정한 키는 따르는 뷰가 그 값을 쓴다. 위상 설정이 있는 뷰는 요소를 기존(회색)·신설·철거(파선)로 판정해 필터가 거른 것은 숨기고 그린다. 설정이 없는 뷰는 이전과 같다",
-         args=ViewPhaseSet, since="0.60", examples=[{"id": F.V1, "phase": "신설", "filter": "existing_new"}, {"id": F.V1, "clear": True}, {"id": F.VT1, "phase": "철거", "filter": "demolition"}])
+         args=ViewPhaseSet, since="0.60", examples=[{"id": F.V1, "phase": "신설", "filter": "existing_new"}, {"id": F.V1, "clear": True}, {"id": F.VT1, "phase": "철거", "filter": "demolition"},
+                   {"id": F.V1, "phase": "신설", "filter": "검토용"}])   # 마지막: 사용자 위상 필터(준비: phase.filter.set 으로 만든 "검토용", W2 일흔두 번째 PR)
 def view_phase_set(ctx, a: ViewPhaseSet):
     r = _phase_view(ctx, a.id)
     names = _names(ctx)
     if a.phase is not None and a.phase not in names:
         raise _unknown(a.phase, names, "/phase")
+    if a.filter is not None:
+        cfg = PH.cfg_of(PH.row_params(ctx.st))
+        if not PH.filter_known(cfg, a.filter):   # 내장 필터이거나 프로젝트의 사용자 필터여야 한다(W2 일흔두 번째 PR)
+            raise _filter_unknown(a.filter, cfg, "/filter")
     if r["kind"] == "view":
         _template_forces(ctx, r, a)
     p = dict(r["params"])
@@ -488,7 +534,7 @@ def phase_status(ctx, a: PhaseStatus):
     vi, flt = ph if ph is not None else (len(names) - 1, "all")
     pm = ctx.g.q(PHV.phase_eff)   # 위상 속성이 없는 문·창은 호스트 벽의 위상(W2 예순일곱 번째 PR)
     fol = ctx.g.q(PHV.phase_followers)
-    shows = PH.FILTER_SHOWS[flt]
+    shows = ctx.g.q(PHV.filter_rule, flt)[0]   # 필터 판정은 한 곳(PHV.filter_rule): 내장·사용자 필터가 그림·일람표와 같은 규칙을 쓴다(W2 일흔두 번째 PR)
 
     def judge(eid):
         c, d = pm.get(eid, (None, None))
@@ -507,9 +553,11 @@ def phase_status(ctx, a: PhaseStatus):
     eff = PH.view_keys(vp, tp)
     out = {"view": a.view, "active": ph is not None, "phase": names[vi], "phase_index": vi,
            "phase_source": ("template" if tp is not None and "phase" in tp else "view") if ph is not None and eff[0] in names else "last",   # 템플릿이 위상을 정하면 출처가 템플릿이다(120절)
-           "filter": flt, "filter_label": PH.FILTER_LABEL[flt],
+           "filter": flt, "filter_label": PH.FILTER_LABEL.get(flt, flt),
            "filter_source": "template" if tp is not None and "phase_filter" in tp else ("view" if "phase_filter" in vp else "default"),
            "counts": counts, "shown": shown, "hidden": sum(counts.values()) - shown}
+    if not PH.filter_known(PH.cfg_of(PH.row_params(ctx.st)), flt):   # 지운 사용자 필터를 쥔 뷰(가져온 파일 등)는 전체 보기로 그린다: 있을 때만 알린다
+        out["filter_missing"] = True
     if a.ids is not None:
         items = []
         for eid in a.ids:
@@ -524,3 +572,154 @@ def phase_status(ctx, a: PhaseStatus):
             items.append(it)
         out["items"] = items
     return out
+
+
+# ================================================================ phase.filter.set (W2 일흔두 번째 PR, baseline.md 131절)
+class PhaseFilterSet(A):
+    forbid_null = True
+    name: Name = Field(description="사용자 위상 필터 이름(없으면 만든다). 내장 필터 이름(all·new·existing_new·demolition)·일람표 전용 이름(existing·demolished·temporary)·표시 이름은 쓸 수 없다")
+    shows: dict[PhaseStatusName, PhaseMode] | None = Field(None, min_length=1, description="상태별 방식: show(요소 원래 그래픽으로 보임)·override(상태의 위상 그래픽으로 보임: phase.graphic.set 의 표)·hide(숨김). "
+                                                                                    "상태는 existing(기존)·new(신설)·demolished(철거)·temporary(임시). 만들 때 적지 않은 상태는 show, 고칠 때 적지 않은 상태는 그대로다. 미래·이미 철거는 어느 필터에서나 숨는다")
+    rename_to: Name | None = Field(None, description="이 이름으로 바꾼다(그 필터를 쓰는 뷰·뷰 템플릿의 필터 이름도 함께 바뀐다). 내장 필터 이름·이미 있는 이름은 안 된다")
+    delete: bool = Field(False, description="참이면 필터를 지운다(뷰·뷰 템플릿이 쓰고 있으면 PHASE_FILTER_IN_USE 로 거절한다: 아무것도 바뀌지 않는다). shows·rename_to 와 함께 줄 수 없다")
+
+    @model_validator(mode="after")
+    def _ok(self):
+        if self.delete and (self.shows is not None or self.rename_to is not None):
+            raise ValueError("delete 는 shows·rename_to 와 함께 줄 수 없다")
+        if not self.delete and self.shows is None and self.rename_to is None:
+            raise ValueError("바꿀 것이 없다(shows·rename_to·delete 중 하나)")
+        return self
+
+
+def _reserved_error(name, path) -> DobimError:
+    return DobimError("CONSTRAINT", f"내장 위상 필터 이름이라 쓸 수 없다: {name}", path=path,
+                      hint="내장 필터(all·new·existing_new·demolition)는 만들거나 고치거나 지울 수 없다. 다른 이름으로 사용자 필터를 만드세요", details={"filter": name, "reserved": sorted(PH.RESERVED)})
+
+
+@command("phase.filter.set", kind="mutation", risk="write", group="project.phases",
+         summary="프로젝트의 사용자 위상 필터를 만들고 고치고 이름을 바꾸고 지운다(Revit 의 위상 필터 표). 필터마다 기존·신설·철거·임시 상태를 show(원래 그래픽)·override(위상 그래픽)·hide(숨김)로 정하고 "
+                 "view.phase.set filter 로 뷰에 건다. 내장 필터는 만들거나 고치거나 지울 수 없다. 쓰는 뷰가 있는 필터를 지우면 거절한다(PHASE_FILTER_IN_USE). 한 트랜잭션이라 실행 취소 한 번에 돌아온다",
+         args=PhaseFilterSet, since="0.72",
+         examples=[{"name": "신설 확인", "shows": {"existing": "hide", "new": "override", "demolished": "hide", "temporary": "show"}}, {"name": "검토용", "shows": {"temporary": "override"}},
+                   {"name": "검토용", "rename_to": "철거 검토"}, {"name": "검토용", "delete": True}])   # 준비(parity.PRE): "검토용" 필터 하나(예시마다 새 프로젝트에서 돈다)
+def phase_filter_set(ctx, a: PhaseFilterSet):
+    p = PH.row_params(ctx.st)
+    names = _names(ctx)
+    cfg = PH.cfg_of(p)
+    filters = [{"name": f["name"], "shows": dict(f["shows"])} for f in (p.get("filters") if p is not None else None) or ()]
+    idx = next((i for i, f in enumerate(filters) if f["name"] == a.name), None)
+    if a.name in PH.RESERVED:
+        raise _reserved_error(a.name, "/name")
+    wv, wp = (p.get("work_view"), p.get("work_phase")) if p is not None else (None, None)
+    if a.delete:
+        if idx is None:
+            raise _filter_unknown(a.name, cfg, "/name")
+        use = _filter_usage(ctx).get(a.name)
+        if use is not None:
+            raise DobimError("PHASE_FILTER_IN_USE", f"위상 필터 {a.name} 을 쓰는 곳이 있다: 뷰 {len(use['views'])}개" + (f", 뷰 템플릿 {len(use['templates'])}개" if use["templates"] else ""), path="/name",
+                             hint="view.phase.set 으로 그 뷰·템플릿의 필터를 바꾼 뒤 지우세요", details={"filter": a.name, "views": len(use["views"]), "templates": len(use["templates"]),
+                                                                                              "sample": (use["views"] + use["templates"])[:SAMPLE_MAX]})
+        del filters[idx]
+        _put_list(ctx, names, wv, wp, filters=filters)
+        return {"deleted": a.name, "filters": [f["name"] for f in filters]}
+    created = idx is None
+    if created:
+        if a.rename_to is not None:
+            raise _filter_unknown(a.name, cfg, "/name")
+        if len(filters) >= PH.FILTERS_MAX:
+            raise DobimError("CONSTRAINT", f"사용자 위상 필터는 {PH.FILTERS_MAX}개까지다", path="/name")
+        old_shows = None
+        shows = {s: "show" for s in PH.FILTER_STATUSES}
+    else:
+        old_shows = filters[idx]["shows"]
+        shows = dict(old_shows)
+    if a.shows is not None:
+        shows.update(a.shows)
+    new_name = a.rename_to if a.rename_to is not None else a.name
+    if new_name != a.name:
+        if new_name in PH.RESERVED:
+            raise _reserved_error(new_name, "/rename_to")
+        if any(f["name"] == new_name for f in filters):
+            raise DobimError("CONSTRAINT", f"이미 있는 위상 필터 이름이다: {new_name}", path="/rename_to")
+    renamed = new_name != a.name
+    changed = created or renamed or shows != old_shows
+    out = {"name": new_name, "created": created, "changed": changed, "renamed": renamed, "modes": shows, "shows": [s for s in PH.STATUSES if shows.get(s, "hide") != "hide"]}
+    if not changed:
+        return out
+    ent = {"name": new_name, "shows": shows}
+    if created:
+        filters.append(ent)
+    else:
+        filters[idx] = ent
+    _put_list(ctx, names, wv, wp, filters=filters)
+    if renamed:   # 그 필터를 쓰는 뷰·템플릿(종속 뷰의 복사본 포함)의 이름도 바꾼다(phase.rename 과 같은 방식)
+        use = _filter_usage(ctx).get(a.name)
+        if use is not None:
+            for v in use["views"] + use["templates"]:
+                r = ctx.st.el[v]
+                ctx.put_el(v, dict(r, params={**r["params"], "phase_filter": new_name}))
+            out["views"] = len(use["views"])
+            if use["templates"]:
+                out["templates"] = len(use["templates"])
+    return out
+
+
+# ================================================================ phase.graphic.set (W2 일흔두 번째 PR, baseline.md 131절)
+class PhaseGraphicSet(A):
+    forbid_null = True
+    status: PhaseStatusName = Field(description="그래픽을 정할 상태: existing(기존, 기본 회색)·new(신설)·demolished(철거, 기본 파선)·temporary(임시, 기본 파선)")
+    color: Color | None = Field(None, description='선(과 절단면 채움) 색 "#rrggbb"')
+    dash: bool | None = Field(None, description="참이면 외곽선을 파선 조각으로 그린다(채움·해치선은 그리지 않는다). 거짓이면 파선을 뗀다")
+    cut_weight: Weight | None = Field(None, description="절단선 굵기(용지 mm)")
+    proj_weight: Weight | None = Field(None, description="투영·기호·해치 선 굵기(용지 mm)")
+    halftone: bool | None = Field(None, description="참이면 하프톤(색을 흰색 쪽으로 절반). 거짓이면 뗀다")
+    unset: list[GraphicKey] = Field(default_factory=list, max_length=5, description="지울 항목")
+    reset: bool = Field(False, description="참이면 이 상태의 그래픽을 기본(기존 회색·철거와 임시 파선·신설 없음)으로 되돌린다. 다른 필드와 함께 줄 수 없다")
+
+    @model_validator(mode="after")
+    def _ok(self):
+        given = {k for k in PH.GRAPHIC_KEYS if getattr(self, k) is not None}
+        if self.reset and (given or self.unset):
+            raise ValueError("reset 은 다른 그래픽 필드와 함께 줄 수 없다")
+        if not (self.reset or given or self.unset):
+            raise ValueError("바꿀 그래픽이 하나도 없다(color·dash·cut_weight·proj_weight·halftone·unset·reset 중 하나 이상)")
+        if given & set(self.unset):
+            raise ValueError("같은 항목을 주면서 지울 수 없다")
+        return self
+
+
+@command("phase.graphic.set", kind="mutation", risk="write", group="project.phases",
+         summary="상태(기존·신설·철거·임시)별 위상 그래픽(선 색·파선·절단/투영 선 굵기·하프톤)을 프로젝트 단위로 고친다(Revit 의 위상 그래픽 재정의). 내장 필터와 사용자 필터의 override 상태가 이 표를 쓰고 "
+                 "show 상태는 요소 원래 그래픽을 쓴다. reset 으로 기본(기존 회색·철거와 임시 파선)으로 되돌린다. 기본과 같아지면 저장하지 않는다. 한 트랜잭션이라 실행 취소 한 번에 돌아온다",
+         args=PhaseGraphicSet, since="0.72",
+         examples=[{"status": "existing", "color": "#3366aa", "proj_weight": 0.25}, {"status": "demolished", "color": "#cc0000", "dash": True}, {"status": "existing", "reset": True}])
+def phase_graphic_set(ctx, a: PhaseGraphicSet):
+    p = PH.row_params(ctx.st)
+    names = _names(ctx)
+    wv, wp = (p.get("work_view"), p.get("work_phase")) if p is not None else (None, None)
+    gr = dict(p.get("graphics") or {}) if p is not None else {}
+    default = PH.STYLE.get(a.status, {})
+    old = gr.get(a.status, default)
+    if a.reset:
+        new = dict(default)
+    else:
+        new = dict(old)
+        for k in PH.GRAPHIC_KEYS:
+            v = getattr(a, k)
+            if v is None:
+                continue
+            if v is False:
+                new.pop(k, None)
+            else:
+                new[k] = v.lower() if k == "color" else (float(v) if k in ("cut_weight", "proj_weight") else True)
+        for k in a.unset:
+            new.pop(k, None)
+    if new == default:
+        gr.pop(a.status, None)
+    else:
+        gr[a.status] = new
+    changed = new != old
+    if changed:
+        _put_list(ctx, names, wv, wp, graphics=gr)
+    return {"status": a.status, "graphic": new, "default": new == default, "changed": changed, "custom": [s for s in PH.FILTER_STATUSES if s in gr]}

@@ -13,8 +13,10 @@ ifcopenshell 을 import 하지 않는다.
   - 요소의 위상: 속성셋 `Phasing` 의 `PhaseCreated`(생성 위상)·`PhaseDemolished`(철거 위상) 글(위상 이름). 보통 속성이라 pset.set·undo·병합·IFC 내보내기·가져오기가 그대로 따라가고
     (속성 이름 규칙 때문에 공백 없는 이름을 쓴다) 위상을 쓰지 않은 요소는 속성셋 자체가 없다 = IFC 에 아무것도 싣지 않는다.
     생성 위상이 없으면 **첫 위상**이다(위상을 더하기 전부터 있던 요소가 기존이 된다). 철거 위상이 없으면 철거되지 않는다.
-  - 뷰의 위상: 뷰 params 의 선택 키 `phase`(위상 이름, 없으면 마지막 위상)와 `phase_filter`(FILTERS 중 하나, 없으면 all). 둘 다 없으면 위상 설정이 없는 뷰라
+  - 뷰의 위상: 뷰 params 의 선택 키 `phase`(위상 이름, 없으면 마지막 위상)와 `phase_filter`(FILTERS 중 하나 또는 프로젝트의 사용자 필터 이름, 없으면 all). 둘 다 없으면 위상 설정이 없는 뷰라
     도면은 이전과 바이트까지 같다.
+  - 사용자 필터·그래픽(W2 일흔두 번째 PR, baseline.md 131절): 같은 phases 행의 선택 키 `filters`·`graphics`. 설정을 쓰지 않으면 키가 없고 내장 규칙(FILTER_SHOWS·STYLE) 그대로다.
+    필터 판정은 rule(cfg, 이름) 한 곳을 거친다(viewphase.filter_rule 이 질의로 부른다).
 
 판정(status): 요소의 (생성 번호 c, 철거 번호 d)와 뷰 위상 번호 v 로
     c > v            -> future     (아직 짓지 않았다: 안 보인다)
@@ -73,9 +75,66 @@ def _id_ok(v) -> bool:
     return isinstance(v, str) and len(v) == 22 and all(c.isascii() and (c.isalnum() or c in "_$") for c in v)
 
 
+# ================================================================ 프로젝트 단위 사용자 설정 (W2 일흔두 번째 PR, baseline.md 131절)
+# 위상 필터 표(필터마다 상태별 표시·재정의·숨김)와 위상 그래픽 재정의 표(상태별 선 그래픽)를 프로젝트가 정한다(Revit 의 Phase Filters·Graphic Overrides).
+# 설정을 쓰지 않은 프로젝트는 위 FILTER_SHOWS·STYLE 그대로이고 phases 행에 두 키가 없다(저장·그림·해시가 이전과 같다).
+#   filters  = [{"name": 사용자 필터 이름, "shows": {상태: "show"|"override"|"hide"}}] 네 상태(FILTER_STATUSES)를 모두 적는다
+#   graphics = {상태: 그래픽} 기본(STYLE)과 다른 상태만. 그래픽 = {"color": "#rrggbb", "dash": true, "cut_weight": mm, "proj_weight": mm, "halftone": true} 일부(없으면 원래 그래픽)
+FILTER_STATUSES = ("existing", "new", "demolished", "temporary")   # 필터 표가 정하는 상태(미래·이미 철거는 어느 필터에서도 늘 숨는다)
+MODES = ("show", "override", "hide")   # show = 요소 원래 그래픽으로 보임, override = 상태의 위상 그래픽으로 보임, hide = 숨김
+FILTERS_MAX = 20
+GRAPHIC_KEYS = ("color", "dash", "cut_weight", "proj_weight", "halftone")
+SCHED_ONLY = ("existing", "demolished", "temporary")   # 일람표 전용 필터 이름(schedopt.SCHED_FILTERS): 사용자 필터 이름과 겹치지 않게 막는다
+SCHED_ONLY_LABEL = ("기존만", "철거만", "임시만")
+RESERVED = frozenset(FILTERS) | frozenset(SCHED_ONLY) | frozenset(FILTER_LABEL.values()) | frozenset(SCHED_ONLY_LABEL)   # 내장 필터 이름·표시 이름: 사용자 필터가 덮거나 흉내 낼 수 없다
+
+
+def graphic_error(status, g) -> str | None:
+    """상태 하나의 위상 그래픽 값 검사(없으면 None). 빈 그래픽은 기본에 그래픽이 있는 상태에서 '원래 그래픽으로 보기'를 뜻한다."""
+    from dobim_core import kinds as K
+    if status not in FILTER_STATUSES or not isinstance(g, dict) or not set(g) <= set(GRAPHIC_KEYS):
+        return f"phases.graphics[{status}] 값이 올바르지 않다"
+    if not g and not STYLE.get(status):
+        return f"phases.graphics[{status}] 가 기본 그래픽과 같다(기본은 저장하지 않는다)"
+    for k, v in g.items():
+        ok = (K.color_ok(v) if k == "color" else v is True if k in ("dash", "halftone") else (isinstance(v, float) and K.VG_WEIGHT[0] <= v <= K.VG_WEIGHT[1]))
+        if not ok:
+            return f"phases.graphics[{status}].{k} 값이 올바르지 않다"
+    if g == STYLE.get(status, {}):
+        return f"phases.graphics[{status}] 가 기본 그래픽과 같다(기본은 저장하지 않는다)"
+    return None
+
+
+def cfg_error(p) -> str | None:
+    """phases 행의 사용자 설정 키(filters·graphics) 값 검사(없으면 None)."""
+    from dobim_core import kinds as K
+    if "filters" in p:
+        fl = p["filters"]
+        if not isinstance(fl, list) or not 1 <= len(fl) <= FILTERS_MAX:
+            return f"phases.filters 는 필터 1~{FILTERS_MAX}개 목록이어야 한다(없으면 키를 두지 않는다)"
+        names = []
+        for f in fl:
+            if not isinstance(f, dict) or set(f) != {"name", "shows"} or not K.text_ok(f["name"], 1, NAME_MAX) or f["name"] in RESERVED:
+                return "phases.filters 의 필터 이름·모양이 올바르지 않다(내장 필터 이름은 쓸 수 없다)"
+            sh = f["shows"]
+            if not isinstance(sh, dict) or set(sh) != set(FILTER_STATUSES) or not all(m in MODES for m in sh.values()):   # 키 순서는 정의 글(키 정렬 JSON)을 왕복하면 사라지므로 보지 않는다
+                return f"phases.filters[{f['name']}].shows 는 네 상태 {list(FILTER_STATUSES)} 를 모두 적고 값은 {list(MODES)} 중 하나여야 한다"
+            names.append(f["name"])
+        if len(set(names)) != len(names):
+            return "phases.filters 의 이름이 겹친다"
+    if "graphics" in p:
+        gr = p["graphics"]
+        if not isinstance(gr, dict) or not gr:
+            return "phases.graphics 는 비어 있지 않은 {상태: 그래픽}이어야 한다(없으면 키를 두지 않는다)"
+        for s, g in gr.items():
+            if (e := graphic_error(s, g)) is not None:
+                return e
+    return None
+
+
 def params_error(p) -> str | None:
-    """phases 행 params 의 문제(없으면 None). 기본 목록·기준 없음은 정규형이 아니라 거절한다(그런 프로젝트는 행이 없다)."""
-    if not isinstance(p, dict) or p.get("name") != NAME or not {"name", "names"} <= set(p) or not set(p) <= {"name", "names", "work_view", "work_phase"}:
+    """phases 행 params 의 문제(없으면 None). 기본 목록·기준 없음·사용자 설정 없음은 정규형이 아니라 거절한다(그런 프로젝트는 행이 없다)."""
+    if not isinstance(p, dict) or p.get("name") != NAME or not {"name", "names"} <= set(p) or not set(p) <= {"name", "names", "work_view", "work_phase", "filters", "graphics"}:
         return "phases 의 파라미터 이름이 다르다"
     names = p["names"]
     if not isinstance(names, list) or not 1 <= len(names) <= NAMES_MAX or not all(_text_ok(n) for n in names) or len(set(names)) != len(names):
@@ -86,21 +145,27 @@ def params_error(p) -> str | None:
         return "phases.work_view 값이 올바르지 않다"
     if "work_phase" in p and p["work_phase"] not in names:
         return "phases.work_phase 가 위상 목록에 없다"
-    if names == [DEFAULT] and not ({"work_view", "work_phase"} & set(p)):
+    if (e := cfg_error(p)) is not None:
+        return e
+    if names == [DEFAULT] and not ({"work_view", "work_phase", "filters", "graphics"} & set(p)):
         return "phases 가 기본 목록과 같다(기본 목록은 저장하지 않는다)"
     return None
 
 
-def params_of(names, work_view=None, work_phase=None) -> dict | None:
-    """저장 params(정규형). 기본 목록이고 기준이 없으면 None(행이 없다)."""
+def params_of(names, work_view=None, work_phase=None, filters=None, graphics=None) -> dict | None:
+    """저장 params(정규형). 기본 목록이고 기준·사용자 설정이 없으면 None(행이 없다). filters·graphics 가 비어 있으면(None·빈 목록·빈 사전) 키를 두지 않는다."""
     names = list(names)
-    if names == [DEFAULT] and work_view is None and work_phase is None:
+    if names == [DEFAULT] and work_view is None and work_phase is None and not filters and not graphics:
         return None
     out = {"name": NAME, "names": names}
     if work_view is not None:
         out["work_view"] = work_view
     elif work_phase is not None:
         out["work_phase"] = work_phase
+    if filters:
+        out["filters"] = [{"name": f["name"], "shows": dict(f["shows"])} for f in filters]
+    if graphics:
+        out["graphics"] = {s: dict(graphics[s]) for s in FILTER_STATUSES if s in graphics}
     return out
 
 
@@ -108,7 +173,7 @@ def view_keys_error(p) -> str | None:
     """뷰 params 의 위상 키(phase·phase_filter) 값 검사(kinds 의 뷰 검사가 부른다). 이름이 목록에 있는지는 명령이 본다."""
     if "phase" in p and not _text_ok(p["phase"]):
         return "view.phase 값이 올바르지 않다"
-    if "phase_filter" in p and p["phase_filter"] not in FILTERS:
+    if "phase_filter" in p and not _text_ok(p["phase_filter"]):   # 내장 필터 이름 또는 프로젝트의 사용자 필터 이름(W2 일흔두 번째 PR). 어느 이름이 있는지는 프로젝트가 정하므로 명령이 본다(PHASE_FILTER_UNKNOWN)
         return "view.phase_filter 값이 올바르지 않다"
     return None
 
@@ -156,6 +221,55 @@ def status(names, created, demolished, v: int) -> str:
     c = names.index(created) if isinstance(created, str) and created in names else 0
     d = names.index(demolished) if isinstance(demolished, str) and demolished in names else None
     return classify(c, d, v)
+
+
+# ---------------------------------------------------------------- 필터 조회 (한 곳: 그림·장면·집기·스냅·일람표·주석이 모두 이 판정을 거친다)
+def cfg_of(params):
+    """phases 행 params -> 사용자 설정 (필터 튜플, 그래픽 튜플) 또는 None(사용자 설정 없음 = 이전과 같다). 값 비교로 질의가 끊기도록 순수 튜플이다:
+    필터 = ((이름, (네 상태의 방식 ...)) ...), 그래픽 = ((상태, ((키, 값) ...)) ...)."""
+    if params is None:
+        return None
+    fl, gr = params.get("filters"), params.get("graphics")
+    if not fl and not gr:
+        return None
+    return (tuple((f["name"], tuple(f["shows"][s] for s in FILTER_STATUSES)) for f in fl or ()),
+            tuple((s, tuple(sorted(gr[s].items()))) for s in FILTER_STATUSES if gr and s in gr))   # 키 순서와 무관하게 늘 같은 값(저장 글을 왕복하면 키 순서가 바뀐다)
+
+
+def graphic_table(cfg) -> dict:
+    """상태 -> 위상 그래픽(기본 STYLE 위에 프로젝트 설정을 덮은 것). 설정이 없으면 STYLE 그 자체다."""
+    if cfg is None or not cfg[1]:
+        return STYLE
+    t = dict(STYLE)
+    for s, items in cfg[1]:
+        t[s] = dict(items)
+    return t
+
+
+def user_names(cfg) -> tuple:
+    """사용자 필터 이름(만든 순서)."""
+    return tuple(n for n, _m in cfg[0]) if cfg is not None else ()
+
+
+def filter_known(cfg, name) -> bool:
+    """뷰·명령이 쓸 수 있는 필터 이름인가(내장 또는 사용자)."""
+    return name in FILTER_SHOWS or (cfg is not None and any(n == name for n, _m in cfg[0]))
+
+
+def rule(cfg, name) -> tuple:
+    """필터 name 의 규칙 (보이는 상태 집합, {상태: 위상 그래픽}). 보이는 상태의 그래픽은 style.get(상태, {}) 이다(없으면 요소 원래 그래픽).
+    내장 필터는 보이는 모든 상태에 위상 그래픽을 건다(이전과 같다: 설정이 없으면 (FILTER_SHOWS[name], STYLE) 그 객체). 사용자 필터는 상태마다 show(원래 그래픽)·
+    override(위상 그래픽)·hide(숨김). 이름을 모르면(지운 필터를 쥔 뷰·가져온 파일) 전체 보기(all)로 본다: 어느 경우에도 예외를 내지 않는다."""
+    table = graphic_table(cfg)
+    s = FILTER_SHOWS.get(name)
+    if s is not None:
+        return s, table
+    if cfg is not None:
+        for n, modes in cfg[0]:
+            if n == name:
+                return (frozenset(st for st, m in zip(FILTER_STATUSES, modes) if m != "hide"),
+                        {st: table.get(st, {}) for st, m in zip(FILTER_STATUSES, modes) if m == "override"})
+    return FILTER_SHOWS["all"], table
 
 
 def new_target(st) -> tuple:
