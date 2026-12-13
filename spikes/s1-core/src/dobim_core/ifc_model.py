@@ -153,6 +153,7 @@ class PsetWriter:
 
 
 INTENT_PSET = "DoBIM_Intent"   # 투영이 소유하는 예약 속성셋. 정본(의도 저장소)에서 매번 다시 쓴다
+_SKIP = object()   # 일괄 읽기(psets_bulk)에서 get_psets 가 건너뛰는 정의(수량 집합·예약 속성셋)의 표지
 IFC_CLASS = FIXED_IFC_CLASS   # 코어가 직접 정하는 종류의 IFC 클래스(정본은 kinds.py). 패밀리·외래 요소는 행의 ifc_class 를 쓴다
 _NS = uuid.UUID("5d0b1a50-0000-4a00-8000-0d0b1a5000b1")
 
@@ -1106,79 +1107,151 @@ class IfcModel:
             out[name] = {k: plain(v) for k, v in props.items() if k != "id"}
         return out
 
-    def _simple_pset(self, rels: list) -> dict | None:
-        """속성 관계가 하나뿐이고 속성셋이 '이름 있는 단일 값 속성(단위 없음)'만 가진 흔한 모양이면 get_psets 와 같은 값을 바로 만든다.
-        그 밖의 모양(속성셋이 여럿·수량 집합·열거/목록/표 속성·값 없음·이름 겹침·예약 이름·투영이 소유한 속성셋)은 None 이라 호출 쪽이 get_psets 로 읽는다."""
-        if len(rels) != 1:
+    @staticmethod
+    def _bulk_rel_kind(rel):
+        """속성 관계 하나의 정의를 일괄 읽기가 맡을 수 있는 모양으로 푼다: (속성셋 이름, {속성: 값}) / _SKIP(get_psets 가 속성셋만 읽을 때 건너뛰는 것) / None(맡지 않는다).
+        값은 ifcopenshell.util.element.get_properties 가 만드는 값과 같다: 단일 값(단위는 값에 영향이 없다)·열거·목록 속성이고, 값이 없으면 None 이다.
+        속성셋을 get_info(recursive=True)(C++ 한 번)로 읽는다: 속성마다 이름·클래스·값을 파이썬 래퍼로 따로 읽는 것보다 4배 정도 빠르다.
+        그 밖의 속성(범위·표·복합)·정의 속성셋·속성 정의 묶음·이름 없음·'id' 라는 이름·이름 겹침·속성이 하나도 없음은 None 이라 호출 쪽이 get_psets 로 읽는다."""
+        ps = rel.RelatingPropertyDefinition
+        if ps is None:
             return None
-        ps = rels[0].RelatingPropertyDefinition
-        if ps is None or not ps.is_a("IfcPropertySet"):
+        cls = ps.is_a()
+        if cls == "IfcElementQuantity":   # 수량 집합: get_psets(psets_only=True) 가 건너뛴다
+            return _SKIP
+        if cls != "IfcPropertySet":
             return None
-        name = ps.Name
-        if not isinstance(name, str) or name == INTENT_PSET:
+        info = ps.get_info(recursive=True)
+        name = info["Name"]
+        if not isinstance(name, str):
             return None
+        if name == INTENT_PSET:   # 투영이 소유하는 예약 속성셋: get_psets 가 건너뛴다
+            return _SKIP
         props: dict = {}
-        for p in ps.HasProperties or ():
-            if not p.is_a("IfcPropertySingleValue") or p.Unit is not None:
-                return None
-            nv = p.NominalValue
-            pn = p.Name
-            if nv is None or not isinstance(pn, str) or pn == "id" or pn in props:
-                return None
-            props[pn] = plain(nv.wrappedValue)
-        return {name: props} if props else None
+        try:
+            for p in info["HasProperties"] or ():
+                pn = p["Name"]
+                if not isinstance(pn, str) or pn == "id" or pn in props:
+                    return None
+                pc = p["type"]
+                if pc == "IfcPropertySingleValue":
+                    v = p["NominalValue"]
+                    props[pn] = plain(v["wrappedValue"]) if v else None
+                elif pc == "IfcPropertyEnumeratedValue":
+                    vs = p["EnumerationValues"]
+                    props[pn] = plain([v["wrappedValue"] for v in vs]) if vs else None
+                elif pc == "IfcPropertyListValue":
+                    vs = p["ListValues"]
+                    props[pn] = plain([v["wrappedValue"] for v in vs]) if vs else None
+                else:
+                    return None
+        except (KeyError, TypeError):   # 값이 뜻밖의 모양이면 맡지 않는다(get_psets 가 읽는다)
+            return None
+        return (name, props) if props else None
 
     def psets_bulk(self, eids) -> dict:
         """eids 각각의 get_psets 값을 한 번에 구한다(요소마다 부르지 않는다). 값은 요소마다 get_psets(eid) 와 같고(키 순서까지),
         IFC 에 없는 요소(ents 에 없음)는 {} 다(그래프 입력 로더와 같다). 속성 관계(IfcRelDefinesByProperties)를 한 번 훑어
-        관계가 걸린 요소만 읽는다: 걸리지 않은 요소는 속성셋이 없다. 걸린 요소도 흔한 모양(_simple_pset)은 바로 만들고 나머지는 get_psets 로 읽는다.
+        관계가 걸린 요소만 읽는다: 걸리지 않은 요소는 속성셋이 없다(관계가 하나도 없으면 훑지도 않는다). 관계마다 정의를 한 번만 읽고(여러 요소가 공유해도),
+        흔한 모양(_bulk_rel_kind: 속성셋·수량 집합·예약 속성셋, 속성셋 이름이 겹치지 않음)은 get_psets 와 같은 값을 바로 만들고 나머지는 get_psets 로 읽는다.
+        속성셋이 둘 이상이면 get_psets 가 요소의 IsDefinedBy 순서로 키를 쌓으므로 같은 순서로 쌓는다(관계 집합이 같지 않으면 get_psets).
+        클래스가 제품인지는 클래스 이름마다 한 번만 묻는다(요소마다 is_a(이름)을 부르는 것보다 빠르다).
         캐시가 아니다: 부른 순간의 IFC 를 읽어 값을 돌려줄 뿐 아무것도 남기지 않는다."""
         ents = self.ents
         out: dict = {}
-        want: dict = {}   # 엔티티 번호 -> eid
+        objs: list = []   # (eid, 엔티티): 요소(제품)의 속성은 속성 관계로만 걸린다. 타입 객체 등은 직접 가진 속성셋이 있어 get_psets 에 맡긴다
+        is_obj: dict = {}   # 클래스 이름 -> 제품(IfcObject)인가
         for e in eids:
             ent = ents.get(e)
             if ent is None:
                 out[e] = {}
-            elif ent.is_a("IfcObject"):   # 요소(제품)의 속성은 속성 관계로만 걸린다. 타입 객체 등은 직접 가진 속성셋이 있어 get_psets 에 맡긴다
-                want[ent.id()] = e
+                continue
+            c = ent.is_a()
+            flag = is_obj.get(c)
+            if flag is None:
+                flag = is_obj[c] = ent.is_a("IfcObject")
+            if flag:
+                objs.append((e, ent))
             else:
                 out[e] = self.get_psets(e)
-        if not want:
+        if not objs:
             return out
-        rels: dict = {}
-        for rel in self.f.by_type("IfcRelDefinesByProperties"):
+        rel_list = self.f.by_type("IfcRelDefinesByProperties")
+        if not rel_list:   # 속성 관계가 하나도 없으면 어떤 제품도 속성셋이 없다
+            for e, _ in objs:
+                out[e] = {}
+            return out
+        want: dict = {ent.id(): (e, ent) for e, ent in objs}   # 엔티티 번호 -> (eid, 엔티티)
+        kinds: dict = {}   # 관계 번호 -> _bulk_rel_kind (요소를 가리키는 관계만, 관계마다 한 번)
+        rels: dict = {}    # 요소 번호 -> [관계 번호]
+        for rel in rel_list:
+            rid = None
             for o in rel.RelatedObjects or ():
                 i = o.id()
                 if i in want:
-                    rels.setdefault(i, []).append(rel)
-        for i, e in want.items():
+                    if rid is None:
+                        rid = rel.id()
+                        kinds[rid] = self._bulk_rel_kind(rel)
+                    rels.setdefault(i, []).append(rid)
+        for i, (e, ent) in want.items():
             rs = rels.get(i)
             if rs is None:
                 out[e] = {}
                 continue
-            v = self._simple_pset(rs)
+            v = self._assemble_psets(ent, rs, kinds)
             out[e] = v if v is not None else self.get_psets(e)
         return out
 
+    @staticmethod
+    def _assemble_psets(ent, rs: list, kinds: dict) -> dict | None:
+        """요소 하나의 속성 관계 번호(rs)를 get_psets 와 같은 {속성셋 이름: {속성: 값}} 로 쌓는다. 맡지 않는 모양이면 None."""
+        if len(rs) > 1:
+            have = set(rs)
+            seq = [r for r in (r.id() for r in ent.IsDefinedBy) if r in have]   # IsDefinedBy 순서(get_psets 가 키를 쌓는 순서)
+            if len(have) != len(rs) or len(seq) != len(rs):
+                return None
+            rs = seq
+        res: dict = {}
+        for rid in rs:
+            k = kinds[rid]
+            if k is None:
+                return None
+            if k is _SKIP:
+                continue
+            if k[0] in res:   # 같은 이름의 속성셋 둘: get_psets 는 합친다
+                return None
+            res[k[0]] = k[1]
+        return res
     def materials_bulk(self, eids) -> dict:
         """eids 각각의 get_material 값을 한 번에 구한다: 재료 지정(IfcRelAssociatesMaterial)이 걸린 요소만 get_material 로 읽고
-        나머지는 None 이다(재료가 없다). IFC 에 없는 요소는 None(그래프 입력 로더와 같다). 아무것도 남기지 않는다."""
+        나머지는 None 이다(재료가 없다. 재료 지정이 하나도 없으면 관계를 훑지도 않는다). IFC 에 없는 요소는 None(그래프 입력 로더와 같다). 아무것도 남기지 않는다."""
         ents = self.ents
         out: dict = {}
-        want: dict = {}
+        objs: list = []
+        is_def: dict = {}   # 클래스 이름 -> IfcObjectDefinition 인가(클래스마다 한 번만 묻는다)
         for e in eids:
             ent = ents.get(e)
             if ent is None:
                 out[e] = None
-            elif ent.is_a("IfcObjectDefinition"):
-                want[ent.id()] = e
+                continue
+            c = ent.is_a()
+            flag = is_def.get(c)
+            if flag is None:
+                flag = is_def[c] = ent.is_a("IfcObjectDefinition")
+            if flag:
+                objs.append((e, ent))
             else:
                 out[e] = self.get_material(e)
-        if not want:
+        if not objs:
             return out
+        rel_list = self.f.by_type("IfcRelAssociatesMaterial")
+        if not rel_list:
+            for e, _ in objs:
+                out[e] = None
+            return out
+        want: dict = {ent.id(): e for e, ent in objs}
         assoc: set = set()
-        for rel in self.f.by_type("IfcRelAssociatesMaterial"):
+        for rel in rel_list:
             for o in rel.RelatedObjects or ():
                 i = o.id()
                 if i in want:

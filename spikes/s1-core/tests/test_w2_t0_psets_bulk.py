@@ -114,8 +114,8 @@ def test_1_속성이_있는_요소만_get_psets_로_읽고_흔한_모양은_부�
     calls = count_calls(s.eng)
     ok(s.run("schedule.summary", {"kind": "wall"}))
     ok(s.run("schedule.summary", {"kind": "door"}))
-    # 속성셋이 둘인 문 하나(did(1))만 get_psets 로 읽는다. 속성셋 하나·단일 값 속성뿐인 요소는 바로 만든다
-    assert calls["get_psets"] == 1, calls
+    # 속성셋이 둘인 문(did(1))도 일괄 읽기가 맡는다(W2 일흔여덟 번째 PR, baseline.md 137절: 이전에는 이 문 하나만 get_psets 로 읽었다)
+    assert calls["get_psets"] == 0, calls
     assert calls["get_material"] == 2, calls   # 재료가 걸린 벽 둘만
 
 
