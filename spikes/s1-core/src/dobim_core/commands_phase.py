@@ -207,8 +207,7 @@ class PhaseAdd(A):
 
 
 @command("phase.add", kind="mutation", risk="write", group="project.phases",
-         summary="위상을 목록 맨 뒤에 더한다(before·after 로 지정한 위상 앞·뒤에 끼울 수도 있다). 위상을 처음 더하면 기본 위상(신설)이 첫 위상이 되고 이전에 있던 요소는 모두 첫 위상에 속한다(리모델링이면 phase.rename 으로 첫 위상을 '기존'으로 바꾼다). "
-                 "첫 위상 앞에 끼우면 표시 없는 요소에 지금의 첫 위상 이름을 생성 위상으로 새겨 그림이 그대로이게 한다(응답의 stamped)",
+         summary="위상을 목록 맨 뒤에 더한다(before·after 면 그 앞·뒤에 끼운다: 첫 위상 앞이면 표시 없는 요소에 지금의 첫 위상 이름을 새겨 그림이 그대로). 처음 더하면 기본 위상(신설)이 첫 위상이 되고 이전 요소는 첫 위상에 속한다(리모델링이면 phase.rename 으로 '기존')",
          args=PhaseAdd, since="0.60", examples=[{"name": "철거"}, {"name": "기존", "before": "신설"}])
 def phase_add(ctx, a: PhaseAdd):
     names = _names(ctx)
@@ -253,8 +252,7 @@ class PhaseMove(A):
 
 
 @command("phase.move", kind="mutation", risk="write", group="project.phases",
-         summary="위상의 순서를 바꾼다(before·after·index 중 하나로 위치를 정한다). 요소·뷰·새 요소 기준은 위상 이름을 가리키므로 그대로이고 순서만 바뀐다. 첫 위상이 바뀌면 표시 없는 요소에 지금의 첫 위상 이름을 생성 위상으로 새겨 그림이 그대로이게 한다(stamped). "
-                 "새 순서에서 철거 위상이 생성 위상보다 앞서는 요소가 있으면 기본은 거절하고(PHASE_ORDER) conflicts=clamp 이면 그 요소의 철거 위상을 생성 위상으로 당긴다. 한 트랜잭션이라 실행 취소 한 번에 돌아온다",
+         summary="위상 순서를 바꾼다(before·after·index). 요소·뷰는 이름을 가리켜 그대로이고 첫 위상이 바뀌면 표시 없는 요소에 지금의 첫 위상 이름을 새긴다. 철거가 생성보다 앞서는 요소가 생기면 거절(PHASE_ORDER)하고 conflicts=clamp 면 철거를 생성 위상으로 당긴다",
          args=PhaseMove, since="0.76", examples=[{"name": "철거", "after": "신설"}, {"name": "철거", "index": 0}, {"name": "철거", "before": "신설", "conflicts": "clamp"}])   # 준비: 위상 [신설, 철거](_PH1)
 def phase_move(ctx, a: PhaseMove):
     names = _names(ctx)
@@ -333,8 +331,7 @@ class PhaseDelete(A):
 
 
 @command("phase.delete", kind="mutation", risk="write", group="project.phases",
-         summary="위상을 지운다. 생성·철거 위상으로 쓰는 요소, 쓰는 뷰, 새 요소 기준이 하나라도 있으면 거절한다(PHASE_IN_USE). 첫 위상은 지울 수 없다(속성이 없는 요소가 첫 위상이다). "
-                 "into 로 바로 앞·뒤 이웃 위상을 주면 지우는 위상의 요소·뷰·기준을 그 위상으로 옮기며 합쳐 지운다(첫 위상도 된다). 한 트랜잭션이라 실행 취소 한 번에 돌아온다",
+         summary="위상을 지운다. 쓰는 곳이 있으면 거절(PHASE_IN_USE), 첫 위상은 지울 수 없다. into 에 앞·뒤 이웃을 주면 합쳐 지운다",
          args=PhaseDelete, since="0.60", examples=[{"name": "철거"}, {"name": "철거", "into": "신설"}])
 def phase_delete(ctx, a: PhaseDelete):
     names = _names(ctx)
@@ -484,7 +481,7 @@ class PhaseSet(A):
 
 
 @command("phase.set", kind="mutation", risk="write", group="project.phases",
-         summary="요소의 생성 위상·철거 위상을 정하거나 지운다(clear 는 둘 다 지운다: 위상 속성이 없는 문·창은 호스트 벽의 위상을 따른다). 철거 위상은 생성 위상보다 앞일 수 없다(PHASE_ORDER). 위상 이름은 목록에 있어야 한다(PHASE_UNKNOWN). 속성셋 Phasing 으로 저장되고 IFC 에 실린다. ids 대신 select(종류·레벨·지금의 생성·철거 위상)로 요소를 뽑아 한꺼번에 정할 수 있고, follow_hosted 면 바뀐 벽의 이전 값을 따라 다니던 문·창이 새 벽 값을 따르게 한다",
+         summary="요소의 생성 위상·철거 위상을 정하거나 지운다(clear 는 둘 다 지운다: 위상 속성이 없는 문·창은 호스트 벽의 위상을 따른다). 철거 위상은 생성 위상보다 앞일 수 없다(PHASE_ORDER). 위상 이름은 목록에 있어야 한다(PHASE_UNKNOWN). 속성셋 Phasing 으로 저장되고 IFC 에 실린다. ids 대신 select(종류·레벨·지금의 위상)로 뽑아 한꺼번에 정할 수 있고 follow_hosted 면 벽을 따라 다니던 문·창이 새 벽 값을 따른다",
          args=PhaseSet, since="0.60",
          examples=[{"ids": [F.W1], "created": "신설"}, {"ids": [F.W2, F.D1], "demolished": "신설"}, {"ids": [F.W2], "unset": ["demolished"]}, {"ids": [F.D2], "clear": True},   # 위상 속성이 없는 문 D2 를 지우면 호스트 벽 W3 의 철거 판정을 따른다(응답의 follows, W2 예순여덟 번째 PR)
                    {"select": {"kinds": ["wall"], "created": "신설"}, "created": "철거"}, {"select": {"kinds": ["wall"]}, "demolished": "철거", "follow_hosted": True}])   # 조건 선택·호스트 따르기(W2 일흔여섯 번째 PR, baseline.md 135절)
