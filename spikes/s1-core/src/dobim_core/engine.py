@@ -250,11 +250,9 @@ class _Inputs:
                     mat_miss.append(e)
         ifc = self.eng.ifc
         if len(ps_miss) >= self.ROW_WARM_MIN:
-            for e, v in ifc.psets_bulk(ps_miss).items():
-                g.seed(("pset", e), v)
+            g.seed_many((("pset", e), v) for e, v in ifc.psets_bulk(ps_miss).items())
         if len(mat_miss) >= self.ROW_WARM_MIN:
-            for e, v in ifc.materials_bulk(mat_miss).items():
-                g.seed(("mat", e), v)
+            g.seed_many((("mat", e), v) for e, v in ifc.materials_bulk(mat_miss).items())
 
     def load(self, key):
         st = self.eng.st

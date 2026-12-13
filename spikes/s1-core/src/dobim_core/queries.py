@@ -68,6 +68,12 @@ def plan_level_ok(row) -> bool:
     return row is not None and (row["kind"] == "level" or (row["kind"] == "foreign" and row.get("ifc_class") == "IfcBuildingStorey"))
 
 
+def has_xcuts(g) -> bool:
+    """함께 자르는 벽(also_cuts)이 있는 패밀리 인스턴스가 하나라도 있는가. 없으면 모든 벽의 wall_xcuts 가 빈 값이고 wall_xcut_area 는 (0.0, 0) 이라,
+    일람표 행(wall_row)은 그 두 질의를 벽마다 만들지 않는다(첫 변경 명령의 T0 비용: 벽 하나당 노드 둘). 값은 불리언이라 인스턴스가 늘거나 줄어도 비어 있는지가 바뀔 때만 전파된다."""
+    return bool(xcut_finsts(g))
+
+
 def tied_walls(g):
     """상단 레벨로 구속된 벽 id(24단계). 다른 벽을 편집해도 바뀌지 않는 입력이라 평면이 모든 벽에 의존하지 않는다."""
     return g.input(("tied_walls",))
@@ -1095,11 +1101,12 @@ def door_host(g, d):
 
 def door_world(g, d):
     """문 원점의 세계 좌표. 호스트 축선 기준이므로 벽을 따라간다."""
-    w = g.q(door_host, d)
+    w = door_host(g, d)   # 관계 입력의 첫 값 그대로라 노드를 따로 만들지 않는다(값·무효화가 같다)
     p = el(g, d)["params"]
-    _, elev = g.q(level_info, g.q(wall_level, w))
+    _, elev = g.q(level_info, wall_level(g, w))   # wall_level 은 관계 입력의 첫 값 그대로라 노드를 따로 만들지 않고 입력을 바로 읽는다(값·무효화가 같다)
     off = p["offset"]
-    ai = g.q(wall_arc, w)
+    arcs = arc_walls(g)
+    ai = g.q(wall_arc, w) if arcs and w in arcs else None   # 곡선 벽이 없는 모델은 벽마다 wall_arc 노드를 만들지 않는다(wall_arc 는 곡선 벽만 값이 있다: arc_walls 와 같은 조건)
     if ai is not None:   # 곡선 벽(W2 ARC-04): 호 위 거리 offset 의 점
         x, y = AG.point(ai, off)
         return (x, y, elev + p["sill"])
@@ -1109,7 +1116,7 @@ def door_world(g, d):
 
 def door_status(g, d):
     """조인으로 벽이 줄어 문이 벽 밖으로 나갔는지 표시한다. 조용히 옮기지 않는다."""
-    w = g.q(door_host, d)
+    w = door_host(g, d)   # 관계 입력의 첫 값 그대로라 노드를 따로 만들지 않는다(값·무효화가 같다)
     start, end, _ = g.q(wall_trim, w)
     p = el(g, d)["params"]
     half = p["width"] / 2.0
@@ -1138,32 +1145,32 @@ def _pset_val(g, e, pset, prop):
 
 def door_row(g, d):
     p = el(g, d)["params"]
-    w = g.q(door_host, d)
-    lname, elev = g.q(level_info, g.q(wall_level, w))
+    w = door_host(g, d)   # 관계 입력의 첫 값 그대로라 노드를 따로 만들지 않는다(값·무효화가 같다)
+    lname, elev = g.q(level_info, wall_level(g, w))   # wall_level 은 관계 입력의 첫 값 그대로라 노드를 따로 만들지 않는다(값·무효화가 같다)
     wx, wy, wz = g.q(door_world, d)
+    dc = psets(g, d).get("Pset_DoorCommon", {})   # 속성 입력을 한 번만 읽는다(_pset_val 두 번과 같은 값)
     return (d, p["name"], w, lname, elev, p["width"], p["height"], p["sill"], p["offset"], wx, wy, wz,
-            _pset_val(g, d, "Pset_DoorCommon", "FireRating"),
-            _pset_val(g, d, "Pset_DoorCommon", "IsExternal"),
+            dc.get("FireRating"),
+            dc.get("IsExternal"),
             material(g, d), g.q(door_status, d))
 
 
 def wall_row(g, w):
     p = el(g, w)["params"]
-    lname, elev = g.q(level_info, g.q(wall_level, w))
-    length = g.q(wall_length, w)
+    lname, elev = g.q(level_info, wall_level(g, w))   # wall_level 은 관계 입력의 첫 값 그대로라 노드를 따로 만들지 않는다(값·무효화가 같다)
+    start, end, status = g.q(wall_trim, w)
+    length = end - start   # wall_length 와 같은 값: 이 행은 어차피 wall_trim 에 의존하므로 중간 노드를 만들지 않는다
     gross = length * p["height"]
     height = p["height"]
     if "top_profile" in p:   # 벽 상단 윤곽(21단계): 입면 면적은 윤곽 아래 넓이, 높이 칸은 가장 높은 점(바닥 오프셋 22단계: 벽 바닥에서 잰다)
-        start, end, _ = g.q(wall_trim, w)
         b0 = WT.base(p)
         gross = WT.area(p["top_profile"], start, end) - b0 * (end - start)
         height = WT.zmax(p["top_profile"], start, end) - b0
     opening = 0.0
-    hosted = g.q(wall_hosted, w)
+    hosted = rel_out(g, "hosts", w)   # wall_hosted 와 같은 값(관계 입력 그대로): 중간 노드를 만들지 않는다
     for d in hosted:
         dp = el(g, d)["params"]
         if dp.get("also_cuts"):   # 26단계: 함께 자르는 창은 넘친 부분이 이웃 벽 몫이라 호스트 범위로 자른 넓이만 뺀다(없으면 이전과 같다)
-            start, end, _ = g.q(wall_trim, w)
             box = g.q(finst_box, d)
             ov = _overlap(box, (start, end), _wall_zrange(p)) if box is not None else None
             opening += ov[0] * ov[1] if ov is not None else 0.0
@@ -1176,11 +1183,13 @@ def wall_row(g, w):
             opening += abs(SO.area2(SO.opening_loop(d))) / 2.0
     if "cuts" in p:   # 벽 잘라내기(23단계): 두께를 다 뚫는 상자의 입면 넓이를 뺀다(한쪽 면만 파인 상자는 부피에만 든다). 없으면 행은 그대로
         opening += WC.through_area(g.q(wall_cut_boxes, w), p["thickness"] / 2.0)
-    opening += g.q(wall_xcut_area, w)[0]   # 26단계: 다른 벽의 창이 함께 자르는 개구부(also_cuts). 없으면 0 이라 행은 그대로
+    if g.q(has_xcuts):   # 26단계: 다른 벽의 창이 함께 자르는 개구부(also_cuts). 그런 창이 하나도 없으면 모든 벽에서 0 이라 벽마다 묻지 않는다(행은 그대로)
+        opening += g.q(wall_xcut_area, w)[0]
+    wc = psets(g, w).get("Pset_WallCommon", {})   # 속성 입력을 한 번만 읽는다(_pset_val 두 번과 같은 값)
     return (w, p["name"], lname, elev, length, height, p["thickness"], gross - opening, len(hosted),
-            _pset_val(g, w, "Pset_WallCommon", "FireRating"),
-            _pset_val(g, w, "Pset_WallCommon", "IsExternal"),
-            material(g, w), g.q(wall_trim, w)[2])
+            wc.get("FireRating"),
+            wc.get("IsExternal"),
+            material(g, w), status)
 
 
 ROW_COLUMNS = {
