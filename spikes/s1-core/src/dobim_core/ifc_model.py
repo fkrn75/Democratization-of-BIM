@@ -1106,6 +1106,87 @@ class IfcModel:
             out[name] = {k: plain(v) for k, v in props.items() if k != "id"}
         return out
 
+    def _simple_pset(self, rels: list) -> dict | None:
+        """속성 관계가 하나뿐이고 속성셋이 '이름 있는 단일 값 속성(단위 없음)'만 가진 흔한 모양이면 get_psets 와 같은 값을 바로 만든다.
+        그 밖의 모양(속성셋이 여럿·수량 집합·열거/목록/표 속성·값 없음·이름 겹침·예약 이름·투영이 소유한 속성셋)은 None 이라 호출 쪽이 get_psets 로 읽는다."""
+        if len(rels) != 1:
+            return None
+        ps = rels[0].RelatingPropertyDefinition
+        if ps is None or not ps.is_a("IfcPropertySet"):
+            return None
+        name = ps.Name
+        if not isinstance(name, str) or name == INTENT_PSET:
+            return None
+        props: dict = {}
+        for p in ps.HasProperties or ():
+            if not p.is_a("IfcPropertySingleValue") or p.Unit is not None:
+                return None
+            nv = p.NominalValue
+            pn = p.Name
+            if nv is None or not isinstance(pn, str) or pn == "id" or pn in props:
+                return None
+            props[pn] = plain(nv.wrappedValue)
+        return {name: props} if props else None
+
+    def psets_bulk(self, eids) -> dict:
+        """eids 각각의 get_psets 값을 한 번에 구한다(요소마다 부르지 않는다). 값은 요소마다 get_psets(eid) 와 같고(키 순서까지),
+        IFC 에 없는 요소(ents 에 없음)는 {} 다(그래프 입력 로더와 같다). 속성 관계(IfcRelDefinesByProperties)를 한 번 훑어
+        관계가 걸린 요소만 읽는다: 걸리지 않은 요소는 속성셋이 없다. 걸린 요소도 흔한 모양(_simple_pset)은 바로 만들고 나머지는 get_psets 로 읽는다.
+        캐시가 아니다: 부른 순간의 IFC 를 읽어 값을 돌려줄 뿐 아무것도 남기지 않는다."""
+        ents = self.ents
+        out: dict = {}
+        want: dict = {}   # 엔티티 번호 -> eid
+        for e in eids:
+            ent = ents.get(e)
+            if ent is None:
+                out[e] = {}
+            elif ent.is_a("IfcObject"):   # 요소(제품)의 속성은 속성 관계로만 걸린다. 타입 객체 등은 직접 가진 속성셋이 있어 get_psets 에 맡긴다
+                want[ent.id()] = e
+            else:
+                out[e] = self.get_psets(e)
+        if not want:
+            return out
+        rels: dict = {}
+        for rel in self.f.by_type("IfcRelDefinesByProperties"):
+            for o in rel.RelatedObjects or ():
+                i = o.id()
+                if i in want:
+                    rels.setdefault(i, []).append(rel)
+        for i, e in want.items():
+            rs = rels.get(i)
+            if rs is None:
+                out[e] = {}
+                continue
+            v = self._simple_pset(rs)
+            out[e] = v if v is not None else self.get_psets(e)
+        return out
+
+    def materials_bulk(self, eids) -> dict:
+        """eids 각각의 get_material 값을 한 번에 구한다: 재료 지정(IfcRelAssociatesMaterial)이 걸린 요소만 get_material 로 읽고
+        나머지는 None 이다(재료가 없다). IFC 에 없는 요소는 None(그래프 입력 로더와 같다). 아무것도 남기지 않는다."""
+        ents = self.ents
+        out: dict = {}
+        want: dict = {}
+        for e in eids:
+            ent = ents.get(e)
+            if ent is None:
+                out[e] = None
+            elif ent.is_a("IfcObjectDefinition"):
+                want[ent.id()] = e
+            else:
+                out[e] = self.get_material(e)
+        if not want:
+            return out
+        assoc: set = set()
+        for rel in self.f.by_type("IfcRelAssociatesMaterial"):
+            for o in rel.RelatedObjects or ():
+                i = o.id()
+                if i in want:
+                    assoc.add(i)
+        for i, e in want.items():
+            out[e] = self.get_material(e) if i in assoc else None
+        return out
+
     def prop_map(self, pset: str, props: tuple) -> dict:
         """속성셋 pset 을 가진 요소 -> props 순서대로 속성 값(없으면 None)의 튜플 (W2 예순 번째 PR, 위상 표). 값은 글(IfcLabel·IfcText 등)만 받고 다른 형식은 None 이다.
         요소마다 속성셋을 읽지 않고 속성 관계(IfcRelDefinesByProperties)를 한 번 훑는다: 5만 요소에서도 한 번에 끝난다. 속성셋이 없는 요소는 들어 있지 않다."""
@@ -1125,6 +1206,40 @@ class IfcModel:
                 if gid is not None:
                     out[gid] = tup
         return out
+
+    def phase_marks(self, pset: str = "Phasing") -> dict:
+        """외래 IFC 가 요소마다 실은 위상 정보: 요소 GlobalId -> (생성 위상 이름, 철거 위상 이름) 원문(없으면 None). 속성 관계를 한 번 훑는다(W2 일흔일곱 번째 PR, baseline.md 136절).
+        속성셋 이름·속성 이름은 phase_adopt.norm 으로 견준다(Revit 의 `Phasing`/`Phase Created`·`Phase Demolished`, DoBIM 의 `PhaseCreated`). 글 값(IfcLabel·IfcText 등)만 받는다.
+        같은 요소에 DoBIM 이름과 다른 표기가 함께 있으면 DoBIM 이름이 이기고, 같은 우선순위의 값이 여럿이면 먼저 읽은 것(관계 번호 순)이다. 읽기만 한다."""
+        from dobim_core import phase_adopt as PA
+        from dobim_core import phases as PH
+        want = PA.norm(pset)
+        names = ((PA.KEY_C, PH.P_CREATED), (PA.KEY_D, PH.P_DEMOLISHED))
+        best: dict = {}   # 요소 -> [생성, 철거, 생성이 DoBIM 이름인가, 철거가 DoBIM 이름인가]
+        for rel in self.f.by_type("IfcRelDefinesByProperties"):
+            ps = rel.RelatingPropertyDefinition
+            if ps is None or not ps.is_a("IfcPropertySet") or PA.norm(ps.Name or "") != want:
+                continue
+            vals = [None, None]
+            own = [False, False]
+            for p in ps.HasProperties or ():
+                if not p.is_a("IfcPropertySingleValue") or p.NominalValue is None or not isinstance(p.NominalValue.wrappedValue, str):
+                    continue
+                k = PA.norm(p.Name or "")
+                for i, (key, exact) in enumerate(names):
+                    if k == key and (vals[i] is None or (p.Name == exact and not own[i])):
+                        vals[i], own[i] = p.NominalValue.wrappedValue, p.Name == exact
+            if vals[0] is None and vals[1] is None:
+                continue
+            for o in rel.RelatedObjects or ():
+                gid = getattr(o, "GlobalId", None)
+                if gid is None:
+                    continue
+                cur = best.setdefault(gid, [None, None, False, False])
+                for i in (0, 1):
+                    if vals[i] is not None and (cur[i] is None or (own[i] and not cur[2 + i])):
+                        cur[i], cur[2 + i] = vals[i], own[i]
+        return {g: (v[0], v[1]) for g, v in best.items()}
 
     def get_material(self, eid: str) -> str | None:
         m = ue.get_material(self.ents[eid], should_inherit=False)

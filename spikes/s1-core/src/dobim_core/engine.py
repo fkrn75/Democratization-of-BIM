@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import bisect
 import decimal
+import gc
 import hashlib
 import json
 import secrets
@@ -225,12 +226,42 @@ class State:
 class _Inputs:
     """그래프 입력의 로더. 키별로 불변 값(튜플·행)을 돌려준다."""
 
-    def __init__(self, eng: "Engine"):
+    ROW_WARM_MIN = 64   # 일람표 행 입력을 일괄로 읽을 최소 요소 수. 이보다 적으면 요소마다 읽는 쪽이 빠르다
+
+    def __init__(self, eng: "Engine", graph=None):
         self.eng = eng
+        self.graph = graph   # 증분 그래프(엔진의 것)일 때만 일괄로 읽은 입력을 노드로 심는다. 캐시 없는 기준 그래프(RefGraph)용 로더는 None 이다
+
+    def warm_rows(self, kind: str) -> None:
+        """일람표 행(문·벽)이 읽는 요소별 입력 ("pset", id)·("mat", id) 을 한 번에 읽어 그래프 노드로 심는다(첫 변경 명령의 T0 비용: 요소마다
+        속성셋·재료를 읽던 것을 속성·재료 관계를 한 번 훑는 것으로). 심는 값은 load 가 그 순간 줬을 값과 같고(IfcModel.psets_bulk·materials_bulk),
+        노드가 이미 있는 요소는 건드리지 않는다. 심은 뒤의 갱신은 요소별로 만든 노드와 똑같이 효과(kinds.EFFECTS)가 ("pset", id) 를 touch 해서 맡는다."""
+        g = self.graph
+        if g is None:
+            return
+        st = self.eng.st
+        nodes = g.nodes
+        ps_miss, mat_miss = [], []
+        for b in range(Q.NB):
+            for e in st.bucket.get((kind, b), ()):
+                if ("pset", e) not in nodes:
+                    ps_miss.append(e)
+                if ("mat", e) not in nodes:
+                    mat_miss.append(e)
+        ifc = self.eng.ifc
+        if len(ps_miss) >= self.ROW_WARM_MIN:
+            for e, v in ifc.psets_bulk(ps_miss).items():
+                g.seed(("pset", e), v)
+        if len(mat_miss) >= self.ROW_WARM_MIN:
+            for e, v in ifc.materials_bulk(mat_miss).items():
+                g.seed(("mat", e), v)
 
     def load(self, key):
         st = self.eng.st
         t = key[0]
+        if t == "rowwarm":   # 일람표 행 입력 일괄 읽기 알림(한 번만 읽힌다). 값은 늘 0 이고 바뀌지 않는다: 읽히는 순간에 요소별 입력을 심는 것이 일이다
+            self.warm_rows(key[1])
+            return 0
         if t == "el":
             return st.el.get(key[1])
         if t == "bucket":
@@ -681,7 +712,9 @@ class Engine:
         self._pending: set = set()
         self._defs_cache: dict[str, tuple] = {}   # 뷰·주석 id -> (행 객체, IFC 에 적을 정의 텍스트). 행은 불변이라 같은 객체면 텍스트도 같다
         self._dead_views: set = set()   # 지워진 뷰: 그래프에 남은 그 뷰의 노드를 다음 갱신 때 정리한다
-        self.g = Graph(_Inputs(self))
+        inputs = _Inputs(self)
+        self.g = Graph(inputs)
+        inputs.graph = self.g   # 일괄로 읽은 입력을 이 그래프에 심는다(_Inputs.warm_rows)
 
     # ------------------------------------------------------------ 외래 형상 저장 캐시(ADR-0017)
     def fmesh_prepare(self, *, wait: bool = False) -> str:
@@ -1064,7 +1097,15 @@ class Engine:
     def _t0(self) -> None:
         self._touch_pending()
         if self.eager_t0:
-            self.g.q(Q.t0_state)
+            # T0 상태를 처음 만들 때는 노드 수십만 개를 한꺼번에 만든다. 그 동안 순환 쓰레기 수집기가 새 객체를 계속 훑어
+            # (5만 요소 합성 모델에서 T0 의 약 1/3) 시간을 쓰므로 이 계산 동안만 멈춘다. 값·순서는 그대로고 끝나면 원래 상태로 되돌린다
+            was = gc.isenabled()
+            gc.disable()
+            try:
+                self.g.q(Q.t0_state)
+            finally:
+                if was:
+                    gc.enable()
 
     def read(self, cmd: Command, model) -> tuple[Any, list[str]]:
         """조회 커맨드. 다른 프로세스의 쓰기를 먼저 따라잡고 스냅숏 위에서 계산한다."""
