@@ -58,6 +58,19 @@ class Graph:
             self._stack[-1].append(node)
         return node.value
 
+    def seed(self, key: tuple, value: Any) -> bool:
+        """입력 노드를 값과 함께 미리 만든다(입력 로더가 한 번에 읽어 온 값을 나눠 심는 일괄 읽기용).
+        이미 있는 노드는 건드리지 않고(False), 없으면 input() 이 새 노드를 만드는 것과 똑같이 만든다(True).
+        심은 값은 그 순간의 로더 값이어야 하고, 그 뒤의 갱신은 touch 가 맡는 것도 input() 으로 만든 노드와 같다."""
+        if key in self.nodes:
+            return False
+        node = Node(key)
+        node.value = value
+        node.state = CLEAN
+        node.changed = node.verified = self.clock
+        self.nodes[key] = node
+        return True
+
     def touch(self, key: tuple) -> None:
         """입력이 바뀌었다는 알림. 값이 실제로 달라졌을 때만 역의존을 표시한다."""
         node = self.nodes.get(key)

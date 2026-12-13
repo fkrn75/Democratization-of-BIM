@@ -1195,6 +1195,7 @@ _SORT_IDX = {"door": 3, "wall": 2}  # 정렬 키: (레벨 이름, 이름, id)
 def bucket_rows(g, kind, b):
     """버킷 하나의 일람표 행. id 순서로 고정해 합계의 부동소수 합산 순서도 결정적이다."""
     fn = door_row if kind == "door" else wall_row
+    g.input(("rowwarm", kind))   # 처음 읽을 때 모든 행의 속성셋·재료 입력을 한 번에 읽어 둔다(값은 늘 0. 읽는 일 자체가 일괄 읽기를 일으킨다)
     return tuple(g.q(fn, e) for e in g.q(bucket_ids, kind, b))
 
 

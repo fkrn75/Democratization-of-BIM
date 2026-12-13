@@ -6514,10 +6514,17 @@ class IfcImport(A):
     georef_conversion: int | None = Field(None, ge=1, le=2**31 - 1, description="adopt_georef 가 채택할 IfcMapConversion 번호(STEP 개체 번호: 파일에 여러 개가 있을 때). 생략하면 번호가 가장 작은 것. "
                                                                                "adopt_georef 없이 주면 SCHEMA_INVALID, 없는 번호면 채택하지 않고 경고만 낸다(가져오기는 그대로 끝난다)")
 
+    adopt_phases: bool = Field(False, description="참이면 가져온 뒤 외래 요소의 위상 속성(Revit 의 속성셋 Phasing 의 Phase Created·Phase Demolished)을 DoBIM 위상으로 채택한다: 위상 목록(순서는 생성->철거 제약과 자연 정렬로 정한다)과 요소의 생성·철거 위상. "
+                                                  "이미 위상 목록이 있거나 위상 속성이 없으면 채택하지 않고 경고만 낸다(가져오기는 그대로 끝난다). 기본 false: 끄면 이전과 같다")
+    phase_pset: str | None = Field(None, min_length=1, max_length=64, description="adopt_phases 가 위상 속성을 찾을 속성셋 이름(글자·숫자만 견준다). 생략하면 Phasing. adopt_phases 없이 주면 SCHEMA_INVALID")
+    phase_order: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(None, min_length=1, max_length=20, description="adopt_phases 의 위상 순서(앞이 먼저). 파일에 있는 이름만 쓰고 나머지는 제약·자연 정렬로 뒤에 붙는다. adopt_phases 없이 주면 SCHEMA_INVALID")
+
     @model_validator(mode="after")
     def _georef_conv(self):
         if self.georef_conversion is not None and not self.adopt_georef:
             raise ValueError("georef_conversion 은 adopt_georef 와 함께 줄 때만 뜻이 있다")
+        if (self.phase_pset is not None or self.phase_order is not None) and not self.adopt_phases:
+            raise ValueError("phase_pset·phase_order 는 adopt_phases 와 함께 줄 때만 뜻이 있다")
         return self
 
 
@@ -6539,6 +6546,63 @@ def _adopt_georef_on_import(eng, conversion: int | None = None) -> tuple[dict, l
     if "conversion" in res:   # 어느 IfcMapConversion 에서 채택했는가(IfcMapConversion 이 있을 때만: 위경도만 채택하면 없다)
         info["conversion"] = res["conversion"]
     return info, [w[:240] for w in r["warnings"]]
+
+
+PHASE_SET_CHUNK = 2000   # phase.set ids 상한
+
+
+def _adopt_phases_on_import(eng, pset: str | None, order) -> tuple[dict, list]:
+    """가져온 프로젝트의 외래 위상 속성을 DoBIM 위상으로 채택한다(W2 일흔일곱 번째 PR, baseline.md 136절). 위상 목록과 요소 표시를 기존 명령(phase.rename·phase.add·phase.set)으로
+    한 번의 트랜잭션에 쓴다(되돌리기 한 번). 채택하지 못하면(이미 위상 목록이 있음·위상 속성 없음·실패) 프로젝트는 가져온 그대로 두고 사유를 경고로 돌려준다.
+    반환 = (응답의 phases 항목, 경고 목록)."""
+    from dobim_core import dispatch
+    from dobim_core import phase_adopt as PA
+    from dobim_core import phases as PH
+    src = pset or PA.PSET
+    if PH.row_params(eng.st) is not None:
+        return {"adopted": False, "reason": "already_has_phases"}, ["이미 위상 목록이 있어 외래 위상 속성을 채택하지 않았다"]
+    ok_kinds = PH.phaseable_kinds()
+    marks = {e: m for e, m in eng.ifc.phase_marks(src).items() if e in eng.st.el and eng.st.el[e]["kind"] in ok_kinds}
+    pl = PA.plan(marks, tuple(order or ()))
+    names, stamps, rep = pl["names"], pl["stamps"], pl["report"]
+    if not names:
+        return {"adopted": False, "reason": "no_phase_properties", "pset": src, "invalid": rep["invalid"]}, [f"속성셋 {src} 에서 위상 이름을 찾지 못해 채택하지 않았다"]
+    cmds = []
+    groups: dict = {}
+    for eid, cd in sorted(stamps.items()):
+        groups.setdefault(cd, []).append(eid)
+
+    def add(name, args):
+        cmd = dispatch.get_command(name)
+        cmds.append((cmd, dispatch.parse_args(cmd, args)))
+    if names[0] != PH.DEFAULT:
+        add("phase.rename", {"name": PH.DEFAULT, "new_name": names[0]})
+    for n in names[1:]:
+        add("phase.add", {"name": n})
+    for (c, d), ids in sorted(groups.items(), key=lambda kv: (kv[0][0] or "", kv[0][1] or "")):
+        for i in range(0, len(ids), PHASE_SET_CHUNK):
+            add("phase.set", {"ids": ids[i:i + PHASE_SET_CHUNK], **({"created": c} if c is not None else {}), **({"demolished": d} if d is not None else {})})
+    warns: list = []
+    if cmds:   # 위상이 기본 이름 하나뿐이고 표시할 요소도 없으면 쓸 것이 없다
+        try:
+            r = eng.mutate(cmds)
+        except DobimError as ex:
+            return {"adopted": False, "code": ex.code, "reason": ex.message[:240]}, [f"외래 위상 속성을 채택하지 않았다({ex.code}): {ex.message[:200]}"]
+        except Exception as ex:   # 트랜잭션은 되돌려졌다: 가져온 상태 그대로
+            return {"adopted": False, "code": "INTERNAL", "reason": type(ex).__name__}, [f"외래 위상 속성을 채택하지 못했다({type(ex).__name__})"]
+        warns = [w for w in r["warnings"] if not w.endswith("변경 없음")]
+    if rep["invalid"]:
+        warns.append(f"위상 이름으로 쓸 수 없는 값(빈 글 제외 64자 초과·NUL) {rep['invalid']}개는 없는 것으로 읽었다")
+    if rep["over_limit"]:
+        warns.append(f"위상 이름이 {PH.NAMES_MAX}개를 넘어 정해진 순서의 앞 {PH.NAMES_MAX}개만 썼다(나머지 이름을 가진 값 {rep['over_limit']}개는 읽지 않았다)")
+    if rep["contradiction"]:
+        warns.append(f"철거 위상이 생성 위상보다 앞서는 요소 {rep['contradiction']}개는 철거 값을 읽지 않았다(phase_order 로 순서를 정하면 달라질 수 있다)")
+    if rep["unknown_order"]:
+        warns.append(f"phase_order 의 이름 중 파일에 없는 것은 무시했다: {', '.join(rep['unknown_order'][:5])}")
+    info = {"adopted": True, "pset": src, "names": names, "elements": rep["elements"],
+            "created": sum(1 for c, _d in stamps.values() if c is not None), "demolished": sum(1 for _c, d in stamps.values() if d is not None),
+            "skipped": {"invalid": rep["invalid"], "over_limit": rep["over_limit"], "contradiction": rep["contradiction"]}}
+    return info, warns
 
 
 @command("ifc.import", kind="session", risk="write", group="io", summary="외래 IFC4(IFC2x3 는 올려서, IFC4X3_ADD2 는 낮춰서)를 새 프로젝트로 가져온다: 요소를 authored·foreign·detached 로 분류하고 원본을 외래 기반으로 보존. IFC4X3 전용 개체는 건너뛰고 경고. adopt_georef 로 외래 지리 참조(IfcMapConversion·IfcSite 위경도)를 공유 좌표로 채택",
@@ -6600,14 +6664,17 @@ def ifc_import(env, a: IfcImport):
     eng = Engine.create_imported(dst, data, plan, env.actor, guid=a.guid)
     try:
         georef, gwarn = _adopt_georef_on_import(eng, a.georef_conversion) if a.adopt_georef else (None, [])   # 옵션을 켰을 때만(끄면 응답·프로젝트가 이전과 같다)
+        phases, pwarn = _adopt_phases_on_import(eng, a.phase_pset, a.phase_order) if a.adopt_phases else (None, [])   # 같다(W2 일흔일곱 번째 PR)
         counts = plan.counts()
         shown = [{"id": d["id"], "reasons": d["reasons"][:4]} for d in plan.detached[:20]]
-        warns = [*plan.warnings, *gwarn]
+        warns = [*plan.warnings, *gwarn, *pwarn]
         out = {"path": dst.name, "rev": eng.rev, "project_uuid": eng.project_guid_uuid, "schema": src_schema if converted is not None else plan.schema, "bytes": n_bytes,
                "elements": counts, "skeleton": plan.skeleton, "detached": shown, "detached_total": len(plan.detached),
                "warnings": [w[:240] for w in warns[:20]], "warnings_total": len(warns)}
         if georef is not None:
             out["georef"] = georef
+        if phases is not None:
+            out["phases"] = phases
         return out
     finally:
         eng.close()
