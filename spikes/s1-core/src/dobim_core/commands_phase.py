@@ -2,10 +2,11 @@
 """위상(단계) 기초 커맨드 (W2 예순 번째 PR, 계획표 VIEW-22). 저장 규약·판정은 phases.py, 뷰 그림에 거는 질의는 viewphase.py, 설계는 baseline.md 119절.
 
 - phase.list      프로젝트 위상 목록(번호·이름·그 위상을 생성·철거 위상으로 쓰는 요소 수·뷰 수), 새 요소가 받을 위상, 위상 필터 정의
-- phase.add       위상을 목록 맨 뒤에 더한다
+- phase.add       위상을 목록 맨 뒤에 더한다(before·after 로 끼우기: W2 일흔여섯 번째 PR, baseline.md 135절)
+- phase.move      위상의 순서를 바꾼다(첫 위상이 바뀌면 표시 없는 요소에 지금의 첫 위상 이름을 새긴다. 철거가 생성보다 앞서는 요소는 거절하거나 clamp)
 - phase.rename    위상 이름을 바꾼다(그 이름을 쓰는 요소 속성·뷰·새 요소 기준이 함께 바뀐다)
-- phase.delete    위상을 지운다(쓰는 요소·뷰·기준이 없고 첫 위상이 아닐 때만)
-- phase.set       요소의 생성 위상·철거 위상을 정하거나 지운다(철거 위상은 생성 위상보다 앞일 수 없다)
+- phase.delete    위상을 지운다(쓰는 요소·뷰·기준이 없고 첫 위상이 아닐 때만. into 로 이웃 위상에 합쳐 지울 수도 있다)
+- phase.set       요소의 생성 위상·철거 위상을 정하거나 지운다(철거 위상은 생성 위상보다 앞일 수 없다). ids 대신 select 로 조건 선택, follow_hosted 로 호스트 따르기 정리
 - phase.work.set  새 요소가 생성 위상을 어디서 받을지 정한다(뷰의 위상 / 이름 / 기본 = 마지막 위상)
 - phase.status    뷰 기준으로 요소를 기존·신설·철거·(임시)·미래·이미 철거로 판정한 개수와 요소별 판정(임시 = 같은 위상에서 짓고 헐린 요소, baseline.md 130절)
 - view.phase.set  뷰의 위상과 위상 필터(내장 또는 사용자 필터)를 정한다(위상 설정이 없는 뷰는 이전과 같이 그린다)
@@ -154,23 +155,138 @@ def phase_list(ctx, a: PhaseList):
     return out
 
 
+# ================================================================ 순서 바꾸기·끼우기·합치기의 공용 (W2 일흔여섯 번째 PR, baseline.md 135절)
+LIST_MAX = 200   # 응답에 싣는 요소 id 목록의 길이(넘으면 개수만 알린다)
+
+
+def _stamp_targets(ctx, marks: dict, names: list) -> list:
+    """첫 위상이 바뀔 때 생성 위상을 명시해야 하는 요소: "생성 위상이 없다 = 첫 위상" 규칙(119.2)에서 첫 위상이 달라지면 표시 없는 요소의 위상이 따라 바뀌므로,
+    지금의 첫 위상(names[0])을 이름으로 새겨 두어야 그림이 그대로다. ① 위상 속성셋은 있는데 생성 위상이 없거나 목록에 없는 요소 ② 위상 속성셋이 아예 없는 도면 요소·외래 요소.
+    호스트에 놓였고 자기 속성이 없는 문·창은 호스트를 따르므로(호스트가 표시되면 같은 값을 따른다) 건너뛴다. 읽기는 모두 지금 상태(그래프 질의 아님)다."""
+    ents = ctx.eng.ifc.ents
+    out = {e for e, (c, _d) in marks.items() if c not in names}
+    for kind in PH.phaseable_kinds():
+        for e in ctx.st.by_kind.get(kind, ()):
+            if e not in marks and e in ents and not ctx.rels_in("hosts", e):
+                out.add(e)
+    return sorted(out)
+
+
+def _stamp(ctx, marks: dict, names: list) -> int:
+    """_stamp_targets 의 요소에 현재 첫 위상 이름을 생성 위상으로 새긴다. 새긴 요소 수."""
+    ts = _stamp_targets(ctx, marks, names)
+    for e in ts:
+        ctx.set_prop(e, PH.PSET, PH.P_CREATED, names[0])
+    return len(ts)
+
+
+def _order_conflicts(old: list, new: list, marks: dict) -> list:
+    """새 순서에서 철거 위상이 생성 위상보다 앞서게 되는 요소 [(id, 생성 위상, 철거 위상)](id 순). 생성 위상이 없거나 목록에 없으면 지금의 첫 위상이다(그 요소는 첫 위상이 바뀌면 이름으로 새겨진다)."""
+    out = []
+    for e, (c, d) in marks.items():
+        if d not in new:
+            continue
+        ce = c if c in old else old[0]
+        if new.index(ce) > new.index(d):
+            out.append((e, ce, d))
+    return sorted(out)
+
+
 # ================================================================ phase.add
 class PhaseAdd(A):
-    name: Name = Field(description=f"더할 위상 이름(목록 맨 뒤에 붙는다. 이미 있는 이름은 안 된다. 최대 {PH.NAMES_MAX}개)")
+    forbid_null = True
+    name: Name = Field(description=f"더할 위상 이름(이미 있는 이름은 안 된다. 최대 {PH.NAMES_MAX}개). before·after 를 주지 않으면 목록 맨 뒤에 붙는다")
+    before: Name | None = Field(None, description="이 위상 바로 앞에 끼운다(Revit 위상 대화상자의 Insert Before). 첫 위상 앞에 끼우면 새 위상이 첫 위상이 되고, 표시 없는 요소는 지금의 첫 위상 이름이 새겨진다(그림이 그대로다)")
+    after: Name | None = Field(None, description="이 위상 바로 뒤에 끼운다(Insert After)")
+
+    @model_validator(mode="after")
+    def _ok(self):
+        if self.before is not None and self.after is not None:
+            raise ValueError("before·after 는 함께 줄 수 없다")
+        return self
 
 
 @command("phase.add", kind="mutation", risk="write", group="project.phases",
-         summary="위상을 목록 맨 뒤에 더한다. 위상을 처음 더하면 기본 위상(신설)이 첫 위상이 되고 이전에 있던 요소는 모두 첫 위상에 속한다(리모델링이면 phase.rename 으로 첫 위상을 '기존'으로 바꾼다)",
-         args=PhaseAdd, since="0.60", examples=[{"name": "철거"}])
+         summary="위상을 목록 맨 뒤에 더한다(before·after 로 지정한 위상 앞·뒤에 끼울 수도 있다). 위상을 처음 더하면 기본 위상(신설)이 첫 위상이 되고 이전에 있던 요소는 모두 첫 위상에 속한다(리모델링이면 phase.rename 으로 첫 위상을 '기존'으로 바꾼다). "
+                 "첫 위상 앞에 끼우면 표시 없는 요소에 지금의 첫 위상 이름을 생성 위상으로 새겨 그림이 그대로이게 한다(응답의 stamped)",
+         args=PhaseAdd, since="0.60", examples=[{"name": "철거"}, {"name": "기존", "before": "신설"}])
 def phase_add(ctx, a: PhaseAdd):
     names = _names(ctx)
     if a.name in names:
         raise DobimError("CONSTRAINT", f"이미 있는 위상이다: {a.name}", path="/name")
     if len(names) >= PH.NAMES_MAX:
         raise DobimError("CONSTRAINT", f"위상은 {PH.NAMES_MAX}개까지다", path="/name")
+    pos = len(names)
+    for key, off in (("before", 0), ("after", 1)):
+        ref = getattr(a, key)
+        if ref is not None:
+            if ref not in names:
+                raise _unknown(ref, names, f"/{key}")
+            pos = names.index(ref) + off
+    new = names[:pos] + [a.name] + names[pos:]
+    stamped = _stamp(ctx, _marks(ctx), names) if pos == 0 else 0   # 새 위상이 첫 위상이 되면 표시 없는 요소의 소속(= 첫 위상)이 바뀌는 것을 막는다
     p = PH.row_params(ctx.st) or {}
-    _put_list(ctx, names + [a.name], p.get("work_view"), p.get("work_phase"))
-    return {"name": a.name, "index": len(names), "phases": names + [a.name]}
+    _put_list(ctx, new, p.get("work_view"), p.get("work_phase"))
+    out = {"name": a.name, "index": pos, "phases": new}
+    if stamped:   # 첫 위상 앞에 끼워 요소에 생성 위상을 새긴 때만 나오는 키(그 밖의 응답은 이전과 같다)
+        out["stamped"] = stamped
+    return out
+
+
+# ================================================================ phase.move (W2 일흔여섯 번째 PR, baseline.md 135절)
+class PhaseMove(A):
+    forbid_null = True
+    name: Name = Field(description="옮길 위상 이름")
+    before: Name | None = Field(None, description="이 위상 바로 앞으로 옮긴다")
+    after: Name | None = Field(None, description="이 위상 바로 뒤로 옮긴다")
+    index: int | None = Field(None, ge=0, lt=PH.NAMES_MAX, description="옮긴 뒤의 번호(0 이 첫 위상). 목록 길이보다 크면 CONSTRAINT")
+    conflicts: Literal["reject", "clamp"] = Field("reject", description="새 순서에서 철거 위상이 생성 위상보다 앞서게 되는 요소의 처리. reject(기본) = 거절하고 아무것도 바꾸지 않는다(PHASE_ORDER, 표본을 알린다). "
+                                                                          "clamp = 그 요소의 철거 위상을 생성 위상으로 당긴다(같은 위상에서 짓고 헐리는 임시 요소가 된다: Revit 에서 위상을 합칠 때 같아지는 것과 같다)")
+
+    @model_validator(mode="after")
+    def _ok(self):
+        if sum(x is not None for x in (self.before, self.after, self.index)) != 1:
+            raise ValueError("before·after·index 중 정확히 하나만 준다")
+        if self.name in (self.before, self.after):
+            raise ValueError("자기 자신을 기준으로 옮길 수 없다")
+        return self
+
+
+@command("phase.move", kind="mutation", risk="write", group="project.phases",
+         summary="위상의 순서를 바꾼다(before·after·index 중 하나로 위치를 정한다). 요소·뷰·새 요소 기준은 위상 이름을 가리키므로 그대로이고 순서만 바뀐다. 첫 위상이 바뀌면 표시 없는 요소에 지금의 첫 위상 이름을 생성 위상으로 새겨 그림이 그대로이게 한다(stamped). "
+                 "새 순서에서 철거 위상이 생성 위상보다 앞서는 요소가 있으면 기본은 거절하고(PHASE_ORDER) conflicts=clamp 이면 그 요소의 철거 위상을 생성 위상으로 당긴다. 한 트랜잭션이라 실행 취소 한 번에 돌아온다",
+         args=PhaseMove, since="0.76", examples=[{"name": "철거", "after": "신설"}, {"name": "철거", "index": 0}, {"name": "철거", "before": "신설", "conflicts": "clamp"}])   # 준비: 위상 [신설, 철거](_PH1)
+def phase_move(ctx, a: PhaseMove):
+    names = _names(ctx)
+    for key, v in (("name", a.name), ("before", a.before), ("after", a.after)):
+        if v is not None and v not in names:
+            raise _unknown(v, names, f"/{key}")
+    rest = [n for n in names if n != a.name]
+    if a.index is not None:
+        if a.index >= len(names):
+            raise DobimError("CONSTRAINT", f"번호가 위상 개수({len(names)})를 넘는다: {a.index}", path="/index", hint="0 부터 개수-1 까지")
+        pos = a.index
+    else:
+        pos = rest.index(a.before if a.before is not None else a.after) + (0 if a.before is not None else 1)
+    new = rest[:pos] + [a.name] + rest[pos:]
+    if new == names:
+        return {"changed": False, "moved": a.name, "from": names.index(a.name), "index": pos, "phases": names, "stamped": 0, "conflicts": 0}
+    marks = _marks(ctx)
+    bad = _order_conflicts(names, new, marks)
+    if bad and a.conflicts == "reject":
+        raise DobimError("PHASE_ORDER", f"순서를 바꾸면 철거 위상이 생성 위상보다 앞서는 요소가 {len(bad)}개 생긴다(예: {bad[0][0]}: 생성 {bad[0][1]}, 철거 {bad[0][2]})", path="/name",
+                         hint="conflicts=clamp 로 그 요소의 철거 위상을 생성 위상으로 당기거나, phase.set 으로 그 요소의 위상을 먼저 고치세요",
+                         details={"phase": a.name, "conflicts": len(bad), "sample": [{"element": e, "created": c, "demolished": d} for e, c, d in bad[:SAMPLE_MAX]], "phases": new})
+    stamped = _stamp(ctx, marks, names) if new[0] != names[0] else 0   # 첫 위상이 바뀌면 표시 없는 요소가 따라 옮겨 가지 않게 이름을 새긴다
+    for e, c, _d in bad:   # clamp: 철거 위상을 생성 위상으로(같은 위상에서 짓고 헐리는 임시 요소가 된다)
+        ctx.set_prop(e, PH.PSET, PH.P_CREATED, c)
+        ctx.set_prop(e, PH.PSET, PH.P_DEMOLISHED, c)
+    p = PH.row_params(ctx.st) or {}
+    _put_list(ctx, new, p.get("work_view"), p.get("work_phase"))
+    out = {"changed": True, "moved": a.name, "from": names.index(a.name), "index": pos, "phases": new, "stamped": stamped, "conflicts": len(bad)}
+    if bad:
+        out["clamped"] = [e for e, _c, _d in bad[:LIST_MAX]]
+    return out
 
 
 # ================================================================ phase.rename
@@ -210,16 +326,22 @@ def phase_rename(ctx, a: PhaseRename):
 
 # ================================================================ phase.delete
 class PhaseDelete(A):
+    forbid_null = True
     name: Name = Field(description="지울 위상 이름")
+    into: Name | None = Field(None, description="합칠 이웃 위상(바로 앞 또는 바로 뒤 위상만, Revit 의 Combine with Previous/Next). 주면 지우는 위상을 쓰던 요소의 생성·철거 위상·뷰(템플릿 포함)·새 요소 기준이 이 위상으로 옮겨진 뒤 지워진다. "
+                                              "첫 위상도 바로 뒤 위상으로 합쳐 지울 수 있다(표시 없는 요소는 새 첫 위상에 속한다). 합친 위상에서 짓고 헐리던 요소는 임시 요소가 된다. 이웃이 아니면 CONSTRAINT")
 
 
 @command("phase.delete", kind="mutation", risk="write", group="project.phases",
-         summary="위상을 지운다. 생성·철거 위상으로 쓰는 요소, 쓰는 뷰, 새 요소 기준이 하나라도 있으면 거절한다(PHASE_IN_USE). 첫 위상은 지울 수 없다(속성이 없는 요소가 첫 위상이다)",
-         args=PhaseDelete, since="0.60", examples=[{"name": "철거"}])
+         summary="위상을 지운다. 생성·철거 위상으로 쓰는 요소, 쓰는 뷰, 새 요소 기준이 하나라도 있으면 거절한다(PHASE_IN_USE). 첫 위상은 지울 수 없다(속성이 없는 요소가 첫 위상이다). "
+                 "into 로 바로 앞·뒤 이웃 위상을 주면 지우는 위상의 요소·뷰·기준을 그 위상으로 옮기며 합쳐 지운다(첫 위상도 된다). 한 트랜잭션이라 실행 취소 한 번에 돌아온다",
+         args=PhaseDelete, since="0.60", examples=[{"name": "철거"}, {"name": "철거", "into": "신설"}])
 def phase_delete(ctx, a: PhaseDelete):
     names = _names(ctx)
     if a.name not in names:
         raise _unknown(a.name, names, "/name")
+    if a.into is not None:
+        return _merge_delete(ctx, a, names)
     if names.index(a.name) == 0:
         raise DobimError("PHASE_IN_USE", f"첫 위상은 지울 수 없다: {a.name}(위상 속성이 없는 요소가 모두 첫 위상에 속한다)", path="/name",
                          hint="이름을 바꾸려면 phase.rename 을 쓴다", details={"phase": a.name, "first": True})
@@ -237,10 +359,110 @@ def phase_delete(ctx, a: PhaseDelete):
     return {"deleted": a.name, "phases": rest}
 
 
+def _merge_delete(ctx, a: PhaseDelete, names: list):
+    """phase.delete into: 위상 a.name 을 바로 앞·뒤 이웃 a.into 로 합쳐 지운다(W2 일흔여섯 번째 PR, baseline.md 135절). 이웃으로만 합치는 이유: 이웃으로 옮기는 사상은 순서를 지키므로
+    (c <= d 이던 쌍이 c' <= d') 철거 위상이 생성 위상보다 앞서는 요소가 생기지 않는다(먼 위상으로 합치면 그 사이 위상에 철거되는 요소가 모순이 된다)."""
+    if a.into not in names:
+        raise _unknown(a.into, names, "/into")
+    i, j = names.index(a.name), names.index(a.into)
+    if abs(i - j) != 1:
+        raise DobimError("CONSTRAINT", f"합칠 위상은 바로 앞·뒤 이웃이어야 한다: {a.name} 의 이웃은 {[names[k] for k in (i - 1, i + 1) if 0 <= k < len(names)]}", path="/into",
+                         hint="먼 위상으로 합치려면 phase.move 로 이웃이 되게 옮긴 뒤 합친다", details={"phase": a.name, "into": a.into, "neighbors": [names[k] for k in (i - 1, i + 1) if 0 <= k < len(names)]})
+    use = _usage(ctx, a.name)
+    marks = _marks(ctx)
+    rest = [n for n in names if n != a.name]
+
+    def mp(nm):   # 합친 뒤의 이름: 지우는 위상은 이웃으로
+        return a.into if nm == a.name else nm
+    temp = 0   # 합친 뒤 같은 위상에서 짓고 헐리게 된 요소(합치기 전에는 아니었다). 생성 위상이 없거나 목록에 없으면 첫 위상(phases.status 와 같은 규칙), 철거가 없거나 목록에 없으면 철거 없음
+    for _e, (c, d) in marks.items():
+        if d not in names:
+            continue
+        ce = c if c in names else names[0]
+        temp += names.index(ce) != names.index(d) and rest.index(mp(ce)) == rest.index(mp(d))
+    p = PH.row_params(ctx.st) or {}
+    wp = a.into if p.get("work_phase") == a.name else p.get("work_phase")
+    _put_list(ctx, rest, p.get("work_view"), wp)
+    for eid in use["created"]:
+        ctx.set_prop(eid, PH.PSET, PH.P_CREATED, a.into)
+    for eid in use["demolished"]:
+        ctx.set_prop(eid, PH.PSET, PH.P_DEMOLISHED, a.into)
+    for v in use["views"] + use["templates"]:
+        r = ctx.st.el[v]
+        ctx.put_el(v, dict(r, params={**r["params"], "phase": a.into}))
+    return {"deleted": a.name, "phases": rest, "merged_into": a.into,
+            "moved": {"created": len(use["created"]), "demolished": len(use["demolished"]), "views": len(use["views"]), "templates": len(use["templates"]), "work": use["work"]},
+            "temporary": temp}
+
+
 # ================================================================ phase.set
+def _levels_of(ctx, eid: str, hosts: list) -> list:
+    """요소가 놓인 레벨 id: 요소 행의 level(패밀리 인스턴스 등)이나 레벨 관계(on_level), 호스트에 놓인 문·창은 호스트 벽의 레벨."""
+    lv = ctx.st.el[eid]["params"].get("level")
+    if isinstance(lv, str):
+        return [lv]
+    out = ctx.rels_out("on_level", eid)
+    if not out and hosts:
+        out = ctx.rels_out("on_level", hosts[0])
+    return out
+
+
+def _select_targets(ctx, sel, names: list, marks: dict) -> list:
+    """phase.set select 가 뽑는 요소 id(정렬). 위상을 가질 수 있는 종류(phases.phaseable_kinds)의 IFC 요소 중 조건을 모두 만족하는 것. 지금의 위상은 자기 속성(marks)만 본다:
+    생성 위상이 없거나 목록에 없으면 첫 위상이다. 속성이 없고 호스트에 놓인 문·창은 호스트를 따르므로 뽑지 않는다."""
+    ok_kinds = PH.phaseable_kinds()
+    if sel.kinds is not None:
+        bad = [k for k in sel.kinds if k not in ok_kinds]
+        if bad:
+            raise DobimError("CONSTRAINT", f"위상을 가질 수 없는 종류다: {bad}", path="/select/kinds", hint="도면이 그리는 모델 요소(벽·문·슬래브·계단·지붕·패밀리 인스턴스·외래 요소 등)만 위상을 가진다")
+    for key, v in (("created", sel.created), ("demolished", sel.demolished)):
+        if v is not None and v not in names:
+            raise _unknown(v, names, f"/select/{key}")
+    if sel.level is not None:
+        ctx.row(sel.level, "level")
+    kinds = set(sel.kinds) if sel.kinds is not None else ok_kinds
+    ents = ctx.eng.ifc.ents
+    out = []
+    for kind in kinds:
+        for e in ctx.st.by_kind.get(kind, ()):
+            if e not in ents:
+                continue
+            m = marks.get(e)
+            hosts = ctx.rels_in("hosts", e)
+            if m is None and hosts:
+                continue   # 속성이 없는 문·창은 호스트를 따른다
+            c, d = m if m is not None else (None, None)
+            if sel.created is not None and (c if c in names else names[0]) != sel.created:
+                continue
+            if sel.demolished is not None and d != sel.demolished:
+                continue
+            if sel.level is not None and sel.level not in _levels_of(ctx, e, hosts):
+                continue
+            out.append(e)
+    return sorted(out)
+
+
+class PhaseSelect(A):
+    """phase.set 의 선택 조건(W2 일흔여섯 번째 PR, baseline.md 135절): 여러 조건을 모두 만족하는 요소. 위상 속성이 없고 호스트에 놓인 문·창은 호스트를 따르므로 뽑지 않는다(호스트를 바꾸면 따라온다)."""
+    forbid_null = True
+    kinds: list[Annotated[str, Field(min_length=1, max_length=40)]] | None = Field(None, min_length=1, max_length=40, description="요소 종류(wall·slab·door·finst·foreign …: 위상을 가질 수 있는 종류만)")
+    level: Id | None = Field(None, description="이 레벨의 요소(요소의 level, 호스트에 놓인 문·창은 호스트 벽의 level)")
+    created: Name | None = Field(None, description="지금 생성 위상이 이 위상인 요소(생성 위상이 없으면 첫 위상)")
+    demolished: Name | None = Field(None, description="지금 철거 위상이 이 위상인 요소")
+
+    @model_validator(mode="after")
+    def _ok(self):
+        if self.kinds is None and self.level is None and self.created is None and self.demolished is None:
+            raise ValueError("선택 조건이 하나도 없다(kinds·level·created·demolished 중 하나 이상)")
+        return self
+
+
 class PhaseSet(A):
     forbid_null = True
-    ids: list[Id] = Field(min_length=1, max_length=2000, description="위상을 정할 요소 id(도면이 그리는 모델 요소·외래 요소)")
+    ids: list[Id] | None = Field(None, min_length=1, max_length=2000, description="위상을 정할 요소 id(도면이 그리는 모델 요소·외래 요소). select 와 함께 줄 수 없다")
+    select: PhaseSelect | None = Field(None, description="ids 대신 조건으로 요소를 뽑아 한꺼번에 정한다(종류·레벨·지금의 생성·철거 위상). ids 와 함께 줄 수 없다. 응답의 matched 가 뽑힌 요소 수이고 changed 는 앞 200개만 싣는다")
+    follow_hosted: bool = Field(False, description="참이면 바뀐 호스트 벽에 놓인 문·창 중 자기 위상 속성이 벽의 이전 값과 같은 것(따로 정하지 않고 벽을 따라 다니던 것)의 속성을 지워 새 벽 값을 따르게 한다. "
+                                                  "벽의 이전 값과 다른 속성은 건드리지 않고 알린다(hosted.kept). 같은 요청에서 직접 바뀌는 문·창은 대상이 아니다")
     created: Name | None = Field(None, description="생성 위상(그 요소를 짓는 위상). 생략하면 그대로")
     demolished: Name | None = Field(None, description="철거 위상(그 요소를 헐어내는 위상: 이 위상의 뷰에서 철거로 보이고 다음 위상부터 사라진다). 생성 위상과 같거나 뒤여야 한다. 생략하면 그대로")
     unset: list[Literal["created", "demolished"]] = Field(default_factory=list, max_length=2,
@@ -250,6 +472,8 @@ class PhaseSet(A):
 
     @model_validator(mode="after")
     def _ok(self):
+        if (self.ids is None) == (self.select is None):
+            raise ValueError("ids·select 중 정확히 하나만 준다")
         if self.clear and (self.created is not None or self.demolished is not None or self.unset):
             raise ValueError("clear 는 created·demolished·unset 과 함께 줄 수 없다")
         if not self.clear and self.created is None and self.demolished is None and not self.unset:
@@ -260,9 +484,10 @@ class PhaseSet(A):
 
 
 @command("phase.set", kind="mutation", risk="write", group="project.phases",
-         summary="요소의 생성 위상·철거 위상을 정하거나 지운다(clear 는 둘 다 지운다: 위상 속성이 없는 문·창은 호스트 벽의 위상을 따른다). 철거 위상은 생성 위상보다 앞일 수 없다(PHASE_ORDER). 위상 이름은 목록에 있어야 한다(PHASE_UNKNOWN). 속성셋 Phasing 으로 저장되고 IFC 에 실린다",
+         summary="요소의 생성 위상·철거 위상을 정하거나 지운다(clear 는 둘 다 지운다: 위상 속성이 없는 문·창은 호스트 벽의 위상을 따른다). 철거 위상은 생성 위상보다 앞일 수 없다(PHASE_ORDER). 위상 이름은 목록에 있어야 한다(PHASE_UNKNOWN). 속성셋 Phasing 으로 저장되고 IFC 에 실린다. ids 대신 select(종류·레벨·지금의 생성·철거 위상)로 요소를 뽑아 한꺼번에 정할 수 있고, follow_hosted 면 바뀐 벽의 이전 값을 따라 다니던 문·창이 새 벽 값을 따르게 한다",
          args=PhaseSet, since="0.60",
-         examples=[{"ids": [F.W1], "created": "신설"}, {"ids": [F.W2, F.D1], "demolished": "신설"}, {"ids": [F.W2], "unset": ["demolished"]}, {"ids": [F.D2], "clear": True}])   # 마지막: 위상 속성이 없는 문 D2 를 지우면 호스트 벽 W3 의 철거 판정을 따른다(응답의 follows, W2 예순여덟 번째 PR)
+         examples=[{"ids": [F.W1], "created": "신설"}, {"ids": [F.W2, F.D1], "demolished": "신설"}, {"ids": [F.W2], "unset": ["demolished"]}, {"ids": [F.D2], "clear": True},   # 위상 속성이 없는 문 D2 를 지우면 호스트 벽 W3 의 철거 판정을 따른다(응답의 follows, W2 예순여덟 번째 PR)
+                   {"select": {"kinds": ["wall"], "created": "신설"}, "created": "철거"}, {"select": {"kinds": ["wall"]}, "demolished": "철거", "follow_hosted": True}])   # 조건 선택·호스트 따르기(W2 일흔여섯 번째 PR, baseline.md 135절)
 def phase_set(ctx, a: PhaseSet):
     names = _names(ctx)
     for key, v in (("created", a.created), ("demolished", a.demolished)):
@@ -270,9 +495,15 @@ def phase_set(ctx, a: PhaseSet):
             raise _unknown(v, names, f"/{key}")
     changed, same = [], 0
     unset = ("created", "demolished") if a.clear else a.unset   # clear 는 두 속성을 모두 지운다
-    for eid in dict.fromkeys(a.ids):
-        _phaseable(ctx, eid)
-        cur = ctx.psets(eid).get(PH.PSET, {})
+    marks = _marks(ctx) if a.select is not None or a.follow_hosted else None   # 선택·호스트 따르기는 속성 표를 한 번 읽어 쓴다(요소마다 속성셋을 읽지 않는다)
+    targets = _select_targets(ctx, a.select, names, marks) if a.select is not None else list(dict.fromkeys(a.ids))
+    old_pair = {}   # follow_hosted: 바뀌기 전 호스트 벽의 (생성, 철거)
+    for eid in targets:
+        if a.select is None:
+            _phaseable(ctx, eid)
+        cur = ({PH.P_CREATED: marks.get(eid, (None, None))[0], PH.P_DEMOLISHED: marks.get(eid, (None, None))[1]} if marks is not None else ctx.psets(eid).get(PH.PSET, {}))
+        if a.follow_hosted and ctx.st.el[eid]["kind"] == "wall":
+            old_pair[eid] = (cur.get(PH.P_CREATED), cur.get(PH.P_DEMOLISHED))
         c = cur.get(PH.P_CREATED) if "created" not in unset else None
         d = cur.get(PH.P_DEMOLISHED) if "demolished" not in unset else None
         c = a.created if a.created is not None else c
@@ -290,10 +521,29 @@ def phase_set(ctx, a: PhaseSet):
             changed.append(eid)
         else:
             same += 1
-    out = {"changed": changed, "unchanged": same}
+    out = {"changed": changed if a.select is None else changed[:LIST_MAX], "unchanged": same}
+    if a.select is not None:   # 조건 선택일 때만 나오는 키: 뽑힌 요소 수와 바뀐 요소 수(changed 는 앞 200개만 싣는다)
+        out["matched"], out["changed_count"] = len(targets), len(changed)
+    if a.follow_hosted:   # 벽이 바뀌었으니 벽을 따라 다니던 문·창(자기 값 = 벽의 이전 값)이 새 값을 따르게 한다. 같은 요청에서 직접 바뀐 것은 대상이 아니다
+        tset = set(targets)
+        cleared, kept = [], []
+        for w, old in old_pair.items():
+            for d in sorted(ctx.rels_out("hosts", w)):
+                if d in tset:
+                    continue
+                own = _prop_pair(ctx, d, PH.PSET, PH.P_CREATED, PH.P_DEMOLISHED)
+                if own == (None, None):
+                    continue   # 이미 호스트를 따른다
+                if own == old:
+                    ctx.set_prop(d, PH.PSET, PH.P_CREATED, None)
+                    ctx.set_prop(d, PH.PSET, PH.P_DEMOLISHED, None)
+                    cleared.append(d)
+                else:
+                    kept.append({"id": d, "host": w, "own": {"created": own[0], "demolished": own[1]}, "host_before": {"created": old[0], "demolished": old[1]}})
+        out["hosted"] = {"cleared": cleared[:LIST_MAX], "cleared_count": len(cleared), "kept_count": len(kept), "kept": kept[:FOLLOW_KEPT_MAX]}
     if unset:   # 속성을 지운 요소 중 지금 호스트 벽의 위상을 따르는 문·창(W2 예순여덟 번째 PR). 따르는 것이 없으면 키를 두지 않는다(이전 응답과 같다)
         fol = {}
-        for eid in dict.fromkeys(a.ids):
+        for eid in targets:
             h = PH.follows_host(ctx, eid, PH.PSET)
             if h is not None:
                 fol[eid] = h
