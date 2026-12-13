@@ -9,7 +9,9 @@ model.validate 는 IFC 투영의 유효성을, annot.check 는 주석을 본다.
   off_level    바닥이 위 레벨 높이 이상이거나 벽 전체가 자기 레벨 아래에 있는 벽(다른 층에 놓인 셈)
   space_open   공간 경계 변 가운데 같은 레벨 벽(축선에서 두께/2 + tol 안, 평행)이 덮지 않는 구간이 tol 보다 긴 것
   space_unenclosed  벽에서 만든 공간(space.from_walls)의 기준점이 현재 닫힌 벽 영역에 들지 않는 것(W2 일흔네 번째 PR, baseline.md 133절: 닫히지 않음)
-  space_redundant   같은 위상·옵션에서 같은 영역을 둘 이상의 공간이 차지한 묶음(중복). 둘 다 벽에서 만든 공간이 있는 프로젝트에서만 기본으로 본다
+  space_redundant   같은 위상·옵션에서 같은 영역을 둘 이상의 공간이 차지한 묶음(중복). 실 일람표·면적 평면(rooms)은 이 묶음의 면적을 한 번만 센다(W2 일흔다섯 번째 PR, baseline.md 134절)
+  space_stale       벽에서 만든 공간의 저장된 경계가 현재 벽·위상·옵션으로 다시 계산한 경계와 다른 것(W2 일흔다섯 번째 PR: 낡음, space.rebound 가 바꿀 공간). 편집마다 다시 계산하지 않고 점검할 때만 본다
+                    (space_unenclosed·space_redundant·space_stale 은 벽에서 만든 공간이 있는 프로젝트에서만 기본으로 본다)
 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -27,9 +29,9 @@ from dobim_core.commands import OPTIONS_DESC, A, Id, OptionsArg, command
 from dobim_core.errors import DobimError
 
 CHECKS = ("short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open")   # 기본 점검 여섯 가지(이전과 같다)
-SPACE_CHECKS = ("space_unenclosed", "space_redundant")   # W2 일흔네 번째 PR: 벽에서 만든 공간(src_walls)이 있는 프로젝트에서만 기본 점검에 든다(없으면 응답이 이전과 같다). checks 로 고르면 늘 본다
+SPACE_CHECKS = ("space_unenclosed", "space_redundant", "space_stale")   # W2 일흔네 번째 PR(unenclosed·redundant)·일흔다섯 번째 PR(stale): 벽에서 만든 공간(src_walls)이 있는 프로젝트에서만 기본 점검에 든다(없으면 응답이 이전과 같다). checks 로 고르면 늘 본다
 ALL_CHECKS = CHECKS + SPACE_CHECKS
-Check = Literal["short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open", "space_unenclosed", "space_redundant"]
+Check = Literal["short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open", "space_unenclosed", "space_redundant", "space_stale"]
 DUP_KINDS = ("wall", "slab", "door", "space", "stair", "railing", "roof", "solid", "finst")   # 중복을 보는 형상 요소
 LEVEL_KINDS = ("wall", "slab", "stair", "space", "railing", "roof", "solid")                # 레벨 관계가 꼭 있어야 하는 요소
 ANG_TOL = 0.5 * pi / 180.0      # 평행 판정 각(0.5도)
@@ -38,7 +40,7 @@ MSG_CHARS = 120
 
 
 class ModelCheck(A):
-    checks: list[Check] | None = Field(None, min_length=1, max_length=len(ALL_CHECKS), description="볼 항목(생략하면 기본 항목: 벽에서 만든 공간이 있는 프로젝트는 전부, 없으면 앞의 여섯 가지. space_unenclosed·space_redundant 는 고르면 늘 본다)")
+    checks: list[Check] | None = Field(None, min_length=1, max_length=len(ALL_CHECKS), description="볼 항목(생략하면 기본 항목: 벽에서 만든 공간이 있는 프로젝트는 전부, 없으면 앞의 여섯 가지. space_unenclosed·space_redundant·space_stale 은 고르면 늘 본다)")
     level: Id | None = Field(None, description="이 레벨의 요소만 본다")
     tol: float = Field(10.0, ge=0.1, le=1000.0, description="길이 허용치 mm(짧은 벽·겹침·열린 경계)")
     options: OptionsArg | None = Field(None, description="디자인 옵션 기준(W2 예순여섯 번째 PR). " + OPTIONS_DESC + ". 이 구성에 있는 요소만 본다. "
@@ -235,13 +237,28 @@ def _space_open(ctx, spaces, walls, tol, conflict=None):
     return out
 
 
-def _space_unenclosed(ctx, spaces):
-    """벽에서 만든 공간(출처 표식 + 기준점이 자기 경계 안)의 기준점이 현재 벽(그 공간의 위상·옵션 기준)이 닫는 영역에 드는가. 닫는 영역이 없으면 닫히지 않음."""
+def _src_analysis(ctx, spaces, memo, full):
+    """벽에서 만든 공간(출처 표식 + 기준점이 자기 경계 안)의 현재 벽 분석 {id: 결과}(commands_spacebound.analyze). full 이면 새 경계까지 구하고(space_stale), 아니면 기준점이 닫힌 영역에 드는지만 본다.
+    한 점검에서 두 항목이 함께 쓰므로 한 번만 돌린다(memo)."""
     from dobim_core import commands_spacebound as CSB
-    st = ctx.st
-    sids = [s for s in spaces if st.el[s]["origin"] == "authored" and CSB.src_of(st.el[s]) is not None]
-    res = CSB.analyze(ctx, ctx.g, sids, shapes=False) if sids else {}
+    if "res" not in memo:
+        st = ctx.st
+        sids = [s for s in spaces if st.el[s]["origin"] == "authored" and CSB.src_of(st.el[s]) is not None]
+        memo["res"] = CSB.analyze(ctx, ctx.g, sids, shapes=full) if sids else {}
+    return memo["res"]
+
+
+def _space_unenclosed(ctx, spaces, memo, full):
+    """벽에서 만든 공간(출처 표식 + 기준점이 자기 경계 안)의 기준점이 현재 벽(그 공간의 위상·옵션 기준)이 닫는 영역에 드는가. 닫는 영역이 없으면 닫히지 않음."""
+    res = _src_analysis(ctx, spaces, memo, full)
     return [([s], "벽에서 만든 공간의 기준점이 닫힌 벽 영역에 없다(벽이 열렸거나 지워졌다)") for s, r in res.items() if r["status"] == "not_enclosed"]
+
+
+def _space_stale(ctx, spaces, memo, full):
+    """낡음(W2 일흔다섯 번째 PR, baseline.md 134절): 벽에서 만든 공간의 저장된 경계가 현재 벽·섬 기둥과 그 공간의 위상·옵션으로 다시 계산한 경계와 다르다(space.rebound 가 바꿀 공간).
+    닫히지 않은 공간(space_unenclosed)과 새 경계가 올바르지 않은 공간은 낡음으로 세지 않는다. 편집마다 다시 계산하지 않고 점검할 때만 계산한다."""
+    res = _src_analysis(ctx, spaces, memo, full)
+    return [([s], f"저장된 경계가 현재 벽 기준 경계와 다르다(면적 {r['before']:.2f} -> {r['after']:.2f} ㎡): space.rebound 로 갱신") for s, r in res.items() if r["status"] == "changed"]
 
 
 def _space_redundant(ctx, spaces):
@@ -283,6 +300,8 @@ def model_check(ctx, a: ModelCheck):
             ids = [e for e in ids if _lv(ctx, e) == a.level or (k == "door" and any(_lv(ctx, h) == a.level for h in ctx.rels_in("hosts", e)))]
         kinds_ids[k] = ids
     walls = kinds_ids["wall"]
+    memo: dict = {}   # 닫히지 않음·낡음이 함께 쓰는 벽 분석(한 번만)
+    full = "space_stale" in want
     found = {
         "short_wall": lambda: _short(ctx, walls, a.tol),
         "overlap_wall": lambda: _overlap(ctx, walls, a.tol, conflict),
@@ -290,8 +309,9 @@ def model_check(ctx, a: ModelCheck):
         "orphan": lambda: _orphan(ctx, kinds_ids),
         "off_level": lambda: _off_level(ctx, walls),
         "space_open": lambda: _space_open(ctx, kinds_ids["space"], walls, a.tol, conflict),
-        "space_unenclosed": lambda: _space_unenclosed(ctx, kinds_ids["space"]),
+        "space_unenclosed": lambda: _space_unenclosed(ctx, kinds_ids["space"], memo, full),
         "space_redundant": lambda: _space_redundant(ctx, kinds_ids["space"]),
+        "space_stale": lambda: _space_stale(ctx, kinds_ids["space"], memo, full),
     }
     rows, counts = [], {}
     for c in ALL_CHECKS:

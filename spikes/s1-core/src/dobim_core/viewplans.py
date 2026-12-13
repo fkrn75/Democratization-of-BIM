@@ -12,6 +12,9 @@
 
 위상·옵션(W2 일흔세 번째 PR, baseline.md 132절): 면적 평면의 gross(벽)·rooms(공간)·legal(벽 중심선 영역)은 뷰의 위상이 끝났을 때 남아 있는 요소(기존·신설)와 뷰의 옵션
 (주 모델 + 고른 옵션)에 있는 요소만 모은다(viewphase.view_bound_pred). 위상 필터·VG 는 보이기 설정이라 걸지 않는다(면적은 모델 수량, 128.4). 위상·옵션을 쓰지 않은 뷰는 이전과 같다.
+
+중복 실(W2 일흔다섯 번째 PR, baseline.md 134절): rooms 는 같은 영역을 차지한 중복 실(133.4)을 묶음마다 셈에 드는 실 중 id 순 첫 실만 그리고 센다(spaceredund.skipped_of). 법정 면적·gross 는 벽에서
+셈하므로 공간 중복의 영향이 없다. 중복 실이 없는 뷰(벽에서 만든 실이 없는 프로젝트 포함)는 이전과 같다.
 """
 from __future__ import annotations
 
@@ -196,6 +199,18 @@ def bound_info(g, v) -> dict:
     return out
 
 
+def area_redundant(g, v) -> tuple:
+    """rooms 면적 평면 v 가 한 번만 세려고 뺀 중복 공간 ((공간 id, 대표 id), ...)(id 순). 뷰의 위상·옵션이 경계에서 빼는 공간은 셈에 들지 않으므로 보이는 공간 중에서 대표를 정한다.
+    rooms 가 아니거나 중복이 없으면 빈 값(위상·옵션 속성 표도 읽지 않는다: spaceredund.counted_groups 가 겹치는 공간이 없으면 곧바로 빈 값이다)."""
+    from dobim_core import spaceredund as SR   # 지연 import: spaceredund 가 viewphase 를 쓴다
+    cfg = g.q(D.view_cfg, v)
+    if cfg is None or len(cfg) != 6 or cfg[5] != "rooms" or not g.q(SR.counted_groups):
+        return ()
+    hid = _bound_pred(g, v)
+    vis = {s for s in g.q(D.scope_spaces, v) if hid is None or not hid(s)}
+    return tuple(sorted(SR.skipped_of(g, vis).items()))
+
+
 def area_items(g, v):
     """면적 평면의 면적 항목: ((이름, 경계 선분들, 면적 mm2, 문자 위치), ...). 면적 평면이 아니면 빈 값.
     gross: 그 평면이 자르는 벽(scope_walls) 바닥 윤곽 합집합의 바깥선(외벽 바깥면 기준) 하나. rooms: 공간마다(섬 구멍은 뺀다)."""
@@ -226,8 +241,11 @@ def area_items(g, v):
             cy = sum((y0 + y1) * (x0 * y1 - x1 * y0) for x0, y0, x1, y1 in segs) / (3.0 * a2)
             out.append(("바닥면적", tuple(((x0, y0), (x1, y1)) for x0, y0, x1, y1 in segs), a2 / 2.0, (cx, cy)))
     else:
+        skip = {t[0] for t in g.q(area_redundant, v)}   # 같은 영역을 차지한 중복 실은 대표 하나만 센다(W2 일흔다섯 번째 PR, baseline.md 134절). 중복이 없으면 빈 값
         for s in g.q(D.scope_spaces, v):
             if hid is not None and hid(s):
+                continue
+            if s in skip:
                 continue
             info = g.q(D.space_info, s)
             holes = g.q(D.space_holes, s)

@@ -117,7 +117,9 @@ def view_areas(ctx, a: ViewAreas):
     """면적은 ㎡(소수 둘째 자리). legal 은 항목마다 근거·효과·면적·산입 면적(빼는 것은 음수)을 주고, total_m2 는 층 바닥면적
     (벽 중심선 + 용적률 제외가 아닌 객체의 산입 면적, 0 미만은 0), far_excluded_m2 는 용적률 제외 객체 합이다(지하층 판정은 area.legal).
     벽·공간은 뷰의 위상(그 위상이 끝났을 때 남은 기존·신설, 위상 설정이 없으면 거르지 않는다)과 옵션(주 모델 + 뷰가 고른 옵션)에 있는 것만 센다(W2 일흔세 번째 PR). 위상 필터는 걸지 않는다.
-    응답의 phase(뷰에 위상이 있을 때)·options_used(옵션 세트가 있을 때)는 쓴 기준이다."""
+    응답의 phase(뷰에 위상이 있을 때)·options_used(옵션 세트가 있을 때)는 쓴 기준이다.
+    rooms 는 같은 영역을 차지한 중복 실(133.4: 같은 레벨·위상·옵션에서 한쪽의 기준점이 다른 쪽 영역 안, 벽에서 만든 실이 든 묶음)을 묶음마다 id 순 첫 실만 센다(W2 일흔다섯 번째 PR, baseline.md 134절).
+    센 대표와 뺀 실은 응답의 redundant 에 있다(중복이 없으면 키가 없다). 법정 면적(legal)·gross 는 공간이 아니라 벽에서 셈하므로 중복 실의 영향이 없다."""
     p = ctx.row(a.id, "view")["params"]
     if "area" not in p:
         raise DobimError("CONSTRAINT", "면적 평면이 아니다(view.area_plan 으로 만든다)", path="/id")
@@ -132,5 +134,10 @@ def view_areas(ctx, a: ViewAreas):
             out["page"] = C._page(None, len(its), cut)
         return out
     items = ctx.g.q(VP.area_items, a.id)
-    return {"id": a.id, "scheme": p["area"], "items": [{"name": n, "area_m2": round(ar / 1.0e6, 2)} for n, _e, ar, _at in items],
-            "total_m2": round(sum(it[2] for it in items) / 1.0e6, 2), **VP.bound_info(ctx.g, a.id)}
+    out = {"id": a.id, "scheme": p["area"], "items": [{"name": n, "area_m2": round(ar / 1.0e6, 2)} for n, _e, ar, _at in items],
+           "total_m2": round(sum(it[2] for it in items) / 1.0e6, 2), **VP.bound_info(ctx.g, a.id)}
+    red = ctx.g.q(VP.area_redundant, a.id)
+    if red:   # rooms: 같은 영역을 차지한 중복 실은 대표 하나만 셌다(W2 일흔다섯 번째 PR). 센 대표와 뺀 실. 중복이 없으면 키가 없다
+        out["redundant"] = [{"id": s, "counted": rep} for s, rep in red]
+        ctx.warn(f"같은 영역을 차지한 중복 실 {len(red)}개는 면적 항목·합계에서 뺐다(대표 실만 센다)")
+    return out

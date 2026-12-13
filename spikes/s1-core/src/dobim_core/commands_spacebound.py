@@ -19,11 +19,9 @@ from pydantic import Field, model_validator
 from dobim_core import commands as C
 from dobim_core import fixture as F
 from dobim_core import kinds as K
-from dobim_core import phases as PH
 from dobim_core import regions as RG
-from dobim_core import schedopt as SOP
 from dobim_core import spacebound as SB
-from dobim_core import viewphase as PHV
+from dobim_core import spaceredund as SR
 from dobim_core.commands import A, Id, command
 
 IDS_MAX = 2000
@@ -53,29 +51,7 @@ def _lv(ctx, e):
     return r[0] if r else None
 
 
-class Basis:
-    """공간마다 경계를 모으는 기준(그 공간의 생성 위상 번호, 옵션 소속)과 그 기준에서 경계에 들지 않는 요소 판정. 같은 기준은 한 번만 계산한다."""
-
-    def __init__(self, g, st):
-        self.g = g
-        self.names = g.q(PHV.phase_names)
-        self.pm = g.q(PHV.phase_eff)
-        self.member = SOP.member_of(g)
-        self.hids: dict = {}
-
-    def of(self, sid):
-        """(위상 번호, 옵션 소속 (세트, 옵션) 또는 None). 위상 속성이 없거나 목록에 없으면 첫 위상(phases.status 와 같은 규칙)."""
-        c = self.pm.get(sid, (None, None))[0]
-        vi = self.names.index(c) if isinstance(c, str) and c in self.names else 0
-        return vi, (self.member(sid) if self.member is not None else None)
-
-    def hid(self, basis):
-        """기준에서 경계에 들지 않는 요소 판정 함수 또는 None(뺄 것이 없다)."""
-        if basis not in self.hids:
-            vi, mem = basis
-            oh, _info = SOP.option_filter(self.g, {mem[0]: mem[1]} if mem is not None else None)
-            self.hids[basis] = PHV.bound_pred(self.g, vi, oh)
-        return self.hids[basis]
+Basis = SR.Basis   # 공간마다 경계를 모으는 기준(위상 번호·옵션 소속): W2 일흔다섯 번째 PR 부터 spaceredund 에 있다(일람표·면적 평면의 중복 실 셈이 같은 기준을 쓴다)
 
 
 def analyze(ctx, g, sids, shapes=True):
@@ -143,21 +119,14 @@ def redundant_groups(ctx, g, levels, final=None):
     final = {공간 id: 새 params}(다시 계산한 뒤의 값으로 보고 싶을 때, 없으면 저장된 값). 겹친다 = 한쪽의 기준점(출처 표식의 기준점, 없으면 영역 안쪽의 점)이 다른 쪽 영역 안에 든다."""
     st = ctx.st
     bs = Basis(g, st)
-    by: dict = {}
+    rows = []
     for sid in sorted(st.by_kind.get("space", ())):
         r = st.el[sid]
         lv = _lv(ctx, sid)
         if r["origin"] != "authored" or lv not in levels:
             continue
-        p = (final or {}).get(sid, r["params"])
-        holes = p.get("holes", ())
-        s = p.get(K.SPACE_SRC_KEY)
-        seed = s["seed"] if s is not None and SB.inside(p["boundary"], holes, s["seed"]) else SB.interior_point(p["boundary"], holes)
-        by.setdefault((lv, bs.of(sid)), []).append((sid, p["boundary"], holes, seed))
-    out = []
-    for (lv, _basis), items in by.items():
-        out += [(lv, grp) for grp in SB.overlap_groups(items)]
-    return sorted(out, key=lambda t: t[1])
+        rows.append((sid, lv, (final or {}).get(sid, r["params"])))
+    return SR.groups_of(bs, rows)   # 판정은 spaceredund.groups_of 한 곳이다(일람표·면적 평면의 "한 번만 세기"가 같은 함수를 쓴다)
 
 
 class SpaceRebound(A):
@@ -220,5 +189,5 @@ def space_rebound(ctx, a: SpaceRebound):
     if notenc:
         ctx.warn(f"기준점이 닫힌 벽 영역에 없는 공간 {len(notenc)}개는 경계를 바꾸지 않았다(벽이 열렸거나 지워졌다)")
     if red:
-        ctx.warn(f"같은 영역을 차지한 공간 묶음 {len(red)}개가 있다(중복): 하나를 지우거나 옮기세요")
+        ctx.warn(f"같은 영역을 차지한 공간 묶음 {len(red)}개가 있다(중복): 하나를 지우거나 옮기세요(실 일람표·면적 평면은 묶음마다 id 순 첫 실만 센다)")
     return out
