@@ -95,7 +95,7 @@ def _optional_numeric(ann) -> bool:
 
 
 class A(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", defer_build=True)
     # True 이면 이 커맨드의 선택 필드는 어느 것도 명시적 null 을 받지 않는다(바꾸지 않으려면 필드를 생략한다)
     forbid_null: ClassVar[bool] = False
 

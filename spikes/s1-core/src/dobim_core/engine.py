@@ -664,6 +664,18 @@ class Engine:
         c.execute("COMMIT")
 
     def _load(self):
+        """프로젝트를 읽어 메모리 상태·IFC 투영·빈 그래프를 만든다(열기·낡음 복구 때). 객체 수백만 개를 한꺼번에 만드는 동안
+        순환 쓰레기 수집기가 새 객체를 계속 훑어 시간을 쓰므로(5만 요소 합성 모델 열기의 약 5%, 신원 생성이 빨라진 뒤에는 더 큰 몫) 이 동안만 멈춘다.
+        끝나면(예외로 끝나도) 원래 상태로 되돌린다. 값·순서는 그대로다."""
+        was = gc.isenabled()
+        gc.disable()
+        try:
+            self._load_state()
+        finally:
+            if was:
+                gc.enable()
+
+    def _load_state(self):
         c = self.conn
         try:
             c.execute("BEGIN")
@@ -888,8 +900,13 @@ class Engine:
         mats: dict[str, Any] = {}
         gen_eff = None   # 시작 상태 기록(seq 0)의 역효과를 뒤집은 것: 아래 타입·정의 집합에도 쓰므로 한 번만 푼다(큰 가져오기에선 수십 MB JSON)
         for seq, _, op, inv in log:
+            genesis = gen_eff is None and seq == 0 and op == GENESIS_OP
+            # 속성셋·재료 효과의 머리글자("pset"·"mat")가 글자 그대로 들어 있지 않은 항목은 풀어 볼 필요가 없다(JSON 은 영문자를 이스케이프하지 않는다).
+            # 긴 이력(요소 수만 개)의 열기에서 항목마다 json.loads 하던 시간을 던다. 시작 상태 기록(seq 0)은 타입·정의 집합에도 쓰므로 늘 푼다
+            if not genesis and '"pset"' not in inv and '"mat"' not in inv:
+                continue
             eff = invert(json.loads(inv))
-            if gen_eff is None and seq == 0 and op == GENESIS_OP:
+            if genesis:
                 gen_eff = eff
             for e in eff:
                 if e[0] == "pset":
@@ -897,9 +914,9 @@ class Engine:
                 elif e[0] == "mat":
                     mats[e[1]] = e[3]
         base = self.ifc.base_mode
-        for eid in sorted(self.st.el):
-            if self.st.el[eid]["kind"] not in Q.NON_IFC_KINDS:
-                self.ifc.create_identity(eid, self.st.el[eid]["kind"], self.st.el[eid]["ifc_class"])
+        el = self.st.el
+        self.ifc.create_identities([(eid, el[eid]["kind"], el[eid]["ifc_class"]) for eid in sorted(el)
+                                    if el[eid]["kind"] not in Q.NON_IFC_KINDS])
         if base:
             # 시작 상태 기록(seq 0)에 패밀리 타입으로 들어 있던 id: 지금 요소가 아니면 가져온 뒤 지워진 타입이다(제품과 달리 타입은 색인으로 알 수 없다)
             types = {e[1] for e in gen_eff if e[0] == "el" and e[3] is not None and e[3]["kind"] == "ftype"} if gen_eff is not None else set()

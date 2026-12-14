@@ -961,6 +961,42 @@ class IfcModel:
             e.ObjectPlacement = self._placement(self.building.ObjectPlacement)
         self.ents[eid] = e
 
+    # 만들 때 기본값을 더 채우는 클래스(ifcopenshell.api.root.create_entity 의 handle_4_defaults 가 만지는 것). 이 클래스는 일괄 경로가 맡지 않는다
+    _IDENTITY_DEFAULTED = ("IfcElementType", "IfcDoorStyle", "IfcWindowStyle", "IfcDoorType", "IfcWindowType", "IfcFurnitureType")
+
+    def _identity_bulk_ok(self) -> bool:
+        """신원을 `f.create_entity` 로 바로 만들어도 `api_root.create_entity` 와 같은 엔티티가 나오는 파일인가.
+        API 는 IFC4 에서 사람·조직(IfcPersonAndOrganization)과 응용(IfcApplication)이 모두 있을 때만 소유자 기록을 붙이므로(create_owner_history),
+        둘 중 하나라도 없으면 GlobalId 만 채운 엔티티가 같다. 외래 기반(가져온 파일의 이어받기)·되돌리기 기록 중에는 예전 경로로 간다."""
+        f = self.f
+        return (not self.base_mode and f.schema_identifier == "IFC4" and f.transaction is None
+                and not f.by_type("IfcPersonAndOrganization") and not f.by_type("IfcApplication"))
+
+    def create_identities(self, items) -> None:
+        """신원을 요소마다 `create_identity` 로 만든 것과 같은 결과(STEP 번호·순서·내용)를 낸다. items = [(요소 id, 종류, IFC 클래스), ...] 순서 그대로.
+        요소마다 `api_root.create_entity` 를 부르는 비용(래퍼·소유자 기록 조회·기본값 판정, 호출당 약 100µs)이 5만 요소 모델을 여는 시간의 대부분이었다.
+        클래스마다 첫 요소는 예전 경로로 만들어 기본값을 더 채우는 클래스인지 확인하고, 아니면 같은 클래스의 나머지는 GlobalId 만 채워 바로 만든다
+        (API 가 하는 일은 소유자 기록 없음·`Name = None`(이미 비어 있음)·기본값 없음뿐이라 같은 엔티티다: 시험이 STEP 텍스트까지 대조한다)."""
+        fast = self._identity_bulk_ok() and hasattr(ifcopenshell.entity_instance, "set_attribute_value_py")
+        make = self.f.create
+        plain: dict[str, bool] = {}   # IFC 클래스 -> 일괄로 만들어도 되는가
+        kinds, ents = self.kinds, self.ents
+        for eid, kind, ifc_class in items:
+            if fast and kind != "level":
+                cls = IFC_CLASS.get(kind) or ifc_class
+                if plain.get(cls):
+                    e = make(cls)
+                    e.set_attribute_value_py(0, eid)   # IfcRoot 의 첫 속성이 GlobalId 다(아래 판정이 IfcRoot 인 클래스만 통과시킨다)
+                    ents[eid] = e
+                    kinds[eid] = kind
+                    continue
+                self.create_identity(eid, kind, ifc_class)
+                if cls not in plain:
+                    e = ents[eid]
+                    plain[cls] = e.is_a("IfcRoot") and not any(e.is_a(c) for c in self._IDENTITY_DEFAULTED)
+                continue
+            self.create_identity(eid, kind, ifc_class)
+
     def remove_identity(self, eid: str) -> list:
         """요소의 IFC 신원을 지운다. 벽이면 그 벽에 뚫린 개구부가 (ifcopenshell 의 remove_product 로) 함께 사라지므로,
         그 개구부를 투영 상태(self.openings)에서도 먼저 뺀다: 안 그러면 다음 투영이 이미 없는 개구부를 또 지우려다 터진다
