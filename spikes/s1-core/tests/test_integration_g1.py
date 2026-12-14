@@ -392,7 +392,7 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
     assert queries.NON_IFC_KINDS == NON_IFC_KINDS and ifc_model.IFC_CLASS == FIXED_IFC_CLASS
     assert merge.GENESIS_OP == E.GENESIS_OP
     assert set(commands.DELETE_REL_NAMES) == {k for k, r in REL_KINDS.items() if not r.dangling_ok}
-    assert PROJECTED_KINDS == ("level", "site", "beam", "curtwall", "elevator", "railing", "roof", "slab", "solid", "space", "stair", "wall", "beamsys", "door", "stackwall", "truss", "ftype", "finst", "foundation")   # 호스트·타입이 의존하는 것보다 먼저(슬래브는 레벨에만 의존, 스택 벽은 부분 벽 뒤: W2 일곱 번째 PR, 트러스는 자식 부재 뒤: W2 스물다섯 번째 PR, 구조 기초는 호스트(기둥 인스턴스) 뒤: W2 스물아홉 번째 PR)
+    assert PROJECTED_KINDS == ("level", "site", "beam", "curtwall", "elevator", "railing", "roof", "slab", "solid", "space", "spacesep", "stair", "wall", "beamsys", "door", "stackwall", "truss", "ftype", "finst", "foundation")   # 호스트·타입이 의존하는 것보다 먼저(슬래브는 레벨에만 의존, 스택 벽은 부분 벽 뒤: W2 일곱 번째 PR, 트러스는 자식 부재 뒤: W2 스물다섯 번째 PR, 구조 기초는 호스트(기둥 인스턴스) 뒤: W2 스물아홉 번째 PR, 실 분리선은 레벨에만 의존하는 order 1 이라 공간 다음: W2 여든한 번째 PR)
     # 모든 효과 태그는 뒤집으면 원래대로 돌아오고, 키 계산이 정의돼 있다
     for t in EFFECT_TAGS:
         assert EFFECTS[t].keys is not None
@@ -476,6 +476,7 @@ def test_9_종류_레지스트리가_모든_모듈과_맞는다(tmp_path):
         _ok(b.run("modelline.create", {"level": F.LV1, "host_plane": F.RP1, "pts": [[500, 0], [2500, 2000]], "weight": "medium"}, project=p))
         _ok(b.run("modeltext.create", {"id": F.MT1, "level": F.LV1, "text": "기계실", "at": [1500, 1500], "angle": 30, "align": "center", "material": "스테인리스"}, project=p))
         _ok(b.run("modeltext.create", {"level": F.LV1, "host_plane": F.RP1, "text": "A-A", "at": [1000, 1200]}, project=p))
+        _ok(b.run("spacesep.create", {"id": F.SS1, "level": F.LV1, "pts": [[3000, 0], [3000, 4000]]}, project=p))   # 실 분리선(W2 여든한 번째 PR): 모든 종류를 한 프로젝트에서 만든다
         _ok(b.run("view.classify", {"views": [F.V1], "discipline": "architectural", "view_group": "1단계"}, project=p))   # 뷰 분류·브라우저 조직(W2 서른여섯 번째 PR, VIEW-18)
         _ok(b.run("browser.org.create", {"id": F.BO1, "name": "분야별", "group_by": ["discipline", "kind"], "filters": [{"field": "on_sheet", "op": "eq", "value": "false"}]}, project=p))
         _ok(b.run("browser.org.use", {"id": F.BO1}, project=p))

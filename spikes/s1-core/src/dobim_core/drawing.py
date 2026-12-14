@@ -6481,6 +6481,7 @@ def view_lines(g, v):
     segs.extend(g.q(view_grid_lines, v))   # 통심선(19단계): 없으면 선분은 이전과 같다
     segs.extend(g.q(DR.view_refplane_lines, v))   # 참조 평면(W2 서른두 번째 PR): 없으면 선분은 이전과 같다
     segs.extend(g.q(DM.view_model_lines, v))   # 모델 선·모델 문자(W2 서른세 번째 PR): 없으면 선분은 이전과 같다
+    segs.extend(g.q(DM.view_spacesep_lines, v))   # 실 분리선(W2 여든한 번째 PR): 평면에만 그린다. 없으면 선분은 이전과 같다
     if len(cfg) == 6:   # 반사 천장 평면의 천장선·면적 평면의 면적 경계·해치(W1 1-C 3차)
         from dobim_core import viewplans as VP
         segs.extend(g.q(VP.mode_lines, v))
@@ -6588,6 +6589,7 @@ def view_lines_hier(g, v):
     segs.extend(g.q(view_grid_lines, v))   # 통심선(19단계): 없으면 선분은 이전과 같다
     segs.extend(g.q(DR.view_refplane_lines, v))   # 참조 평면(W2 서른두 번째 PR): 없으면 선분은 이전과 같다
     segs.extend(g.q(DM.view_model_lines, v))   # 모델 선·모델 문자(W2 서른세 번째 PR): 없으면 선분은 이전과 같다
+    segs.extend(g.q(DM.view_spacesep_lines, v))   # 실 분리선(W2 여든한 번째 PR): 평면에만 그린다. 없으면 선분은 이전과 같다
     if len(cfg) == 6:   # 반사 천장 평면의 천장선·면적 평면의 면적 경계·해치(W1 1-C 3차)
         from dobim_core import viewplans as VP
         segs.extend(g.q(VP.mode_lines, v))

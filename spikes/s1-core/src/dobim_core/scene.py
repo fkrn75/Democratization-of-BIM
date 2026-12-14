@@ -148,6 +148,8 @@ def _el_parts(g, v, cfg, kind, e):
         mm = g.q(D.DM.modelline_marks if kind == "modelline" else D.DM.modeltext_marks, v, e)
         lines.extend(mm[0])
         texts.extend(mm[1])
+    elif kind == "spacesep":   # 실 분리선(W2 여든한 번째 PR): 평면의 가는 선(위상·옵션·VG 는 다른 모델 요소처럼 행 단위로 건다)
+        lines.extend(g.q(D.DM.spacesep_marks, v, e)[0])
     elif kind == "space":
         texts.extend(g.q(D.plan_space_labels, v, e))
     return lines, fills, texts
@@ -305,6 +307,11 @@ def view_scene(g, v):
                 ln, _, tx = g.q(_el_parts_q, v, kd, me)
                 if ln or tx:
                     groups.append((kd, me, ln, (), tx))
+        if cfg[0] == "plan":   # 실 분리선(W2 여든한 번째 PR): 평면에만. 없으면 장면은 이전과 같다
+            for se in g.q(D.DM.all_spaceseps):
+                ln, _, tx = g.q(_el_parts_q, v, "spacesep", se)
+                if ln:
+                    groups.append(("spacesep", se, ln, (), tx))
     vl, vt = _view_parts(g, v, cfg)
     vdims = g.q(D.site_dims, v) + g.q(D.view_dims, v)   # 뷰가 계산해 붙이는 치수(대지 경계·계단·승강기): 요소가 아니라 뷰에 딸린다
     if vl or vt:

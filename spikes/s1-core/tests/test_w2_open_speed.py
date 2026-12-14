@@ -319,7 +319,7 @@ def test_4_열기가_예외로_끝나도_gc_를_되돌린다(tmp_path, monkeypat
 def test_5_커맨드_입력_모델은_스키마를_처음_쓸_때_만든다():
     from dobim_core import commands as C
     assert C.A.model_config.get("defer_build") is True and C.A.model_config.get("extra") == "forbid"
-    assert len(registry.load()) == 446
+    assert len(registry.load()) == 448   # 명령 2개(spacesep.create·spacesep.set)를 더한 W2 여든한 번째 PR 이 446 -> 448 로 고쳤다
 
 
 def test_5_모든_커맨드의_예시가_미룬_스키마로도_같이_검증되고_스키마를_낸다():

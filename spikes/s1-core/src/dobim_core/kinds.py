@@ -38,6 +38,7 @@ from dobim_core import roofflat as RFL
 from dobim_core import roofparapet as RPR
 from dobim_core import roofskel as RS
 from dobim_core import solids as SO
+from dobim_core import spacesep as SS
 from dobim_core import viewbrowser as VB
 from dobim_core import wallcut as WC
 from dobim_core import walltop as WT
@@ -253,10 +254,10 @@ _TRUE = lambda v: v is True   # noqa: E731
 #           주석 범주(dim·tag·draft)는 숨기기만 한다.
 # filters = [{"name", "cats": [범주], "rules": [{"field", "op", "value"}], 재정의...}] 위가 우선. 규칙은 모두 맞아야(AND) 걸린다(규칙이 없으면 범주 전체).
 # template = 뷰 템플릿(vtemplate) id. 템플릿이 있으면 뷰의 vg·filters 대신 템플릿 것을 쓴다(Revit 처럼 템플릿이 정한다).
-VG_MODEL_CATS = ("wall", "door", "finst", "slab", "stair", "railing", "elevator", "roof", "solid", "foreign", "space", "grid", "refplane", "modelline", "modeltext")   # 참조 평면(W2 서른두 번째 PR)·모델 선·모델 문자(W2 서른세 번째 PR): 범주 하나로 끄고 켠다
+VG_MODEL_CATS = ("wall", "door", "finst", "slab", "stair", "railing", "elevator", "roof", "solid", "foreign", "space", "grid", "refplane", "modelline", "modeltext", "spacesep")   # 참조 평면(W2 서른두 번째 PR)·모델 선·모델 문자(W2 서른세 번째 PR)·실 분리선(W2 여든한 번째 PR): 범주 하나로 끄고 켠다
 VG_ANNO_CATS = ("dim", "tag", "draft")
 VG_CATS = VG_MODEL_CATS + VG_ANNO_CATS
-VG_FILTER_CATS = tuple(c for c in VG_MODEL_CATS if c not in ("grid", "refplane", "modelline", "modeltext"))   # 필터는 모델 요소에만 건다(통심선·참조 평면은 기준선, 모델 선·문자는 필터 필드가 없어 뺀다)
+VG_FILTER_CATS = tuple(c for c in VG_MODEL_CATS if c not in ("grid", "refplane", "modelline", "modeltext", "spacesep"))   # 필터는 모델 요소에만 건다(통심선·참조 평면은 기준선, 모델 선·문자·실 분리선은 필터 필드가 없어 뺀다)
 VG_OVR_KEYS = ("hidden", "color", "cut_weight", "proj_weight", "halftone")
 VG_FIELDS = ("name", "level", "material", "ifc_class", "keynote", "category", "fire_rating", "thickness", "width", "height")   # 그 밖은 "pset:속성셋.속성"
 VG_OPS = ("eq", "ne", "contains", "not_contains", "begins", "gt", "ge", "lt", "le", "has", "missing")
@@ -2442,6 +2443,11 @@ def _modelline_params(p):
     return MG.line_problem(p)
 
 
+def _spacesep_params(p):
+    """실 분리선(W2 여든한 번째 PR, baseline.md 140절): 이름·레벨 평면의 점 목록. IFC 신원(IfcVirtualElement)이 있어 위상·옵션 속성을 가진다. 검사는 spacesep 이 정본이다."""
+    return SS.params_problem(p)
+
+
 def _modeltext_params(p):
     """모델 문자(W2 서른세 번째 PR, ARC-45): 글·기준점·읽는 방향·글자 높이·깊이·정렬. 비 IFC 의도 요소. 검사는 modelgeom 이 정본이다."""
     return MG.text_problem(p)
@@ -3298,6 +3304,9 @@ ELEMENT_KINDS: dict[str, ElementKind] = {k.name: k for k in (
     # 디자인 옵션 세트 목록(W2 예순두 번째 PR, VIEW-23): 세트마다 옵션 이름 목록과 주 옵션. 프로젝트당 하나(고정 id dopts.ID), 세트가 없으면 행이 없다. 참조가 없는 비 IFC 의도 요소(정의는 DoBIM_Defs).
     # 요소의 소속 옵션은 행이 아니라 속성셋 DesignOption 이다(dopts.py)
     ElementKind("doptions", False, None, False, 7, _doptions_params),
+    # 실 분리선(W2 여든한 번째 PR, baseline.md 140절): 레벨 위의 폴리라인. 위상·옵션 속성(IFC 속성셋)을 가지려면 IFC 신원이 있어야 해서(모델 선은 기준 요소라 줄 수 없다) 비 IFC 의도가 아니라
+    # IfcVirtualElement 로 투영한다(IFC 가 "이웃한 두 공간을 가르는 가상 경계"로 정의한 클래스). 레벨은 관계 on_level 이다(공간처럼 params 에 두지 않는다)
+    ElementKind("spacesep", True, "IfcVirtualElement", True, 1, _spacesep_params, geometric=True),
 )}
 
 NON_IFC_KINDS = frozenset(k for k, v in ELEMENT_KINDS.items() if not v.ifc)      # 신원·속성셋·재료가 없는 의도 요소(뷰 정의, 치수·태그)
@@ -3308,7 +3317,7 @@ KIND_NAMES = tuple(ELEMENT_KINDS)
 # 종류를 따른다(family.restore, ADR-0014). 뷰·주석은 IFC 신원이 없어 IFC 에서 복원할 수 없다(알려진 한계)
 IMPORTABLE_BY_CLASS = {"IfcBuildingStorey": "level", "IfcWall": "wall", "IfcDoor": "door", "IfcSlab": "slab", "IfcStair": "stair", "IfcSpace": "space", "IfcRailing": "railing", "IfcTransportElement": "elevator", "IfcRoof": "roof", "IfcSite": "site", "IfcCurtainWall": "curtwall", "IfcBeam": "beam"}
 FAMILY_OF_KIND = {"stackwall": "wall.stacked", "level": "level.basic", "wall": "wall.basic", "door": "door.single", "slab": "slab.basic", "stair": "stair.straight", "space": "space.basic", "railing": "railing.basic", "elevator": "elevator.basic", "roof": "roof.basic", "site": "site.basic", "solid": "solid.generic",
-                  "curtwall": "curtwall.basic", "beam": "beam.basic", "beamsys": "beamsys.basic", "truss": "truss.basic", "foundation": "foundation.basic"}
+                  "curtwall": "curtwall.basic", "beam": "beam.basic", "beamsys": "beamsys.basic", "truss": "truss.basic", "foundation": "foundation.basic", "spacesep": "spacesep.basic"}
 
 
 def _remap_ref(form: str, v, m: dict):
@@ -3405,7 +3414,7 @@ def _fs(*a):
 
 REL_KINDS: dict[str, RelKind] = {r.name: r for r in (
     # 레벨은 분리돼 있어도 그 위의 저작 벽이 레벨을 따른다(S2): 레벨 쪽은 막지 않고, 놓이는 요소만 저작이어야 한다
-    RelKind("on_level", _fs("wall", "slab", "stair", "space", "railing", "elevator", "roof", "solid", "finst", "foreign", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation", "modelline", "modeltext"), _fs("level"), guard=("src",), violation="LEVEL_DELETED", message="벽이 놓인 레벨이 지워졌다"),
+    RelKind("on_level", _fs("wall", "slab", "stair", "space", "railing", "elevator", "roof", "solid", "finst", "foreign", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation", "modelline", "modeltext", "spacesep"), _fs("level"), guard=("src",), violation="LEVEL_DELETED", message="벽이 놓인 레벨이 지워졌다"),
     RelKind("joins", _fs("wall"), _fs("wall"), guard=("src", "dst"), violation="JOIN_TARGET_DELETED", message="조인 대상 벽이 지워졌다"),
     RelKind("hosts", _fs("wall"), _fs("door", "finst"), guard=("src", "dst"), violation="HOST_DELETED",
             message="호스트 벽이 지워졌는데 문이 그 벽에 놓여 있다"),

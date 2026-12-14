@@ -661,7 +661,7 @@ def test_8_명령_등록과_오류_코드(base):
     from dobim_core import registry
     from dobim_core.errors import EXIT_CODES
     reg = registry.load()
-    assert len(reg) == 446   # 명령 1개(phase.move)를 더한 W2 일흔여섯 번째 PR 이 445 -> 446 으로 고쳤다
+    assert len(reg) == 448   # 명령 1개(phase.move)를 더한 W2 일흔여섯 번째 PR 이 445 -> 446 으로 고쳤다, 명령 2개(spacesep.create·spacesep.set)를 더한 W2 여든한 번째 PR 이 446 -> 448 로 고쳤다
     for n in ("phase.filter.set", "phase.graphic.set"):
         assert n in reg and reg[n].examples and reg[n].kind == "mutation" and reg[n].risk == "write" and reg[n].group == "project.phases" and reg[n].since == "0.72", n
     assert {"PHASE_FILTER_UNKNOWN", "PHASE_FILTER_IN_USE"} <= set(EXIT_CODES)

@@ -193,16 +193,24 @@ def _off_level(ctx, walls):
 
 
 def _space_open(ctx, spaces, walls, tol, conflict=None):
-    """공간 경계 변마다 같은 레벨 벽이 덮는 구간을 모아 덮이지 않은 가장 긴 틈을 본다."""
+    """공간 경계 변마다 같은 레벨 벽이 덮는 구간을 모아 덮이지 않은 가장 긴 틈을 본다.
+    같은 레벨의 실 분리선(W2 여든한 번째 PR)도 두께 0 인 벽으로 덮는다(실 경계가 분리선 위에 놓이므로). 분리선이 없으면 이전과 같다."""
     st = ctx.st
     by_lv: dict = {}
     for w in walls:
         by_lv.setdefault(_lv(ctx, w), []).append(w)
+    seps_lv: dict = {}   # 레벨 -> [(분리선 id, 선분 [x0, y0, x1, y1])]
+    for e in sorted(st.by_kind.get("spacesep", ())):
+        pts = st.el[e]["params"]["pts"]
+        seps_lv.setdefault(_lv(ctx, e), []).extend((e, [a[0], a[1], b[0], b[1]]) for a, b in zip(pts, pts[1:]))
     out = []
     for s in spaces:
         cand = by_lv.get(_lv(ctx, s), [])
         if conflict is not None:   # 다른 옵션의 벽은 이 공간과 함께 있을 수 없어 경계를 닫지 못한다
             cand = [w for w in cand if not conflict(s, w)]
+        segs = [(*_seg(st.el[w]["params"]), st.el[w]["params"]["thickness"] / 2.0) for w in cand]   # (x0, y0, x1, y1, 두께/2)
+        if seps_lv:   # 분리선 선분(두께 0). 분리선이 없으면 이 줄은 건너뛴다(이전 경로 그대로)
+            segs += [(*ln, 0.0) for e, ln in seps_lv.get(_lv(ctx, s), ()) if conflict is None or not conflict(s, e)]
         pts = st.el[s]["params"]["boundary"]
         worst = 0.0
         for i in range(len(pts)):
@@ -212,12 +220,11 @@ def _space_open(ctx, spaces, walls, tol, conflict=None):
                 continue
             ux, uy = (bx - ax) / n, (by_ - ay) / n
             cover = []
-            for w in cand:
-                x0, y0, x1, y1 = _seg(st.el[w]["params"])
+            for x0, y0, x1, y1, half in segs:
                 lw = hypot(x1 - x0, y1 - y0)
                 if lw <= 0 or abs(ux * (y1 - y0) - uy * (x1 - x0)) / lw > sin(ANG_TOL):
                     continue
-                reach = st.el[w]["params"]["thickness"] / 2.0 + tol
+                reach = half + tol
                 if max(abs(-uy * (x0 - ax) + ux * (y0 - ay)), abs(-uy * (x1 - ax) + ux * (y1 - ay))) > reach:
                     continue
                 s0, s1 = sorted((ux * (x0 - ax) + uy * (y0 - ay), ux * (x1 - ax) + uy * (y1 - ay)))
