@@ -940,7 +940,10 @@ class Engine:
             if eid not in self.ifc.ents:
                 continue
             # 외래 기반에는 가져온 속성이 이미 있으므로 삭제(None)도 적용한다. 빈 파일에서 시작하는 일반 프로젝트는 건너뛴다
-            todo = [(k[2], v, self.prop_measure(eid, pset, k[2])) for k, v in group if v is not None or base]
+            # 측정 형식(면적·체적)은 패밀리 인스턴스·유형의 속성만 갖는다(prop_kind 의 첫 판정과 같다): 다른 요소는 속성마다 묻지 않는다
+            row = el.get(eid)
+            fam = row is not None and row["kind"] in ("finst", "ftype")
+            todo = [(k[2], v, self.prop_measure(eid, pset, k[2]) if fam else None) for k, v in group if v is not None or base]
             if not todo:
                 continue
             if writer is not None and all(m is None for _, _, m in todo) and writer.add(eid, pset, [(p, v) for p, v, _ in todo]):

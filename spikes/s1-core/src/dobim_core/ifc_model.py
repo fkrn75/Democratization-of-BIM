@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import base64
 import binascii
 import hashlib
 import json
@@ -81,6 +82,11 @@ def check_value(value) -> None:
         raise DobimError("CONSTRAINT", bad, path="/value")
 
 
+# 표준 base64 -> IFC GUID 문자표(ifcopenshell.guid 와 같은 표)
+_GUID_TABLE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+                            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$")
+
+
 class PsetWriter:
     """프로젝트를 열 때 속성셋을 요소마다 새로 만드는 일괄 쓰기기(W2 예순한 번째 PR, 위상 후속).
 
@@ -88,11 +94,17 @@ class PsetWriter:
     모델은 속성 효과가 3만여 개라 열기 시간이 16초 늘었다. 이 클래스는 같은 엔티티(속성셋 -> 관계 -> 값 -> 속성 순)를 같은 순서·같은 속성으로 직접 만들어
     STEP 번호와 내용이 API 경로와 같다(시험이 고정). 같은 결과를 보장할 수 없는 경우는 `add` 가 False 를 돌려주고 아무것도 바꾸지 않아 호출 쪽이 예전 경로로 간다:
     IFC4 가 아니거나, 소유자 기록이 만들어지는 파일(사람·조직과 응용이 모두 있다), 되돌리기 기록 중, 템플릿이 있는 속성셋(속성 형식이 템플릿을 따른다), 형식을 모르는
-    값(글·실수·불·정수만), 이미 같은 이름의 속성이 걸려 있거나 물건·문맥이 아닌 요소(타입 객체)."""
+    값(글·실수·불·정수만), 이미 같은 이름의 속성이 걸려 있거나 물건·문맥이 아닌 요소(타입 객체).
+
+    열기 시간(W2 여든 번째 PR, baseline.md 139절): 호출당 비용의 대부분은 ifcopenshell 이 GlobalId 를 처음 채울 때 드는 시간(속성셋·관계 각각 약 12µs, 파일 안에서는 약 25µs)이라
+    줄일 수 없고, 나머지 중 `ifcopenshell.guid.new()` 두 번(약 10µs)은 난수 GlobalId 를 블록으로 만들어, 요소마다 `IsDefinedBy` 를 훑는 일(약 12µs)은 처음부터 속성 관계가
+    없던 비외래 파일에서 만든 (요소, 이름)을 기억하는 것으로 바꿨다(결과 같음)."""
 
     _TYPES = {str: "IfcLabel", float: "IfcReal", bool: "IfcBoolean", int: "IfcInteger"}   # edit_pset 의 get_primary_measure_type 과 같은 규칙(템플릿 없음)
     # IFC4 의 속성 번호: IfcPropertySet(GlobalId 0, Name 2, HasProperties 4), IfcRelDefinesByProperties(GlobalId 0, RelatedObjects 4, RelatingPropertyDefinition 5),
     # IfcPropertySingleValue(Name 0, NominalValue 2). 비어 있는 속성(소유자 기록·설명 등)은 설정하지 않아도 STEP 의 `$` 로 같다. 시험이 API 경로와 글자까지 같음을 확인한다.
+
+    _GUID_BLOCK = 2048   # 한 번에 만들어 두는 GlobalId 수
 
     def __init__(self, model: "IfcModel"):
         f = model.f
@@ -102,6 +114,21 @@ class PsetWriter:
         self.classes: dict[str, bool] = {}   # IFC 클래스 이름 -> 속성셋을 걸 수 있는 물건·문맥인가
         self.ok = (f.schema_identifier == "IFC4" and f.transaction is None and not f.by_type("IfcPersonAndOrganization")
                    and not f.by_type("IfcApplication") and hasattr(ifcopenshell.entity_instance, "set_attribute_value_py"))
+        # 같은 이름의 속성셋이 이미 걸려 있는지 요소마다 IsDefinedBy 를 훑어 확인해야 하는 파일인가. 외래 기반(가져온 파일의 속성셋이 이미 있다)이거나
+        # 속성 관계가 하나라도 있으면 훑는다(예전과 같다). 처음부터 속성 관계가 없는 파일이면 이 쓰기기가 만든 속성셋뿐이라 만든 (요소, 이름) 만 기억해
+        # 같은 결과를 낸다(요소마다 훑는 비용 약 12µs x 3만 번을 던다). `model.base_mode` 가 없으면(시험의 가짜 모델) 훑는다.
+        self.scan = (not self.ok) or bool(getattr(model, "base_mode", True)) or bool(f.by_type("IfcRelDefinesByProperties"))
+        self.made: set[tuple[str, str]] = set()   # 이 쓰기기가 속성셋을 만든 (요소 id, 속성셋 이름)
+        self._pool: list[str] = []   # 미리 만들어 둔 GlobalId(뒤에서부터 쓴다)
+
+    def _guid_block(self) -> list[str]:
+        """난수 GlobalId 를 한꺼번에 만든다. `ifcopenshell.guid.new()` 와 같은 형식(128 비트 난수의 22자 IFC GUID)이고 한 개에 약 5µs 이던 것이
+        한 번의 base64 변환으로 약 0.5µs 다(시험이 `ifcopenshell.guid.compress` 와 같은 글자임을 확인한다). 이 GlobalId 는 난수라 내보낼 때 결정값으로 바뀐다."""
+        n = self._GUID_BLOCK
+        raw = os.urandom(16 * n)
+        buf = b"".join([b"\x00\x00" + raw[i:i + 16] for i in range(0, 16 * n, 16)])   # compress 는 앞에 영 바이트 둘(헥스 "0000")을 붙여 18바이트를 만든다
+        s = base64.b64encode(buf).decode("ascii").translate(_GUID_TABLE)
+        return [s[i + 2:i + 24] for i in range(0, 24 * n, 24)]   # 24자 중 앞 둘은 영 바이트의 몫이라 버린다
 
     def _plain(self, pset: str) -> bool:
         got = self.templates.get(pset)
@@ -128,16 +155,25 @@ class PsetWriter:
             ok = self.classes[cls] = e.is_a("IfcObject") or e.is_a("IfcContext")
         if not ok or not self._plain(pset):   # 타입 객체(HasPropertySets)는 예전 경로
             return False
-        for r in e.IsDefinedBy or ():
-            d = getattr(r, "RelatingPropertyDefinition", None)
-            if d is not None and getattr(d, "Name", None) == pset:
+        if self.scan:
+            for r in e.IsDefinedBy or ():
+                d = getattr(r, "RelatingPropertyDefinition", None)
+                if d is not None and getattr(d, "Name", None) == pset:
+                    return False
+        else:   # 처음부터 속성 관계가 없던 파일: 같은 이름의 속성셋은 이 쓰기기가 이미 만든 것뿐이다
+            key = (eid, pset)
+            if key in self.made:
                 return False
-        cr, new = self.f.create, ifcopenshell.guid.new
+            self.made.add(key)
+        pool = self._pool
+        if len(pool) < 2:
+            pool.extend(self._guid_block())
+        cr = self.f.create
         ps = cr("IfcPropertySet")
-        ps.set_attribute_value_py(0, new())
+        ps.set_attribute_value_py(0, pool.pop())
         ps.set_attribute_value_py(2, pset)
         rel = cr("IfcRelDefinesByProperties")
-        rel.set_attribute_value_py(0, new())
+        rel.set_attribute_value_py(0, pool.pop())
         rel.set_attribute_value_py(4, [e])
         rel.set_attribute_value_py(5, ps)
         props = []
