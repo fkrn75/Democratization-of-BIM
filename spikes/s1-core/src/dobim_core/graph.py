@@ -71,6 +71,22 @@ class Graph:
         self.nodes[key] = node
         return True
 
+    def seed_many(self, items) -> int:
+        """seed 를 (키, 값) 여러 개에 한 번에 한다(호출 비용을 줄인 같은 일). 이미 있는 노드는 건드리지 않고, 새로 만든 노드 수를 돌려준다."""
+        nodes = self.nodes
+        clock = self.clock
+        made = 0
+        for key, value in items:
+            if key in nodes:
+                continue
+            node = Node(key)
+            node.value = value
+            node.state = CLEAN
+            node.changed = node.verified = clock
+            nodes[key] = node
+            made += 1
+        return made
+
     def touch(self, key: tuple) -> None:
         """입력이 바뀌었다는 알림. 값이 실제로 달라졌을 때만 역의존을 표시한다."""
         node = self.nodes.get(key)
