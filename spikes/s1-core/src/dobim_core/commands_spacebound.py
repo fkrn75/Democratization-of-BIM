@@ -55,11 +55,12 @@ def _lv(ctx, e):
 Basis = SR.Basis   # 공간마다 경계를 모으는 기준(위상 번호·옵션 소속): W2 일흔다섯 번째 PR 부터 spaceredund 에 있다(일람표·면적 평면의 중복 실 셈이 같은 기준을 쓴다)
 
 
-def analyze(ctx, g, sids, shapes=True, sep_open=None):
+def analyze(ctx, g, sids, shapes=True, sep_open=None, keep=None):
     """출처 표식이 있는 공간 sids 의 경계를 현재 벽에서 다시 구한다(읽기 전용). {id: 결과} 사전(입력 순서).
     결과 = {"status": "changed"|"unchanged"|"not_enclosed"|"invalid", "level", "basis", "params": 새 params(changed 일 때), "before": ㎡, "after": ㎡, "seed", "why": 이유(invalid)}.
     shapes=False 면 경계 모양을 만들지 않고 기준점이 닫힌 영역에 드는지만 본다(model.check): status 는 not_enclosed 또는 unchanged 둘 뿐이다.
-    sep_open 이 사전이면 끝이 벽·분리선에 닿지 않은 실 분리선 끝을 {(분리선 id, x, y): None} 으로 모은다(W2 여든한 번째 PR: 레벨·위상·옵션 기준마다 입력이 달라 묶음마다 센다)."""
+    sep_open 이 사전이면 끝이 벽·분리선에 닿지 않은 실 분리선 끝을 {(분리선 id, x, y): None} 으로 모은다(W2 여든한 번째 PR: 레벨·위상·옵션 기준마다 입력이 달라 묶음마다 센다).
+    keep 이 사전이면 묶음마다 구한 영역을 {(레벨, 기준, 섬 여부): {"faces", "columns", "hid", "hits": {공간 id: 영역 번호 또는 None}}} 로 남긴다(space.rebound 의 fill 이 새 영역을 찾는 데 쓴다: W2 여든두 번째 PR)."""
     st = ctx.st
     bs = Basis(g, st)
     groups: dict = {}
@@ -78,11 +79,15 @@ def analyze(ctx, g, sids, shapes=True, sep_open=None):
         faces = RG.find_faces(segs, islands=islands) if lv is not None else []
         grid = SB.Grid((i, f["center"]) for i, f in enumerate(faces))
         columns = C._free_columns(ctx, lv, hid, g) if islands and shapes and faces else []
+        hits: dict = {}
+        if keep is not None:
+            keep[(lv, basis, islands)] = {"faces": faces, "columns": columns, "hid": hid, "hits": hits}
         for sid, r, src in members:
             p = r["params"]
             res = out[sid] = {"status": "unchanged", "level": lv, "basis": basis, "seed": src["seed"],
                               "before": SB.area_m2(p["boundary"], p.get("holes", ()))}
             hit = grid.smallest_containing(src["seed"])
+            hits[sid] = hit
             if hit is None:
                 res["status"] = "not_enclosed"
                 continue
@@ -135,10 +140,115 @@ def redundant_groups(ctx, g, levels, final=None):
     return SR.groups_of(bs, rows)   # 판정은 spaceredund.groups_of 한 곳이다(일람표·면적 평면의 "한 번만 세기"가 같은 함수를 쓴다)
 
 
+def stale_spaces(ctx, level, pts_lists) -> list:
+    """분리선(꺾은선 점 목록 pts_lists)을 더하거나 고치거나 지운 뒤 경계가 낡았을 수 있는 같은 레벨의 실 id 목록(W2 여든두 번째 PR, baseline.md 141절).
+    값싼 판정이다(정확한 재계산이 아니다): 벽에서 만든 실(출처 표식이 있고 기준점이 경계 안) 중 저장된 경계가 분리선(옛 모양·새 모양)과 만나는 것. 레벨의 find_faces 를 돌리지 않아
+    5만 요소 모델에서도 편집 명령을 느리게 하지 않는다(141.4). 실이 없는 프로젝트는 곧바로 빈 목록이다."""
+    st = ctx.st
+    spaces = st.by_kind.get("space")
+    if not spaces or not pts_lists:
+        return []
+    out = []
+    for sid in sorted(spaces):
+        r = st.el[sid]
+        if r["origin"] != "authored" or _lv(ctx, sid) != level or K.SPACE_SRC_KEY not in r["params"]:
+            continue
+        poly = r["params"]["boundary"]
+        if any(SS.touches_region(poly, pts) for pts in pts_lists) and src_of(r) is not None:
+            out.append(sid)
+    return out
+
+
+def warn_stale(ctx, level, pts_lists) -> None:
+    """분리선 편집 응답 경고 한 줄: 다시 계산이 필요할 수 있는 실의 수와 부를 명령(자동 재계산은 하지 않는다: 133.2). 해당 실이 없으면 아무것도 더하지 않는다(응답은 이전과 같다)."""
+    n = len(stale_spaces(ctx, level, pts_lists))
+    if n:
+        msg = f"같은 레벨의 벽에서 만든 실 {n}개가 이 분리선과 겹쳐 경계가 낡았을 수 있다(자동으로 다시 계산하지 않는다): space.rebound {{level: {level}, fill: true}} 로 고치고 갈라진 영역에 실을 만든다"
+        if msg not in ctx.warnings:   # 배열 복사처럼 한 명령이 여러 번 부르면 같은 줄을 한 번만 낸다
+            ctx.warn(msg)
+
+
+FILL_MIN_M2 = 0.5   # space.from_walls 의 min_area_m2 기본값과 같다(이보다 작은 영역은 기둥 틈 같은 것이라 실을 만들지 않는다)
+
+
+def fill_new(ctx, res, keep, old) -> tuple:
+    """다시 계산한 뒤 실이 없는 새 영역 중 **원래 실에서 갈라져 나온 영역에만** 실을 만든다(space.rebound 의 fill, W2 여든두 번째 PR, baseline.md 141절). (만든 목록, 건너뜀 목록).
+    res = analyze 결과, keep = analyze 의 keep, old = {공간 id: 다시 계산하기 전 params}(원래 영역). 규칙(141.3 표):
+      - 새 영역 = 그 묶음(레벨·위상·옵션·섬 여부)의 영역 중 어떤 대상 실의 기준점도 들지 않은 것(면적 FILL_MIN_M2 이상).
+      - 갈라져 나온 = 새 영역의 안쪽 점이 대상 실의 **원래 경계**(섬 구멍 제외) 안에 든다. 원래 비어 있던 영역(어느 대상 실의 원래 경계에도 들지 않는다)에는 만들지 않는다.
+      - 실이 없다 = 그 기준에서 경계에 드는 같은 레벨 저작 실(손으로 그린 것 포함, 다시 계산한 모양)의 어느 영역에도 안쪽 점이 들지 않는다.
+      - 새 실: space.from_walls 와 같은 이름 규칙(SP-<id 끝 6자>)·같은 함수(경계·섬 구멍)·출처 표식(방식·섬 여부·기준점)이고, 분류·높이는 원래 실을 이어받는다. 위상·옵션 소속(Phasing·DesignOption)도
+        원래 실의 값을 그대로 준다(영역이 그 기준으로 계산됐고, 다음 다시 계산도 같은 기준이어야 하기 때문이다).
+    원래 실이 여럿이면 id 순 첫 실에서 갈라진 것으로 센다. 아무것도 지우지 않는다."""
+    import types
+
+    from dobim_core import dopts as DO
+    from dobim_core import phases as PH
+    st = ctx.st
+    made: list = []
+    skipped: list = []
+    for (lv, _basis, islands), info in keep.items():
+        faces, columns, hid, hits = info["faces"], info["columns"], info["hid"], info["hits"]
+        members = sorted(s for s, h in hits.items() if h is not None and res[s]["status"] in ("changed", "unchanged"))
+        if not members:
+            continue
+        taken = {h for h in hits.values() if h is not None}
+        cand = []
+        for i, f in enumerate(faces):
+            if i in taken or RG._area2(f["center"]) / 2.0 / 1e6 < FILL_MIN_M2:
+                continue
+            cand.append((i, SB.interior_point(f["center"], [h["center"] for h in f.get("holes", ())])))
+        if not cand:
+            continue
+        grid_old = SB.Grid((s, old[s]["boundary"]) for s in members)
+        cover = []   # 이 기준에서 경계에 드는 같은 레벨 저작 실(다시 계산한 모양)
+        for e in sorted(st.by_kind.get("space", ())):
+            r = st.el[e]
+            if r["origin"] != "authored" or _lv(ctx, e) != lv or (hid is not None and hid(e)):
+                continue
+            p = res[e]["params"] if e in res and res[e]["status"] == "changed" else r["params"]
+            cover.append((e, p["boundary"], p.get("holes", ())))
+        grid_cov = SB.Grid((e, b) for e, b, _h in cover)
+        for i, pt in cand:
+            origin = next((members[j] for j in grid_old.at(pt) if SB.inside(old[members[j]]["boundary"], old[members[j]].get("holes", ()), pt)), None)
+            if origin is None:
+                continue   # 원래 비어 있던 영역
+            if any(SB.inside(cover[j][1], cover[j][2], pt) for j in grid_cov.at(pt)):
+                continue   # 이미 실이 있다
+            src = old[origin][K.SPACE_SRC_KEY]
+            f = faces[i]
+            poly = C._room_shape(ctx, RG, src["edge"], f)
+            holes = C._room_holes(ctx, types.SimpleNamespace(edge=src["edge"]), RG, f, poly, columns) if islands else []
+            why = K.polygon_problem([list(q) for q in poly])
+            if why:
+                skipped.append({"id": origin, "reason": f"갈라져 나온 영역의 경계가 올바르지 않다: {why}"})
+                continue
+            sid = ctx.new_id("space")
+            sp = {"name": f"SP-{sid[-6:]}", "category": old[origin]["category"], "boundary": [[x, y] for x, y in poly], "height": old[origin]["height"]}
+            if holes:
+                sp["holes"] = [[[x, y] for x, y in h] for h in holes]
+            sp[K.SPACE_SRC_KEY] = {"edge": src["edge"], "islands": islands, "seed": SB.interior_point(poly, holes)}
+            why = K.row_params_error("space", sp)
+            if why:
+                skipped.append({"id": origin, "reason": f"갈라져 나온 영역의 실이 올바르지 않다: {why}"})
+                continue
+            ctx.put_el(sid, C.row("space", "IfcSpace", "space.basic", sp))
+            ctx.rel("on_level", sid, lv, True)
+            for pset in (PH.PSET, DO.PSET):   # 원래 실의 위상·옵션 소속을 이어받는다(작업 위상으로 표시하지 않는다)
+                for prop, val in sorted(ctx.psets(origin).get(pset, {}).items()):
+                    ctx.set_prop(sid, pset, prop, val)
+            cover.append((sid, sp["boundary"], sp.get("holes", ())))
+            grid_cov = SB.Grid((e, b) for e, b, _h in cover)   # 겹치는 새 영역이 둘 이상 생기지 않게 다시 색인한다(드물다)
+            made.append({"id": sid, "from": origin, "area_m2": round(SB.area_m2(poly, holes), 4)})
+    return made, skipped
+
+
 class SpaceRebound(A):
     ids: list[Id] | None = Field(None, min_length=1, max_length=IDS_MAX,
                                  description="다시 계산할 공간. 생략하면 벽에서 만든 공간(space.from_walls 가 만든 것) 전부. 손으로 그린 공간을 주면 건드리지 않고 skipped 로 알린다")
     level: Id | None = Field(None, description="이 레벨의 공간만(ids 와 함께 줄 수 없다)")
+    fill: bool = Field(False, description="참이면 다시 계산한 뒤 실이 없는 새 영역 중 원래 실에서 갈라져 나온 영역에만 실을 만든다(분리선·칸막이로 둘이 된 큰 실의 남은 쪽). "
+                                          "원래 비어 있던 영역에는 만들지 않는다. 이름·출처 표식은 space.from_walls 와 같고 분류·높이·위상·옵션은 원래 실을 따른다. 기본 거짓은 이전 동작 그대로다")
 
     @model_validator(mode="after")
     def _one(self):
@@ -172,7 +282,9 @@ def space_rebound(ctx, a: SpaceRebound):
                 if st.el[s]["origin"] == "authored" and src_of(st.el[s]) is not None and (a.level is None or _lv(ctx, s) == a.level)]
     g = ctx.fresh()
     sep_open: dict = {}
-    res = analyze(ctx, g, sids, sep_open=sep_open)
+    keep: dict | None = {} if a.fill else None
+    res = analyze(ctx, g, sids, sep_open=sep_open, keep=keep)
+    old = {sid: st.el[sid]["params"] for sid in res} if a.fill else {}   # 다시 계산하기 전의 영역(fill 이 "갈라져 나온" 영역을 가린다)
     changed, notenc = [], []
     for sid, r in res.items():
         if r["status"] == "changed":
@@ -185,8 +297,16 @@ def space_rebound(ctx, a: SpaceRebound):
     levels = {r["level"] for r in res.values() if r["level"] is not None}
     final = {sid: r["params"] for sid, r in res.items() if r["status"] == "changed"}
     red = [{"level": lv, "ids": ids} for lv, ids in redundant_groups(ctx, g, levels, final) if any(i in res for i in ids)]
+    made: list = []
+    if a.fill:   # 다시 계산한 뒤 갈라져 나온 빈 영역에 실을 만든다(중복 묶음을 센 뒤라 새 실은 묶음에 들지 않는다). 기본(거짓)은 이전 동작 그대로다
+        made, fskipped = fill_new(ctx, res, keep, old)
+        skipped += fskipped
     out = {"targets": len(sids), "changed": changed[:LIST_MAX], "changed_count": len(changed), "unchanged": sum(1 for r in res.values() if r["status"] == "unchanged"),
            "not_enclosed": notenc[:LIST_MAX], "redundant": red[:LIST_MAX]}
+    if a.fill:
+        out["created"] = made[:LIST_MAX]
+        if len(made) > LIST_MAX:
+            out["created_count"] = len(made)
     if skipped:
         out["skipped"] = skipped[:LIST_MAX]
     if len(notenc) > LIST_MAX:
@@ -196,7 +316,7 @@ def space_rebound(ctx, a: SpaceRebound):
         out["separation_open"] = [{"id": i, "point": [x, y]} for i, x, y in ends[:LIST_MAX]]
         if len(ends) > LIST_MAX:
             out["separation_open_count"] = len(ends)
-        ctx.warn(f"끝이 벽·다른 분리선에 닿지 않은 실 분리선 끝 {len(ends)}곳은 실을 나누지 못한다(벽 중심선·분리선에 1mm 안으로 닿아야 한다)")
+        ctx.warn(SS.OPEN_WARN.format(n=len(ends)))
     if not sids and a.ids is None:
         ctx.warn("벽에서 만든 공간이 없다")
     if notenc:

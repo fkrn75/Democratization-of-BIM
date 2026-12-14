@@ -201,6 +201,7 @@ def _transform(ctx, sel: list, xf: X.Xf) -> dict:
     s = set(sel)
     _guard_in_place(ctx, sel)
     followed, lost = set(), []
+    seps: dict = {}   # 실 분리선(W2 여든두 번째 PR): 레벨 -> 옛·새 점 목록(낡은 실 안내용)
     order = [e for e in sel if st.el[e]["kind"] != "railing"] + [e for e in sel if st.el[e]["kind"] == "railing"]
     for e in order:
         r = st.el[e]
@@ -215,6 +216,8 @@ def _transform(ctx, sel: list, xf: X.Xf) -> dict:
         if kind == "railing" and p.get("src") in s and e in followed:
             continue
         new = _check(kind, e, X.params(kind, p, xf))
+        if kind == "spacesep":
+            seps.setdefault(ctx.rels_out("on_level", e)[0], []).extend([p["pts"], new["pts"]])
         if kind in HOSTED_KINDS and p.get("host_plane") is not None and p["host_plane"] not in s:   # 평면에 놓인 솔리드·모델 선·문자만 돌리면 평면에서 떨어질 수 있다(W2 서른두 번째·서른세 번째 PR)
             from dobim_core import commands_refplane as CRP
             CRP.check_hosted_row(ctx, e, new)
@@ -234,6 +237,10 @@ def _transform(ctx, sel: list, xf: X.Xf) -> dict:
     if any(st.el[e]["kind"] == "slab" and st.el[e]["params"].get("use") == "pad" for e in sel):   # 건물 패드(W2 서른다섯 번째 PR): 회전·대칭 뒤 다른 패드와 겹치면 거절한다
         from dobim_core import commands_pad as CPD
         CPD.check_overlaps(ctx)
+    if seps:   # 실 분리선을 돌리거나 대칭하면 옛 자리·새 자리의 실이 낡을 수 있다(없으면 아무것도 더하지 않는다)
+        from dobim_core import commands_spacebound as CSB
+        for lv, pl in seps.items():
+            CSB.warn_stale(ctx, lv, pl)
     return {"count": len(sel), **({"railings_not_followed": lost[:ANS_IDS]} if lost else {})}
 
 
@@ -309,6 +316,9 @@ def _copy_set(ctx, sel: list, xf: X.Xf, level, ids: list, warn_top: list) -> lis
         if kind in OWNER_KINDS:   # 복사본은 자식을 새로 만든다(원본 자식 id 를 가리키지 않는다)
             p["children"] = []
         ctx.put_el(nid, dict(r, origin="authored", params=_check(kind, nid, p)))
+        if kind == "spacesep":   # 실 분리선 복사본(W2 여든두 번째 PR): 복사본 자리의 실이 낡을 수 있다
+            from dobim_core import commands_spacebound as CSB
+            CSB.warn_stale(ctx, level or ctx.rels_out("on_level", e)[0], [p["pts"]])
     for e in sel:   # 관계: 층·호스트·타입·조인(둘 다 복사한 벽끼리)
         nid = mp[e]
         for h in ctx.rels_in("hosts", e):

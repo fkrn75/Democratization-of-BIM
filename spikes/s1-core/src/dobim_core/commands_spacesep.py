@@ -49,6 +49,8 @@ def spacesep_create(ctx, a: SpaceSepCreate):
     p = _checked({"name": a.name or f"SEP-{a.id[-6:]}", "pts": [[float(x), float(y)] for x, y in a.pts]})
     ctx.put_el(a.id, row(SS.KIND, "IfcVirtualElement", "spacesep.basic", p))
     ctx.rel("on_level", a.id, a.level, True)
+    from dobim_core import commands_spacebound as CSB
+    CSB.warn_stale(ctx, a.level, [p["pts"]])   # 같은 레벨에 다시 계산할 실이 있으면 경고 한 줄(W2 여든두 번째 PR). 없으면 응답은 이전과 같다
     return {"id": a.id}
 
 
@@ -79,4 +81,7 @@ def spacesep_set(ctx, a: SpaceSepSet):
         return {"id": a.id, "changed": False}
     _checked(p)
     ctx.put_el(a.id, dict(r, params=p))
+    if p["pts"] != r["params"]["pts"]:   # 모양을 옮겼을 때만(이름만 바꾸면 경계에 영향이 없다): 옛 자리·새 자리 모두 낡은 실의 후보다
+        from dobim_core import commands_spacebound as CSB
+        CSB.warn_stale(ctx, ctx.rels_out("on_level", a.id)[0], [r["params"]["pts"], p["pts"]])
     return {"id": a.id, "changed": True}
