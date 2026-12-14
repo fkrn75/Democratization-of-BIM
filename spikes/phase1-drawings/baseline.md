@@ -7994,3 +7994,121 @@ T0·일람표 경로(`queries.py`·`engine.py`·`ifc_model.py`)와 도면 경로
 
 ### 139.13 참고한 외부 자료
 외부 페이지는 읽지 않았다. 설치된 ifcopenshell 0.9.0 의 소스(`ifcopenshell/guid.py` 의 `new`·`compress`·`expand`, `file.py` 의 `create_entity`·`__getattr__`)를 읽어 GlobalId 압축 규칙(앞 영 바이트 둘·base64·IFC 문자표)과 엔티티 생성 경로를 확인했다.
+
+## 140. W2 여든한 번째 PR: 실 분리선(방 분리선) — 132.10·133.12 의 남은 것 (2026-12-15, 브랜치 phase2/w2-room-separation)
+
+#151~#155 는 위상 편집과 속도였다. 이번에는 기능으로 돌아간다. Revit 의 방 분리선(Room Separation Line)은 벽 없이 열린 공간(거실·주방, 로비·복도)을 방 둘로 나누는 선이다. 이 구현의 실(`space`)은 경계 다각형을 저장한 요소이고 경계는 벽·섬 기둥에서만 계산했다(133): 열린 공간을 나눌 수 없었고 132.10·133.12 가 "실 분리선 요소가 없다 — 분리선을 더하면 `analyze` 의 벽 목록에 같은 판정(`bound_pred`)으로 넣으면 된다"고 남겼다. 이번에 **레벨 위 폴리라인 요소 `spacesep`** 를 두고(기능 1) 평면 그림·VG 숨김과 IFC 매핑을 정했다(기능 2). `space.rebound` 의 `ids` 에 벽·분리선 id 를 받는 편의(기능 3)는 하지 않았다(140.9). **새 명령 둘**(`spacesep.create`·`spacesep.set`, 레지스트리 446 -> 448). 시험은 `tests/test_w2_space_separation.py`(31개), 합성 데이터만.
+
+### 140.1 이미 해결된 것 / 확인한 규약 (코드 확인)
+- 실 경계의 입력은 `commands._level_walls`(레벨의 저작 벽 `(키, 시작, 끝, 두께)`; 곡선 벽은 중심선 조각 현들) 한 곳이고 `space.from_walls`·`space.rebound`(`commands_spacebound.analyze`)·`model.check` 의 `space_unenclosed`·`space_stale` 이 모두 이 함수를 부른다. 위상·옵션은 `viewphase.bound_pred` 가 만든 판정 함수 `hid(요소 id)` 를 받아 뺄 요소를 건너뛴다(132.2 규약표: 기준 위상이 끝났을 때 남은 기존·신설만 든다).
+- 평면 그래프 `regions.find_faces` 는 벽 축선을 서로의 교점·T 접합점(허용 오차 `SNAP = 1mm`)에서 잘라 면을 찾고 한쪽만 이어진 가지(막다른 벽)를 걷어낸다. 방 경계는 `inner_polygon` 이 변마다 두께/2 만큼 안쪽으로 옮긴 선들의 교점이다. **그래서 두께 0 인 "벽"은 별도 코드 없이 (a) 닿아 닫으면 면을 나누고 (b) 어디에도 닿지 않은 끝은 막다른 가지로 걷어지고 (c) 경계가 선 위치 그대로다**(두께/2 = 0).
+- 모델 선(`modelline`)은 비 IFC 의도 요소(DoBIM_Defs 왕복)이고 기준 요소(`phases.REFERENCE_KINDS`: 통심선·참조 평면·레벨·모델 선·모델 문자)라 위상·옵션 속성을 줄 수 없고(속성은 IFC 신원에 붙는 속성셋 `Phasing`·`DesignOption` 이다) 위상 필터·옵션 숨김도 받지 않는다. 3D 요소라 평면·단면·입면에 모두 그려진다.
+- `phase.set`·`dopt.assign`·`phases.stamps`(새 `.create` 요소에 작업 위상 표시)는 `phases.phaseable_kinds`(= `geometric` 종류 + 외래)에 든 종류에 쓴다.
+- 분리선 요소는 없었다(`grep` 으로 확인).
+
+### 140.2 결정: 모델 선에 표시를 더하지 않고 새 종류 `spacesep` 를 둔다
+| 비교 | 모델 선 + 표시(`separation: true`) | **새 종류 `spacesep`(채택)** |
+|---|---|---|
+| 위상·옵션 판정(`bound_pred`) | **불가**: 모델 선은 REFERENCE_KINDS 이고 비 IFC 라 `Phasing`·`DesignOption` 속성셋을 가질 수 없다. 철거된 분리선을 경계에서 뺄 수 없다(요구 위반). REFERENCE_KINDS 에서 빼면 위상 속성이 없는 모든 모델 선이 첫 위상으로 판정돼 "신설만" 뷰에서 사라진다(예순네 번째 PR 이 막은 결함) | 가능: IFC 신원이 있고 `geometric` 이라 `phase.set`·`dopt.assign`·작업 위상 표시가 그대로 걸린다. `_level_walls` 의 `hid` 를 벽과 같이 받는다 |
+| 기존 구조에 닿는 곳 | `modelline.create` 의 스키마(인자 추가), 모양(호·참조 평면·높이)이 분리선에 맞지 않아 검사 분기, 단면·입면·3D 장면에서 빼는 그림 분기, `modelline.list` 응답 | 새 종류 등록(`kinds`), IFC 투영 한 함수, 의도 복원 몇 줄. 모델 선·벽 코드는 바뀌지 않는다 |
+| IFC | 비 IFC(IFC 파일에서 외부 도구가 볼 수 없음) | `IfcVirtualElement` |
+- 새 종류는 코드 변경 면에서는 더 많지만(`kinds`·`queries`·`ifc_model`·`foreign`·그림·VG) **기존 요소의 행·검사·도면 경로를 바꾸지 않는다**(분리선이 없으면 모든 새 분기가 빈 값이다). 표시 방식은 위상·옵션 요구를 만족할 수 없어 버렸다.
+
+### 140.3 기능 1: 저장·명령
+- 저장: 행 `spacesep`(IFC 클래스 `IfcVirtualElement`, 패밀리 `spacesep.basic`), `params = {"name", "pts": [[x, y], ...]}`(점 2~64개, mm, 이웃한 점 1mm 이상). 첫 점과 마지막 점이 같으면 닫힌 꺾은선(점 4개 이상). 레벨은 공간처럼 관계 `on_level` 이다(`params` 에 두지 않는다). 프로젝트당 5000개 상한.
+- 명령(`group = model.space`): `spacesep.create(level, pts, name?, id?)`·`spacesep.set(id, pts?, name?)`(점 전체 교체: 옮기기·모양 고치기). **그 밖은 공통 명령**이 한다: 지우기 `element.delete`, 복사·다른 레벨 복사·회전·대칭 `element.copy`·`rotate`·`mirror`(`EDIT_KINDS`·`xform.spacesep`: 점을 같은 변환으로), 조회 `element.get`·`element.query kind=spacesep`·`model.stats`(`counts.spacesep`, 있을 때만), 위상·옵션 `phase.set`·`dopt.assign`. 공통 명령에는 점 편집·단순 이동이 없어 `spacesep.set` 을 더했다(`modelline.move` 같은 `dx/dy` 는 두지 않았다: 점을 주면 같다).
+- 실행 취소·다시 실행·저장·다시 열기·병합·복사(`element.copy`)가 된다(시험 2·IFC 왕복·`kit.full_check`).
+- VG 범주 `spacesep` 를 더했다(`K.VG_MODEL_CATS`·`view.vg.set category`; 필터 범주는 아니다).
+
+### 140.4 경계 입력 규약표 (`space.from_walls`·`space.rebound`·`model.check`)
+| 항목 | 규칙 |
+|---|---|
+| 입력 | `commands._level_walls` 가 그 레벨의 분리선(`hid` 를 통과한 것)을 선분마다 `("~"+id, 시작, 끝, 0.0)` 으로 벽 목록에 더한다. 키의 `~`(ASCII 에서 id 글자 `[0-9A-Za-z_$]` 뒤)는 같은 두 점을 잇는 벽이 있으면 벽이 이기게 한다(`find_faces` 는 정렬된 키의 앞선 것을 쓴다). 한 분리선의 선분은 키가 같아 공선 꼭짓점이 걷어진다 |
+| 나눔 | 분리선이 벽 축선(또는 다른 분리선)에 닿아 영역을 닫으면 그 영역이 둘로 나뉜다. **나뉜 실의 면적 합은 나누기 전과 같다**(두께 0) — 시험이 22.04 = 11.02 + 11.02 를 고정 |
+| 끝이 닿지 않음 | 닿는다 = 벽 축선 또는 다른 분리선과 1mm(= 벽 끝과 같은 `regions.SNAP`) 안. 닿지 않은 끝은 막다른 가지라 걷어져 **나뉘지 않는다**. 진단: `space.from_walls`·`space.rebound` 응답 `separation_open`(`[{id, point}]`, 앞 200개, 넘으면 `separation_open_count`)과 경고 한 줄. 모두 닿으면 키가 없다(응답은 이전과 같다). 벽 몸체 안에 든 끝(벽 면까지 그린 선)은 닿은 것으로 보지 않는다: 분리선은 **벽 중심선(축선)까지** 잇는다(140.14) |
+| 마감·중심 | 분리선 쪽 경계는 `edge = inner`(벽 안쪽 면)·`center` 와 관계없이 선 위치 그대로다(벽 쪽만 안쪽 면/중심선) |
+| 섬 | 어디에도 닿지 않은 닫힌 분리선은 섬이다: 안쪽 방과 바깥 방(안쪽 구멍을 뺀 면적)으로 나뉜다. 닫힌 선은 끝이 없어 `separation_open` 이 아니다 |
+| 위상·옵션 | 벽과 **같은 `hid`**(`viewphase.bound_pred`) 를 통과해야 든다: 그 위상이 끝났을 때 철거된·임시·미래·이미 철거인 분리선과 이 구성의 옵션 밖 분리선은 경계가 아니다(시험 3). 새 분리선은 `phases.stamps` 가 작업 위상으로 생성 위상을 표시한다 |
+| 다른 레벨 | 분리선은 자기 레벨의 경계에만 든다 |
+| `model.check` `space_open` | 실 경계 변을 같은 레벨 벽이 덮는지 보는 기존 점검이 분리선(두께 0)도 덮개로 본다(분리선 위의 변이 열림으로 오탐되지 않게). 분리선이 없으면 이전 경로 |
+| 면적 평면 gross·legal | 두께 없는 선이라 벽 윤곽·벽 중심선 영역의 합집합을 바꾸지 않는다(손대지 않았다) |
+
+### 140.5 흐름(자동 재계산은 하지 않는다: 133.2)
+이미 만든 실은 분리선을 더하거나 옮기거나 지워도 따라가지 않는다. `model.check` 의 `space_stale`(134)이 "저장된 경계가 현재 벽·분리선 기준 경계와 다르다(면적 22.04 -> 11.02 ㎡)"를 알리고 `space.rebound` 가 고친다. 큰 실에 분리선을 더한 경우: ① `space.rebound` 가 그 실을 기준점이 든 쪽 반으로 줄인다(기준점이 분리선 위면 점-다각형 규칙이 한쪽을 정한다: 133.12) ② `space.from_walls all` 이 남은 반쪽에 실을 만든다(이미 있는 반쪽은 "같은 경계의 공간이 이미 있다"로 건너뛴다). 분리선을 지우면 두 실이 같은 영역이 되어 133 의 `redundant` 로 알리고 면적은 한 번만 센다(134). 시험 4.
+
+### 140.6 기능 2: 그림·VG·일람표
+- **평면에만 가는 선**으로 그린다(`drawing_model.spacesep_marks`: 등급 `hatch` 0.09mm 실선, 문자 없음). 모델 선과 같은 규칙으로 평면 뷰(모드 없는 일반 평면)에만 그리고 **반사 천장 평면·면적 평면·배치도·범례·제도 뷰에는 그리지 않는다**. 뷰의 레벨이 분리선의 레벨일 때만 보인다. **단면·입면·3D 장면(뷰 장면의 단면·입면 행)에는 없다**. 도면 경로는 `view_lines`·`view_lines_hier` 의 한 줄(`DM.view_spacesep_lines`)과 장면(`scene.view_scene`)의 한 갈래뿐이다.
+- 기존 VG 로 숨긴다: `view.vg.set category=spacesep`(`hidden`·색·굵기). 뷰의 위상 필터·옵션 숨김도 다른 모델 요소처럼 걸린다(기존 = 회색, 신설만 뷰에서 숨김: 시험 5). GUI 장면(`shown_scene`)에서도 숨은 분리선은 집지 않는다.
+- 일람표·물량(`ROW_KINDS`·`TAKEOFF_KINDS`)·간섭 검토(`SHAPE_KINDS`)에 들지 않는다. 시험이 `schedule.table walls`·rooms 가 그대로임을 고정한다.
+
+### 140.7 IFC 매핑
+- **`IfcVirtualElement`**(IFC2X3·IFC4 모두 있다)로 투영한다. 근거: buildingSMART 가 이 클래스를 "이웃한 두 공간 사이처럼 닫히지 않은 가상의 경계를 주는 특별한 요소"로 정의한다(출처 140.15). `IfcAnnotation` 은 2D 주석(도면 표기)이라 실 경계 의미가 없다. `ObjectType = SPACE_SEPARATION`(IFC4 의 `PredefinedType BOUNDARY` 는 IFC4.3 에서 생겼고 IFC4·IFC2X3 에는 없어 ObjectType 으로 알린다), 이름, 층에 담김(`IfcRelContainedInSpatialStructure`), 레벨 원점 배치, 몸체 표현은 점들의 `IfcPolyline` 하나를 담은 `GeometricCurveSet`(대지 경계와 같은 방식). 의도는 `DoBIM_Intent` 속성셋(종류·이름·점·레벨)이 싣는다.
+- **내보내기**: IFC4·IFC2X3 모두 외부 검사(`ifcopenshell.validate`, express 규칙) 오류 0(시험 6). `IfcSpaceBoundary`(`IfcRelSpaceBoundary`)는 만들지 않는다(이 구현은 공간 경계 관계를 투영하지 않는다).
+- **다시 가져오기**: DoBIM 이 내보낸 파일은 `DoBIM_Intent` 로 `spacesep` 가 복원되고(`foreign._parse_intent`, 클래스 `IfcVirtualElement` 와 의도가 밝힌 종류가 일치해야 한다) 해시 3종·재내보내기 바이트가 같다(시험 6). **의도 속성셋이 없는 `IfcVirtualElement`(다른 도구의 파일)는 외래 요소로 남고 경계에 들지 않는다**(시험: 의도를 지운 파일을 가져와 `space.from_walls` 가 나누지 않음). `IMPORTABLE_BY_CLASS` 에 `IfcVirtualElement` 를 넣지 않은 이유다.
+- IFC 출력 변화: 분리선이 있는 프로젝트에만 `IfcVirtualElement` 가 더해진다. 분리선이 없는 프로젝트의 IFC 는 같다(시험·183 파일).
+
+### 140.8 의도한 변화·하위호환
+- **의도한 변화**: ① 새 종류·명령·VG 범주(레지스트리 446 -> 448, `view.vg.set` 의 범주 목록·`element.query` 의 종류 목록에 `spacesep`) ② 분리선이 있는 프로젝트의 실 경계·`space_open`·평면 그림·IFC(`IfcVirtualElement`) ③ `space.from_walls`·`space.rebound` 응답의 `separation_open`(끝이 닿지 않은 분리선이 있을 때만) ④ `model.stats` 의 `counts.spacesep`(있을 때만).
+- **하위호환**: 분리선이 없는 프로젝트는 응답 키·값·그림·IFC·해시가 이전과 같다(시험: 응답 키 집합·`model.check` counts 키·도면 선분, 기준 도면 183 파일 같음). 모델 선·벽 코드는 바뀌지 않았다.
+
+### 140.9 기능 3: `space.rebound` 의 `ids` 에 벽·분리선 id — 하지 않았다
+133.12 의 "벽 id 를 주면 그 벽이 경계인 실을 다시 계산하는 편의"는 이번에 하지 않았다. 근거: 실이 그 벽에 "묶여 있다"는 정보는 저장되지 않는다(저장된 경계와 기준점뿐). 현재 위치 기준 새 영역의 변 목록으로 찾으면 **벽을 옮기거나 지운 뒤에는 옛 자리의 실을 못 찾는다**(지운 벽은 id 가 모델에 없다). 옛 자리는 저장된 경계와 현재 벽의 기하 대조로만 알 수 있어 근사 규칙(허용 오차·평행 판정)이 따로 필요하고, 그 규칙이 `ids` 의 의미를 "경계였던 실"과 "경계인 실"로 갈라 놓는다. 한 줄로 안전하게 넣을 수 없어 다음 PR 로 남긴다(`level` 로 좁혀 다시 계산하면 같은 효과다).
+
+### 140.10 시험이 고정하는 것 (`tests/test_w2_space_separation.py` 31개)
+1. 명령(8): 만들기 저장 모양·관계·IFC 클래스, 잘못된 입력 거절(점 하나·65개·1mm 미만·닫힘·없는 레벨·범위·중복 id), 고치기·같은 값 무변경·지우기·되돌리기·다시 실행, 복사·회전·대칭·다른 레벨 복사, 위상을 가질 수 있는 종류(모델 선과의 대비).
+2. 실 경계(8): 면적 합 보존(22.04 = 11.02 x 2), 마감·중심 방식과 무관한 선 위치, 끝이 벽에 닿지 않으면 나뉘지 않음과 진단·고쳐서 나뉨, 1mm 허용 오차(0.5mm 안, 2mm 밖), 분리선 둘(3분할)·꺾은선(L 자), 닫힌 선(섬: 1.0 + 21.04), 다른 레벨.
+3. 위상·옵션(3): 철거된 분리선은 그 위상 실의 경계가 아님(기존에서 지어 신설에서 철거 / 철거 위상을 기존으로 고치면 합쳐짐 / 다른 위상의 겹침은 중복 아님), 옵션 밖 분리선, 작업 위상 표시.
+4. 낡음·다시 계산(5): 분리선을 더함 -> `space_stale` -> `space.rebound` + `space.from_walls` 로 둘(면적 합 같음), 옮김 -> 낡음 2 -> 고침(9.12 + 12.92 = 22.04), 지움 -> 중복 알림, `space_open` 오탐 없음, 분리선 없는 프로젝트의 응답 키.
+5. 그림(5): 평면에만 한 선분 더해지고 단면·입면·반사 천장·면적 평면·다른 레벨 평면의 선분은 그대로, VG 숨김·색 재정의·GUI 장면, 위상 필터, 일람표·물량 불변, 증분 == 전체(`RefGraph`).
+6. IFC(3): 내보내기 구조·IFC4/IFC2X3 검증 0·가져오기 왕복(해시·바이트 같음)·가져온 분리선이 경계로 쓰임, 의도 없는 `IfcVirtualElement` 는 외래, 전체 재생·새로 열기·IFC 검증(`kit.full_check`).
+7. 하위호환·계약(3): 분리선 없는 프로젝트의 평면에 분리선 선분 없음, 레지스트리 448·요약 길이, 경계 입력 변환·열린 끝 순수 함수.
+- **재현 실행**: 140.12 에 적었다(main 에서 31개 중 29개 실패, 2개는 대조 시험).
+
+### 140.11 고친 기존 시험과 근거
+- 명령 개수를 446 으로 고정한 시험 8개(`test_w2_catalog_area_volume`·`test_w2_catalog_units`·`test_w2_coords_get_dms`·`test_w2_dup_inherited_links`·`test_w2_georef_multi`·`test_w2_ifc4x3_import`·`test_w2_open_speed`·`test_w2_phase_filter_settings`)의 기대값만 448 로 고쳤다. 근거: 새 명령 2개(`spacesep.create`·`spacesep.set`).
+- `tests/test_integration_g1.py` 의 두 곳: `PROJECTED_KINDS` 투영 순서에 `spacesep` 를 `space` 다음에 끼웠다(레벨에만 의존하는 order 1 이고 같은 order 안은 이름순이다), 모든 종류를 한 프로젝트에서 만드는 시험에 `spacesep.create` 한 줄을 더했다(`kinds_seen == set(ELEMENT_KINDS)`). 근거: 새 종류.
+- 그 밖의 기준값(C-4 코퍼스·골든·스키마·`model.check` 기본 항목 `CHECKS` 여섯·`commands.search` 요약 글)은 바꾸지 않았다. `actions.json` 에 GUI 액션 `space.separation` 을 더했다(`parity_g` 가 통과).
+
+### 140.12 검증
+최종 코드 커밋 `860b68a`(origin/main `98f6125` 기준: main 이 바뀌지 않아 병합 없음)에서 run-all 을 처음부터 한 번 돌렸다(01:46 시작·05:19 끝, 시작 전 DoBIM python 0개 `python-before-runall.txt`, 재부팅·일시 실패·중단 없음). 로그 수정 시각은 모두 코드 커밋(12-15 00:34) 이후다. 사전에 관련 시험(열기·T0·IFC 투영·위상·옵션·VG·실·면적 평면·모델 선·내보내기·레지스트리 개수·GUI 등 86개 파일, `pre-tests.txt`)을 돌렸다(기록 아님): 1건 실패(`test_integration_g1` 의 투영 순서·종류 목록: 140.11)를 고친 뒤 통과했고 `tools/parity.py` 도 단독으로 한 번 통과를 확인했다.
+
+| 항목 | 결과 |
+|---|---|
+| 전체 시험(`--ignore=tests/test_slow.py tests`) | `tests exit 0` (새 시험 31개 포함) |
+| `tests/test_slow.py` | `slow exit 0` |
+| `tools/parity.py`(MCP·CLI 패리티) | `parity exit 0`, 레지스트리 448개·예시를 실행한 명령 448개, `"mismatches": []`, `"pass": true`(픽스처 상태·IFC 해시는 이전과 같다) |
+| `tools/parity_g.py` | `parity_g exit 0` (GUI 액션 160개) |
+| 기준 도면(`run_baseline.py --sheets`) main(`98f6125`) 대 브랜치 | `diff exit 0`, `files: 183`(183 파일 바이트 같음) |
+| 외래 로컬 시험(`test_foreign_drawings`·`test_foreign_occlusion`) | `foreign-local exit 0` |
+| s10 headless 시험 | `s10 exit 0` |
+
+- **재현 실행**(main `base/` 에 시험 파일을 놓고 `repro-on-main-test_w2_space_separation.py.txt`, `repro-on-main-2.txt`): main 에는 `spacesep` 모듈이 없어 시험 파일은 수집 단계에서 ImportError 다. `spacesep` import 만 try/except 로 감싼 사본으로 돌리면 31개 중 **29개가 main 에서 실패**한다(명령·종류가 없다). 통과하는 2개는 main 에서도 같은 값을 고정한 대조 시험이다(분리선이 없는 프로젝트의 응답 키·`model.check` counts 키, 평면 그림에 분리선 선분이 없음).
+- **기준 도면 183 파일이 같음**: 기준 도면은 실 분리선을 쓰지 않아 바뀌지 않는 것이 맞다. 의도한 변화는 합성 시험에서만 보인다.
+- **IFC**: 분리선이 없는 프로젝트의 IFC 는 같다. 있는 프로젝트는 `IfcVirtualElement` 가 더해지고 IFC4·IFC2X3 검증 오류 0·왕복 해시 같음(시험 6, `test_integration_g1` 의 "모든 종류를 한 프로젝트에서 만든다"도 분리선을 포함해 병합·왕복 시험을 통과).
+- 수동 확인(run-all 이후라 시험으로 넣지 않았다): 분리선이 벽과 같은 두 점을 잇는 경우 벽이 이긴다(경계가 벽 안쪽 면 100·5900 그대로), 벽 일부 위에 겹치는 공선 분리선과 가운데 분리선을 이은 경우에도 둘로 나뉜다(11.02 + 11.02).
+
+### 140.13 bench
+도면 경로(`drawing.py`·`drawing_model.py`·`scene.py`·`queries.py`)와 실 경계 경로를 바꿨으므로 이전 PR 과 같은 방식으로 잰다(같은 노트북, main `98f6125`(`base/`)와 브랜치를 번갈아 각 3회·새 프로세스, **쌍마다 순서를 `(k+회차)%2` 로 번갈아**(`order-*.txt`), **main `base/` 와 작업 트리를 둘 다 `compileall` 한 뒤**(`compileall.log`) 쟀다, 시작 전 DoBIM python 0개 `python-before-bench.txt`, 모델은 직전 PR 과 같은 파일이라 선분·SVG 비교가 같은 입력이다). 결과 파일 끝이 DONE 이고 `bench-done.txt` 가 BENCHDONE 이다. 중간에 재부팅은 없었다.
+- **5만 요소 합성 모델 도면 6뷰**(`results.txt`): 중앙값 main -> 브랜치 평면 3.11 -> 3.11s(-0.1%)·단면 13.79 -> 13.90s(+0.8%)·입면 22.48 -> 22.71s(+1.0%)·반사 천장 평면 2.53 -> 2.56s(+1.1%)·**gross 4.18 -> 4.18s(+0.2%)**·**legal 5.72 -> 5.75s(+0.6%)**. **+10% 이내**(모두 +1.1% 이하), 가장 느린 입면(22.76s)도 30초 이내다. **선분 수·SVG 바이트가 모든 뷰에서 main 과 같다**(평면 31944·2,460,681B, 단면 3342·251,410B, 입면 1583·97,333B, 반사 천장 4492·522,304B, gross 32699·2,381,199B, legal 32132·2,349,937B). 분리선이 없으면 새 질의(`view_spacesep_lines`)는 개수만 읽고 빈 값이다.
+- **외래 혼합 모델**(`results-mixed.txt`): 평면 15.47 -> 15.48s(+0.1%)·단면 23.53 -> 23.59s(+0.2%)·입면 26.93 -> 26.80s(-0.5%), 프로젝트 열기 -0.0·-1.5·+0.2%. 선분·SVG 같음(세 뷰 SVG 파일 바이트 같음).
+- **위상 모델**(`results-phased.txt`): 평면 8.14 -> 8.11s(-0.3%)·단면 18.68 -> 18.50s(-1.0%)·입면 27.70 -> 29.10s(+5.0%), 열기 -0.6·-0.6·**+7.0%**(위상 없는 같은 모델 열기 +0.3%). 입면과 입면 열기만 브랜치 3회가 흩어졌다(29.27·28.12·29.10s / 3.69·3.61·3.98s): **재측정**(`results-phased-elev-re.txt`, 입면만 번갈아 각 3회, 1차 `raw-phased.txt` 보존): 입면 27.88 -> 27.60s(**-1.0%**), 열기 3.46 -> 3.44s(-0.7%), SVG 같음. 1차의 흩어짐은 잡음이었다. 선분·SVG 같음.
+- **열기·첫 변경 명령**(`results-t0.txt`, 합성·위상·외래 혼합 모델 열기 직후 첫 변경 명령 T0·첫 일람표 읽기, main 과 번갈아 각 3회): 합성 열기 1.33 -> 1.33s(+0.0%)·첫 변경 명령 1.82 -> 1.80s(-1.1%)·T0 1.26 -> 1.24s, 위상 열기 3.53 -> 3.47s(-1.7%)·첫 변경 2.92 -> 2.91s(-0.3%), 혼합 열기 8.00 -> 8.07s(+0.9%)·첫 변경 1.50 -> 1.53s(+2.0%, 같은 방향의 잡음 범위: 세 회차 1.52~1.54s). 일람표 digest 가 세 모델 모두 같다. 나빠지지 않았다.
+- **`space.from_walls` 시간**(새 `bench_sep.py`, `raw-sep.txt`, 5만 요소 합성 모델 1층의 실 1024개 지운 뒤 `all`, 새 프로세스): **분리선 없음** main 3.28s(3.22·3.28·3.38) -> 브랜치 3.29s(3.33·3.27·3.29)(+0.2%), 만든 실 1024개 같음. **분리선 있음**(브랜치만, 칸 가운데를 가로지르는 분리선 64개, 양 끝은 벽 축선에 닿음): `space.from_walls all` 3.50s(3.49·3.50·4.27: 3회차가 튀었고 중앙값은 3.50)로 실 1088개(1024 + 64)를 만든다. 분리선 없음 대비 +6.5% 는 실이 64개(6%) 더 만들어지는 몫과 같다(실당 시간 같음). 이어서 `space.rebound level`(바뀐 것 없음) 2.69·2.72·2.78s, `model.check space_open·space_stale`(1층, 실 1088개) 8.23·8.41·8.32s(`space_open` 0·`space_stale` 0).
+- **순서 효과**(`results-order.txt`): main 이 먼저 돈 쌍 대 브랜치가 먼저 돈 쌍(브랜치/main 비 중앙값): 합성 +0.6%·+0.2%, 혼합 -0.1%·-0.7%. 순서 효과는 보이지 않는다(이전 PR 의 "브랜치가 일관되게 빠르다"는 이번에 없다: 이번에는 두 코드 모두 `compileall` 한 뒤라 바이트코드 차이가 없다).
+- 프로젝트 열기·IFC 열기 경로는 바뀌지 않았다(분리선이 없으면 새 종류는 투영·복원에서 빈 값).
+
+### 140.14 한계와 다음 PR 제안
+- **분리선은 벽 중심선(축선)까지 이어야 닫힌다**: 끝이 벽 몸체(두께) 안에 들었지만 축선에 닿지 않으면(Revit 에서 벽 면까지 그린 선) 닿지 않은 것으로 진단한다(`separation_open`). 요구("벽 끝과 같은 허용 오차")를 따라 벽 몸체 안 끝을 자동으로 축선까지 늘리지 않았다. 다음 후보: 끝이 벽 몸체 안에 들면 축선까지 이어 붙이는 옵션.
+- **자동 재계산·낡음 표시는 없다**(133.2): 점검할 때만 알린다(`space_stale`). 분리선 편집 응답에 "다시 계산할 실이 있다" 경고를 더하는 것이 다음 후보다.
+- 이미 만든 큰 실에 분리선을 더한 뒤에는 `space.rebound` + `space.from_walls` 두 단계가 든다(기준점이 분리선 위에 놓이면 한쪽 반만 이어받는다).
+- 분리선은 평면(일반 평면)에만 그린다: 반사 천장 평면·면적 평면에는 그리지 않는다(면적 평면 rooms 는 저장된 실을 그린다). 3D 장면·단면·입면에는 그리지 않는다(요구). Revit 은 3D 뷰에서 보인다.
+- 분리선 점 편집은 `spacesep.set`(전체 교체)뿐이다. 선분 일부 편집·분할·원호 분리선은 없다. 곡선 분리선은 `find_faces` 가 곡선 벽을 현 조각으로 다루는 방식(`arcgeom.center_segs`)을 따라 다음 후보다.
+- `space.rebound` 의 `ids` 에 벽·분리선 id(140.9)·이어진 위상·옵션 후속·간섭 검토·치수 구속의 위상 반영·벽 접합(124.5)은 다음 PR 후보로 남는다.
+
+### 140.15 참고한 외부 자료
+- Autodesk Revit 도움말 "Add a Room Separation Line"(방 경계 요소가 없는 곳에 분리선을 더해 방을 정의한다): https://help.autodesk.com/cloudhelp/2015/ENU/Revit-Model/files/GUID-94A9F88B-93EE-4213-8991-252E92873FE0.htm
+- Autodesk Revit 도움말 "About Room Separation Lines"(분리선은 방 경계이고 평면·3D 뷰에서 보이며 자기 레벨에만 걸린다): https://help.autodesk.com/cloudhelp/2016/ENU/Revit-Model/files/GUID-6B8BDC71-D0A4-4ABA-8561-34F7AD6BAB55.htm
+- 검색 결과 요약만 확인했고 Revit 의 세부 동작(분리선이 벽과 겹칠 때 경고 등)은 직접 시험해 보지 못했다. 이 구현은 겹치면 벽이 이기게 했다(키 순서).
+
+- buildingSMART IFC4 ADD2 `IfcVirtualElement`(이웃한 두 공간 사이의 가상 경계를 주는 요소): https://standards.buildingsmart.org/IFC/RELEASE/IFC4/ADD2/HTML/schema/ifcproductextension/lexical/ifcvirtualelement.htm
+- IFC2X3 의 같은 클래스: https://iaiweb.lbl.gov/Resources/IFC_Releases/R2x3_final/ifcproductextension/lexical/ifcvirtualelement.htm (검색 결과로 확인)
