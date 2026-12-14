@@ -175,7 +175,7 @@ def _solid_intent(p) -> dict:
 def _parse_intent(kind: str, text: str) -> dict:
     """DoBIM_Intent 텍스트를 현재 코어 스키마로 해석한다. 못 하면 ValueError. 숫자는 float 로 맞춘다(저작 행과 같은 모양)."""
     d = json.loads(text)
-    extra = {"level": (), "wall": ("level", "joins"), "door": ("host",), "slab": ("level",), "stair": ("level",), "space": ("level",), "railing": ("level",), "elevator": ("level",), "roof": ("level",), "site": (), "solid": ("level",), "curtwall": ("level",), "stackwall": ("level",), "beam": ("level",), "beamsys": ("level",), "truss": ("level",), "foundation": ("level",)}[kind]
+    extra = {"level": (), "wall": ("level", "joins"), "door": ("host",), "slab": ("level",), "stair": ("level",), "space": ("level",), "railing": ("level",), "elevator": ("level",), "roof": ("level",), "site": (), "solid": ("level",), "curtwall": ("level",), "stackwall": ("level",), "beam": ("level",), "beamsys": ("level",), "truss": ("level",), "foundation": ("level",), "spacesep": ("level",)}[kind]
     if not isinstance(d, dict) or set(d) != {"kind", "params", "family_id", *extra} or d["kind"] != kind or d["family_id"] != FAMILY[kind]:
         raise ValueError("의도 모양이 현재 스키마와 다르다")
     p = d["params"]
@@ -264,6 +264,11 @@ def _parse_intent(kind: str, text: str) -> dict:
         why = K.row_params_error("foundation", out)
         if why:
             raise ValueError(f"기초가 올바르지 않다({why})")
+    elif kind == "spacesep":   # 실 분리선(W2 여든한 번째 PR): 숫자를 float 로 맞춘 뒤 코어 행 검사
+        out = _curtwall_intent(p)
+        why = K.row_params_error("spacesep", out)
+        if why:
+            raise ValueError(f"실 분리선이 올바르지 않다({why})")
     elif kind == "curtwall":   # 커튼월(W2 ARC-22): 숫자를 float 로 맞춘 뒤 코어 행 검사
         out = _curtwall_intent(p)
         why = K.row_params_error("curtwall", out)
@@ -562,7 +567,7 @@ def _parse_intent(kind: str, text: str) -> dict:
         if not isinstance(lv, str) or not _ID.match(lv) or not isinstance(joins, list) or not all(isinstance(j, str) and _ID.match(j) for j in joins):
             raise ValueError("레벨·조인 참조가 올바르지 않다")
         res["level"], res["joins"] = lv, sorted(set(joins))
-    elif kind in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation"):
+    elif kind in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation", "spacesep"):
         if not isinstance(d["level"], str) or not _ID.match(d["level"]):
             raise ValueError("레벨 참조가 올바르지 않다")
         res["level"] = d["level"]
@@ -1316,6 +1321,8 @@ def plan_import(data: bytes) -> ImportPlan:
             kind = "truss"
         if claimed == "foundation" and p.is_a() == "IfcFooting":   # 구조 기초(W2 스물아홉 번째 PR): IfcFooting 은 의도가 밝힌 종류를 따른다(의도 없는 IfcFooting 은 외래)
             kind = "foundation"
+        if claimed == "spacesep" and p.is_a() == "IfcVirtualElement":   # 실 분리선(W2 여든한 번째 PR): IfcVirtualElement 는 의도가 밝힌 종류를 따른다(의도 없는 IfcVirtualElement 는 외래로 남는다)
+            kind = "spacesep"
         if claimed == "beam" and p.is_a() == "IfcMember":   # 가새(W2 스물네 번째 PR): IfcMember 로 나간 보(brace). 클래스·표식은 아래에서 맞춰 본다
             kind = "beam"
         if is_type and kind != "ftype":
@@ -1373,7 +1380,7 @@ def plan_import(data: bytes) -> ImportPlan:
                     bad = f"IFC 클래스({cls_of.get(g)})가 IfcFooting 과 다르다"
                 elif "host" in it["params"] and cand.get(it["params"]["host"], {}).get("kind") != ("wall" if it["params"]["form"] == "strip" else "finst"):
                     bad = "호스트(기둥·벽)가 없다"
-            elif it["kind"] in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "beam"):
+            elif it["kind"] in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "beam", "spacesep"):
                 if cand.get(it["level"], {}).get("kind") != "level":
                     bad = "레벨 참조가 없다"
                 elif it["kind"] == "solid" and cls_of.get(g) != K.SO.SOLID_CATEGORIES[it["params"]["category"]][0]:
@@ -1406,12 +1413,12 @@ def plan_import(data: bytes) -> ImportPlan:
         if it["kind"] in ("ftype", "finst"):
             rows[g] = {"kind": it["kind"], "ifc_class": cls_of[g], "origin": "authored", "family_id": it["family_id"], "params": it["params"]}
         else:
-            cls = K.SO.SOLID_CATEGORIES[it["params"]["category"]][0] if it["kind"] == "solid" else {"level": "IfcBuildingStorey", "wall": "IfcWall", "door": "IfcDoor", "slab": "IfcSlab", "stair": "IfcStair", "space": "IfcSpace", "railing": "IfcRailing", "elevator": "IfcTransportElement", "roof": "IfcRoof", "site": "IfcSite", "curtwall": "IfcCurtainWall", "stackwall": "IfcWall", "beam": "IfcMember" if it["params"].get("brace") else "IfcBeam", "beamsys": "IfcElementAssembly", "truss": "IfcElementAssembly", "foundation": "IfcFooting"}[it["kind"]]
+            cls = K.SO.SOLID_CATEGORIES[it["params"]["category"]][0] if it["kind"] == "solid" else {"level": "IfcBuildingStorey", "wall": "IfcWall", "door": "IfcDoor", "slab": "IfcSlab", "stair": "IfcStair", "space": "IfcSpace", "railing": "IfcRailing", "elevator": "IfcTransportElement", "roof": "IfcRoof", "site": "IfcSite", "curtwall": "IfcCurtainWall", "stackwall": "IfcWall", "beam": "IfcMember" if it["params"].get("brace") else "IfcBeam", "beamsys": "IfcElementAssembly", "truss": "IfcElementAssembly", "foundation": "IfcFooting", "spacesep": "IfcVirtualElement"}[it["kind"]]
             rows[g] = {"kind": it["kind"], "ifc_class": cls, "origin": "authored", "family_id": FAMILY[it["kind"]], "params": it["params"]}
         if it["kind"] == "wall":
             rels.add(("on_level", g, it["level"]))
             rels.update(("joins", min(g, j), max(g, j)) for j in it["joins"])
-        elif it["kind"] in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation"):
+        elif it["kind"] in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation", "spacesep"):
             rels.add(("on_level", g, it["level"]))
         elif it["kind"] == "door":
             rels.add(("hosts", it["host"], g))

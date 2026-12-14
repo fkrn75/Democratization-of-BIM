@@ -373,6 +373,11 @@ def modelline(p: dict, xf: Xf) -> dict:
     return dict(p, pts=[xf.pt(q[0], q[1]) + [float(q[2])] for q in p["pts"]])
 
 
+def spacesep(p: dict, xf: Xf) -> dict:
+    """실 분리선(W2 여든한 번째 PR): 모든 점을 같은 변환으로 옮긴다(점 순서는 그대로: 폴리라인은 방향이 없다)."""
+    return dict(p, pts=[xf.pt(q[0], q[1]) for q in p["pts"]])
+
+
 def modeltext(p: dict, xf: Xf) -> dict:
     """모델 문자(W2 서른세 번째 PR, ARC-45): 기준점을 옮기고 읽는 방향 angle 을 같은 변환으로 돌린다(대칭이면 방향이 반사된다: 글자는 거울상이 아니라 읽을 수 있게 남는다)."""
     q = dict(p, pos=xf.pt(p["pos"][0], p["pos"][1]) + [float(p["pos"][2])])
@@ -382,7 +387,7 @@ def modeltext(p: dict, xf: Xf) -> dict:
 
 
 BY_KIND = {"wallsweep": wallsweep, "wall": wall, "slab": slab, "space": space, "stair": stair, "railing": railing, "roof": roof, "grid": grid, "solid": solid, "beam": beam, "elevator": elevator,
-           "beamsys": beamsys, "truss": truss, "foundation": foundation, "refplane": refplane, "modelline": modelline, "modeltext": modeltext}
+           "beamsys": beamsys, "truss": truss, "foundation": foundation, "refplane": refplane, "modelline": modelline, "modeltext": modeltext, "spacesep": spacesep}
 
 
 def params(kind: str, p: dict, xf: Xf) -> dict:

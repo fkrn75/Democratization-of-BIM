@@ -28,7 +28,7 @@ from dobim_core.errors import DobimError
 
 # 편집할 수 있는 종류. 대지·레벨·뷰·주석은 뺀다. 통심선은 기호가 유일해야 해서 복사는 안 된다.
 # 승강기(W2 열일곱 번째 PR)는 회전·대칭(제자리)만 된다: 소유한 슬래브 구멍이 따라간다. 복사·배열은 구멍 소유가 겹쳐 뺀다
-EDIT_KINDS = ("wall", "slab", "space", "stair", "railing", "roof", "solid", "finst", "grid", "door", "beam", "elevator", "beamsys", "truss", "foundation", "wallsweep", "refplane", "modelline", "modeltext")   # 모델 선·모델 문자(W2 서른세 번째 PR: 평면에 놓이면 평면을 따라간다)·참조 평면(W2 서른두 번째 PR: 평면에 놓인 솔리드가 함께 간다)·벽 스윕·리빌(W2 서른한 번째 PR: 호스트 벽을 따라간다)·구조 보(W2 열다섯 번째 PR)·보 시스템·트러스(W2 스물다섯 번째 PR: 자식은 다시 만든다)·구조 기초(W2 스물아홉 번째 PR: 호스트를 따라간다)
+EDIT_KINDS = ("wall", "slab", "space", "stair", "railing", "roof", "solid", "finst", "grid", "door", "beam", "elevator", "beamsys", "truss", "foundation", "wallsweep", "refplane", "modelline", "modeltext", "spacesep")   # 실 분리선(W2 여든한 번째 PR: 점을 같은 변환으로 옮긴다)·모델 선·모델 문자(W2 서른세 번째 PR: 평면에 놓이면 평면을 따라간다)·참조 평면(W2 서른두 번째 PR: 평면에 놓인 솔리드가 함께 간다)·벽 스윕·리빌(W2 서른한 번째 PR: 호스트 벽을 따라간다)·구조 보(W2 열다섯 번째 PR)·보 시스템·트러스(W2 스물다섯 번째 PR: 자식은 다시 만든다)·구조 기초(W2 스물아홉 번째 PR: 호스트를 따라간다)
 NO_COPY_KINDS = ("grid", "elevator")
 HOSTED_KINDS = ("solid", "modelline", "modeltext")   # 참조 평면에 놓일 수 있는 종류(commands_refplane.HOSTED_KINDS 와 같다)
 OWNER_KINDS = ("beamsys", "truss")   # 자식 보를 소유한 요소: 복사·회전·대칭은 요소만 옮기고 자식 보는 commands_beam.owner_regenerate 가 다시 만든다

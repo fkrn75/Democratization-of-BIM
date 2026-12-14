@@ -21,6 +21,7 @@ from dobim_core import fixture as F
 from dobim_core import kinds as K
 from dobim_core import regions as RG
 from dobim_core import spacebound as SB
+from dobim_core import spacesep as SS
 from dobim_core import spaceredund as SR
 from dobim_core.commands import A, Id, command
 
@@ -54,10 +55,11 @@ def _lv(ctx, e):
 Basis = SR.Basis   # 공간마다 경계를 모으는 기준(위상 번호·옵션 소속): W2 일흔다섯 번째 PR 부터 spaceredund 에 있다(일람표·면적 평면의 중복 실 셈이 같은 기준을 쓴다)
 
 
-def analyze(ctx, g, sids, shapes=True):
+def analyze(ctx, g, sids, shapes=True, sep_open=None):
     """출처 표식이 있는 공간 sids 의 경계를 현재 벽에서 다시 구한다(읽기 전용). {id: 결과} 사전(입력 순서).
     결과 = {"status": "changed"|"unchanged"|"not_enclosed"|"invalid", "level", "basis", "params": 새 params(changed 일 때), "before": ㎡, "after": ㎡, "seed", "why": 이유(invalid)}.
-    shapes=False 면 경계 모양을 만들지 않고 기준점이 닫힌 영역에 드는지만 본다(model.check): status 는 not_enclosed 또는 unchanged 둘 뿐이다."""
+    shapes=False 면 경계 모양을 만들지 않고 기준점이 닫힌 영역에 드는지만 본다(model.check): status 는 not_enclosed 또는 unchanged 둘 뿐이다.
+    sep_open 이 사전이면 끝이 벽·분리선에 닿지 않은 실 분리선 끝을 {(분리선 id, x, y): None} 으로 모은다(W2 여든한 번째 PR: 레벨·위상·옵션 기준마다 입력이 달라 묶음마다 센다)."""
     st = ctx.st
     bs = Basis(g, st)
     groups: dict = {}
@@ -69,7 +71,11 @@ def analyze(ctx, g, sids, shapes=True):
     out: dict = {}
     for (lv, basis, islands), members in groups.items():
         hid = bs.hid(basis)
-        faces = RG.find_faces(C._level_walls(ctx, lv, hid), islands=islands) if lv is not None else []
+        segs = C._level_walls(ctx, lv, hid) if lv is not None else []
+        if sep_open is not None and st.by_kind.get(SS.KIND):
+            for i, pt in SS.open_ends(segs):
+                sep_open[(i, pt[0], pt[1])] = None
+        faces = RG.find_faces(segs, islands=islands) if lv is not None else []
         grid = SB.Grid((i, f["center"]) for i, f in enumerate(faces))
         columns = C._free_columns(ctx, lv, hid, g) if islands and shapes and faces else []
         for sid, r, src in members:
@@ -165,7 +171,8 @@ def space_rebound(ctx, a: SpaceRebound):
         sids = [s for s in sorted(st.by_kind.get("space", ()))
                 if st.el[s]["origin"] == "authored" and src_of(st.el[s]) is not None and (a.level is None or _lv(ctx, s) == a.level)]
     g = ctx.fresh()
-    res = analyze(ctx, g, sids)
+    sep_open: dict = {}
+    res = analyze(ctx, g, sids, sep_open=sep_open)
     changed, notenc = [], []
     for sid, r in res.items():
         if r["status"] == "changed":
@@ -184,6 +191,12 @@ def space_rebound(ctx, a: SpaceRebound):
         out["skipped"] = skipped[:LIST_MAX]
     if len(notenc) > LIST_MAX:
         out["not_enclosed_count"] = len(notenc)
+    if sep_open:   # 실 분리선(W2 여든한 번째 PR): 끝이 벽·다른 분리선에 닿지 않은 것이 있을 때만 키가 더해진다(응답은 이전과 같다)
+        ends = sorted(sep_open)
+        out["separation_open"] = [{"id": i, "point": [x, y]} for i, x, y in ends[:LIST_MAX]]
+        if len(ends) > LIST_MAX:
+            out["separation_open_count"] = len(ends)
+        ctx.warn(f"끝이 벽·다른 분리선에 닿지 않은 실 분리선 끝 {len(ends)}곳은 실을 나누지 못한다(벽 중심선·분리선에 1mm 안으로 닿아야 한다)")
     if not sids and a.ids is None:
         ctx.warn("벽에서 만든 공간이 없다")
     if notenc:

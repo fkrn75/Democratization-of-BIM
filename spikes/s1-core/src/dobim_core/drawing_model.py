@@ -208,4 +208,31 @@ def view_model_labels(g, v):
     return tuple(out)
 
 
-VIEW_SCOPED = frozenset({modelline_marks, modeltext_marks, view_model_lines, view_model_labels})   # 뷰를 지우면 이 질의 노드를 치운다
+# ---------------------------------------------------------------- 실 분리선 (W2 여든한 번째 PR, baseline.md 140절)
+def all_spaceseps(g):
+    """모든 실 분리선 id(정렬). 없으면 빈 값(개수만 읽는다)."""
+    return _ids(g, "spacesep")
+
+
+def spacesep_marks(g, v, e):
+    """실 분리선 하나의 (선분들, 문자들) — 평면 뷰 좌표. 평면에만 가는 선(hatch 등급 0.09mm)으로 그린다: 모델 선과 같이 반사 천장 평면·면적 평면·배치도·범례·제도 뷰에는 그리지 않고
+    단면·입면·3D 장면에도 그리지 않는다. 뷰의 레벨(평면 뷰 level)이 분리선의 레벨일 때만 보인다(분리선은 자기 레벨의 실 경계에만 들어간다). 문자는 없다."""
+    cfg = _cfg(g, v)
+    if cfg is None or cfg[0] != "plan" or Q.rel_out(g, "on_level", e) != (cfg[1],):
+        return ((), ())
+    pts = Q.el(g, e)["params"]["pts"]
+    return (tuple((MG.GRADE_OF["thin"], round(a[0], 3), round(a[1], 3), round(b[0], 3), round(b[1], 3)) for a, b in zip(pts, pts[1:])), ())
+
+
+def view_spacesep_lines(g, v):
+    """뷰의 실 분리선 선분들(평면만). 분리선이 없으면 빈 값이라 도면은 이전과 같다."""
+    cfg = _cfg(g, v)
+    if cfg is None or cfg[0] != "plan":
+        return ()
+    out = []
+    for e in g.q(all_spaceseps):
+        out.extend(g.q(spacesep_marks, v, e)[0])
+    return tuple(out)
+
+
+VIEW_SCOPED = frozenset({modelline_marks, modeltext_marks, view_model_lines, view_model_labels, spacesep_marks, view_spacesep_lines})   # 뷰를 지우면 이 질의 노드를 치운다

@@ -38,6 +38,7 @@ import ifcopenshell.validate
 
 from dobim_core import appearance as AP
 from dobim_core import arcgeom as AG
+from dobim_core import spacesep as SS
 from dobim_core import wallcut as WC
 from dobim_core.errors import DobimError
 from dobim_core.kinds import FIXED_IFC_CLASS, SLAB_OPENINGS_MAX, STAIR_LANDINGS_MAX, parapet_ring, roof_geom, stair_layout
@@ -1772,7 +1773,7 @@ class IfcModel:
     def project(self, eid: str, spec: dict) -> None:
         kind = spec["kind"]
         {"level": self._project_level, "wall": self._project_wall, "door": self._project_door, "slab": self._project_slab, "stair": self._project_stair, "space": self._project_space, "railing": self._project_railing, "elevator": self._project_elevator, "roof": self._project_roof,
-         "site": self._project_site, "solid": self._project_solid, "curtwall": self._project_curtwall, "stackwall": self._project_stackwall, "beam": self._project_beam, "beamsys": self._project_beamsys, "truss": self._project_truss, "foundation": self._project_foundation, "ftype": lambda i, sp: fp.project_type(self, i, sp), "finst": lambda i, sp: fp.project_inst(self, i, sp)}[kind](eid, spec)
+         "site": self._project_site, "solid": self._project_solid, "curtwall": self._project_curtwall, "stackwall": self._project_stackwall, "beam": self._project_beam, "beamsys": self._project_beamsys, "truss": self._project_truss, "foundation": self._project_foundation, "spacesep": self._project_spacesep, "ftype": lambda i, sp: fp.project_type(self, i, sp), "finst": lambda i, sp: fp.project_inst(self, i, sp)}[kind](eid, spec)
         # 의도를 IFC 에도 복제한다. 정본은 의도 저장소이고 이 속성셋은 매번 덮어쓴다.
         e = self.ents[eid]
         text = json.dumps(spec["intent"], sort_keys=True, separators=(",", ":"))
@@ -3633,6 +3634,29 @@ class IfcModel:
             self._set_body(e, self._voided_solid(spec["boundary"], spec["holes"], spec["height"], 0.0))
         else:
             self._set_body(e, self._solid(spec["boundary"], spec["height"]))
+
+    def _project_spacesep(self, eid, spec):
+        """실 분리선(W2 여든한 번째 PR, baseline.md 140절): IfcVirtualElement(IFC 가 "이웃한 두 공간을 가르는 가상 경계"로 정의한 클래스)를 층에 담고(IfcRelContainedInSpatialStructure)
+        레벨 좌표계 원점에 놓는다. 몸체 표현은 점들의 폴리라인 하나인 GeometricCurveSet(대지 경계와 같은 방식)이고, 분리선임은 ObjectType SPACE_SEPARATION 으로 알린다.
+        IFC4·IFC2X3 모두 같은 속성(Name·ObjectType·ObjectPlacement·Representation)이다."""
+        f = self.f
+        e = self.ents[eid]
+        e.Name = spec["name"]
+        e.ObjectType = SS.OBJECT_TYPE
+        self._contain(eid, spec["level"])
+        self._place(e, self.ents[spec["level"]].ObjectPlacement, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0))
+        curve = f.createIfcPolyline([f.createIfcCartesianPoint([float(x), float(y)]) for x, y in spec["pts"]])
+        item = f.createIfcGeometricCurveSet([curve])
+        shape = e.Representation
+        if shape is None:
+            rep = f.createIfcShapeRepresentation(self.body, "Body", "GeometricCurveSet", [item])
+            e.Representation = f.createIfcProductDefinitionShape(None, None, [rep])
+        else:
+            rep = shape.Representations[0]
+            old = list(rep.Items)
+            rep.Items = [item]
+            for o in old:
+                ue.remove_deep2(f, o)
 
     def _project_site(self, eid, spec):
         """대지: 뼈대 대지 아래 하위 IfcSite 로 집합하고(IfcRelAggregates), 경계는 몸체 표현(GeometricCurveSet 의 닫힌 폴리라인)으로 둔다.

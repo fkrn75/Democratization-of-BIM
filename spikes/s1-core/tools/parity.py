@@ -38,6 +38,7 @@ _V2 = ("view.create", {"id": F.V2, "name": "B-B 단면", "type": "section", "p1"
 _S1 = ("slab.create", {"id": F.S1, "level": F.LV1, "boundary": [[0, 0], [6000, 0], [6000, 4000], [0, 4000]], "thickness": 200})
 _ST1 = ("stair.create", {"id": F.ST1, "level": F.LV1, "run": [1000, 1000, 5000, 1000], "width": 1200, "height": 3000, "risers": 18})
 _W4 = ("wall.create", {"id": "1" + "0" * 20 + "4", "level": F.LV1, "axis": [0, 4000, 0, 0], "thickness": 200, "height": 3000})   # 기준 프로젝트의 열린 변을 닫아 방 하나를 만든다(space.from_walls 예시의 준비)
+_SS1 = ("spacesep.create", {"id": F.SS1, "level": F.LV1, "pts": [[3000, 0], [3000, 4000]]})   # spacesep.set 예시의 준비(W2 여든한 번째 PR): 열린 변은 그대로 둔 채 레벨 위 분리선 하나
 _RB1 = ("space.from_walls", {"level": F.LV1, "all": True})   # space.rebound 예시의 준비(W2 일흔네 번째 PR): _W4 로 닫은 벽에서 방 하나를 만든다(출처 표식이 있는 공간)
 _EL1 = ("elevator.create", {"id": F.EL1, "level": F.LV1, "shaft": [4000, 500, 5800, 2300], "rise": 6000})
 _S2 = ("slab.create", {"id": F.S1, "level": F.LV2, "boundary": [[0, 0], [6000, 0], [6000, 4000], [0, 4000]], "thickness": 200})   # 샤프트가 지나는 슬래브(elevator.cut_slabs 예시의 준비)
@@ -148,7 +149,7 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "railing.set": [_RL1], "railing.move": [_RL1], "railing.delete": [_RL1], "railing.from_stair": [_ST1], "railing.from_slab": [_S1],
        "roof.set": [_RF1], "roof.move": [_RF1], "roof.delete": [_RF1],
        "elevator.set": [_EL1], "elevator.move": [_EL1], "elevator.delete": [_EL1], "elevator.cut_slabs": [_EL1, _S2],
-       "space.set": [_SP1], "space.move": [_SP1], "space.delete": [_SP1], "space.from_walls": [_W4], "space.rebound": [_W4, _RB1],
+       "space.set": [_SP1], "space.move": [_SP1], "space.delete": [_SP1], "space.from_walls": [_W4], "space.rebound": [_W4, _RB1], "spacesep.set": [_SS1],
        "site.set": [_SI1], "site.delete": [_SI1],
        "sheet.export": [_V1], "sheet.define": [_V1], "sheet.delete": [_V1, _SH1], "sheet.list": [_V1, _SH1], "sheet.render": [_V1, _SH1], "sheet.render_set": [_V1, _SH1],
        "view.image": [_V1], "sheet.image": [_V1, _SH1, _GG1, _GA1], "drawing.check": [_V1, _SH1],

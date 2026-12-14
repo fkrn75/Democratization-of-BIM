@@ -52,6 +52,7 @@ BO1, BO2 = _id("9", 81), _id("9", 82)   # 브라우저 조직 예시용 고정 i
 DL1, DC1 = _id("5", 3), _id("5", 4)   # 치수 잠금 예시용 치수 id·균등 예시용 연속 치수 묶음 첫 칸 id(W2 서른일곱 번째 PR ANN-05, SCRIPT 에는 넣지 않는다)
 GG1, SH2 = _id("9", 83), _id("9", 84)   # 안내 격자·둘째 시트 예시용 고정 id(W2 마흔세 번째 PR DOC-03, SCRIPT 에는 넣지 않는다)
 CL1 = _id("9", 85)   # CAD 링크 예시용 고정 id(W2 마흔일곱 번째 PR IO-11, SCRIPT 에는 넣지 않는다)
+SS1 = _id("9", 86)   # 실 분리선 예시용 고정 id(W2 여든한 번째 PR, SCRIPT 에는 넣지 않는다)
 GUID = "5d0b1a50-0000-4a00-8000-0d0b1a5000f1"
 
 SCRIPT: list[tuple[str, dict]] = [

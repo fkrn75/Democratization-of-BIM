@@ -25,6 +25,7 @@ from dobim_core import fixture as F
 from dobim_core import limits, merge
 from dobim_core import queries as Q
 from dobim_core import registry
+from dobim_core import spacesep as SS
 from dobim_core.errors import DobimError
 from dobim_core import kinds as K
 from dobim_core import wallcut as WC
@@ -2583,12 +2584,17 @@ def _room_scope(ctx, g):
 
 def _level_walls(ctx, level, hid=None) -> list:
     """레벨의 저작 벽 [(id, (x1,y1), (x2,y2), 두께)] — 공간 경계를 찾는 입력(곡선 벽은 중심선 조각 현들). hid 가 있으면 위상·옵션이 경계에서 빼는 벽은 건너뛴다.
-    space.from_walls 와 space.rebound(W2 일흔네 번째 PR)가 함께 쓴다."""
+    space.from_walls 와 space.rebound(W2 일흔네 번째 PR)가 함께 쓴다.
+    실 분리선(W2 여든한 번째 PR, baseline.md 140절)은 같은 판정(hid)을 거쳐 두께 0 인 벽처럼 들어간다(spacesep.segments): 위상·옵션이 뺀 분리선은 경계가 아니다.
+    분리선이 없는 프로젝트는 이전과 같은 입력이다."""
     walls = []
     for w in sorted(ctx.rels_in("on_level", level)):
         if hid is not None and hid(w):
             continue
         r = ctx.row(w)
+        if r["kind"] == "spacesep" and r["origin"] == "authored":
+            walls.extend(SS.segments(w, r["params"]))
+            continue
         if r["kind"] != "wall" or r["origin"] != "authored":
             continue
         if "arc" in r["params"]:   # 곡선 벽(W2 ARC-04): 중심선을 조각 현들로
@@ -2597,6 +2603,21 @@ def _level_walls(ctx, level, hid=None) -> list:
         x1, y1, x2, y2 = r["params"]["axis"]
         walls.append((w, (x1, y1), (x2, y2), r["params"]["thickness"]))
     return walls
+
+
+def _separation_open(ctx, segs, limit=200) -> dict:
+    """끝이 벽·다른 분리선에 닿지 않은 실 분리선의 진단(W2 여든한 번째 PR, baseline.md 140절). segs = _level_walls 가 낸 경계 입력(벽 + 분리선 선분).
+    그런 끝은 막다른 가지라 실을 나누지 못한다: 응답 separation_open([{id, point}], 앞 limit 개)과 경고 한 줄. 분리선이 없거나 모두 닿으면 빈 사전(응답은 이전과 같다)."""
+    if not ctx.st.by_kind.get(SS.KIND):
+        return {}
+    ends = SS.open_ends(segs)
+    if not ends:
+        return {}
+    ctx.warn(f"끝이 벽·다른 분리선에 닿지 않은 실 분리선 끝 {len(ends)}곳은 실을 나누지 못한다(벽 중심선·분리선에 1mm 안으로 닿아야 한다)")
+    out = {"separation_open": [{"id": i, "point": pt} for i, pt in ends[:limit]]}
+    if len(ends) > limit:
+        out["separation_open_count"] = len(ends)
+    return out
 
 
 def _room_shape(ctx, RG, edge, face) -> list:
@@ -2664,7 +2685,8 @@ def space_from_walls(ctx, a: SpaceFromWalls):
     """벽 영역은 새 공간이 받을 위상·옵션 기준의 벽으로 만든다(W2 일흔세 번째 PR, baseline.md 132절). 위상은 새 요소 기준(phase.work.set, 생략하면 마지막 위상)이 끝났을 때 남아 있는 벽·기둥
     (기존·신설)만이고, 그 위상에서 철거되는 것·임시·미래·이미 철거는 뺀다. 옵션은 주 모델 + 작업 옵션(dopt.work.set, 없으면 세트마다 주 옵션). 이미 있는 같은 경계의 공간은
     그 기준에 있는 공간만 본다. 위상·옵션을 쓰지 않은 프로젝트는 이전과 같고 응답에는 phase(위상 목록이 둘 이상)·options_used(옵션 세트가 있을 때)만 더해진다.
-    만든 공간에는 출처 표식(src_walls: 경계 방식·섬 여부·방 안쪽 기준점)을 남긴다(W2 일흔네 번째 PR, baseline.md 133절): space.rebound 가 벽·위상·옵션이 바뀐 뒤 이 기준점으로 경계를 다시 계산한다."""
+    만든 공간에는 출처 표식(src_walls: 경계 방식·섬 여부·방 안쪽 기준점)을 남긴다(W2 일흔네 번째 PR, baseline.md 133절): space.rebound 가 벽·위상·옵션이 바뀐 뒤 이 기준점으로 경계를 다시 계산한다.
+    실 분리선(spacesep, W2 여든한 번째 PR, baseline.md 140절)은 같은 기준(위상·옵션)으로 두께 0 인 벽처럼 경계에 든다: 닿아 닫으면 실이 나뉘고, 끝이 어디에도 닿지 않으면 응답 separation_open 으로 알린다."""
     from dobim_core import regions as RG
     from dobim_core import spacebound as SB
     ctx.authored(a.level, "level", what="레벨에 공간을 추가하는 것")
@@ -2718,7 +2740,9 @@ def space_from_walls(ctx, a: SpaceFromWalls):
         created.append(sid)
     if not created and a.points is None:
         ctx.warn("닫힌 벽 영역이 없거나 모두 이미 공간이다")
-    return {"created": created, "skipped": skipped, "regions": len(picked), **scope_info}   # phase·options_used 는 위상 목록이 둘 이상·옵션 세트가 있을 때만(없으면 이전 응답과 같은 키)
+    out = {"created": created, "skipped": skipped, "regions": len(picked), **scope_info}   # phase·options_used 는 위상 목록이 둘 이상·옵션 세트가 있을 때만(없으면 이전 응답과 같은 키)
+    out.update(_separation_open(ctx, walls))   # 실 분리선(W2 여든한 번째 PR): 끝이 어디에도 닿지 않은 분리선이 있을 때만 키가 더해진다
+    return out
 
 
 # ---------------------------------------------------------------- 승강기 (설계: elements-design.md 13절)
@@ -6784,3 +6808,4 @@ from dobim_core import commands_cad  # noqa: E402,F401   DXF 가져오기·링�
 from dobim_core import commands_phase  # noqa: E402,F401   위상(단계) 기초(W2 예순 번째 PR, VIEW-22)
 from dobim_core import commands_dopt  # noqa: E402,F401   디자인 옵션 기초(W2 예순두 번째 PR, VIEW-23)
 from dobim_core import commands_spacebound  # noqa: E402,F401   벽에서 만든 공간(실) 경계 다시 계산(W2 일흔네 번째 PR)
+from dobim_core import commands_spacesep  # noqa: E402,F401   실 분리선(W2 여든한 번째 PR)
