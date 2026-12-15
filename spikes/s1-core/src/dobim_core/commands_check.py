@@ -8,6 +8,8 @@ model.validate 는 IFC 투영의 유효성을, annot.check 는 주석을 본다.
   orphan       호스트 벽이 없는 문, 레벨 관계가 없는 요소
   off_level    바닥이 위 레벨 높이 이상이거나 벽 전체가 자기 레벨 아래에 있는 벽(다른 층에 놓인 셈)
   space_open   공간 경계 변 가운데 같은 레벨 벽(축선에서 두께/2 + tol 안, 평행)이 덮지 않는 구간이 tol 보다 긴 것
+위상(W2 여든다섯 번째 PR, baseline.md 144절): overlap_wall·duplicate·space_open 은 어느 위상이 끝났을 때도 함께 남지 않는 쌍(한쪽을 짓기 전에 다른 쪽이 철거: 철거 벽 자리의 새 벽)을 겹침·중복으로 보지 않고
+철거된 벽이 신설 공간의 경계를 닫은 것으로 보지 않는다. 판정은 간섭 검토(schedopt.phase_clash)와 같다. 위상을 쓰지 않은 프로젝트는 응답이 이전과 같다.
   space_unenclosed  벽에서 만든 공간(space.from_walls)의 기준점이 현재 닫힌 벽 영역에 들지 않는 것(W2 일흔네 번째 PR, baseline.md 133절: 닫히지 않음)
   space_redundant   같은 위상·옵션에서 같은 영역을 둘 이상의 공간이 차지한 묶음(중복). 실 일람표·면적 평면(rooms)은 이 묶음의 면적을 한 번만 센다(W2 일흔다섯 번째 PR, baseline.md 134절)
   space_stale       벽에서 만든 공간의 저장된 경계가 현재 벽·위상·옵션으로 다시 계산한 경계와 다른 것(W2 일흔다섯 번째 PR: 낡음, space.rebound 가 바꿀 공간). 편집마다 다시 계산하지 않고 점검할 때만 본다
@@ -79,8 +81,9 @@ def _line(seg):
     return t, ux, uy, c, min(s0, s1), max(s0, s1)
 
 
-def _overlap(ctx, walls, tol, conflict=None):
-    """같은 레벨에서 평행하고 수직 거리가 tol 안이며 tol 넘게 겹친 벽 쌍. 각·거리 칸으로 묶어 이웃 칸만 비교한다."""
+def _overlap(ctx, walls, tol, conflict=None, apart=None, n_apart=None):
+    """같은 레벨에서 평행하고 수직 거리가 tol 안이며 tol 넘게 겹친 벽 쌍. 각·거리 칸으로 묶어 이웃 칸만 비교한다.
+    apart(위상 판정, W2 여든다섯 번째 PR)가 있으면 어느 위상이 끝났을 때도 함께 남지 않는 쌍(철거 벽 자리의 새 벽)은 겹침으로 보지 않고 n_apart[0] 에 센다."""
     st = ctx.st
     nang = int(pi / ANG_STEP) + 1
     by: dict = {}
@@ -115,6 +118,9 @@ def _overlap(ctx, walls, tol, conflict=None):
                     ov = min(a1, b1) - max(a0, b0)
                     if ov > tol:
                         seen.add((w, v))
+                        if apart is not None and apart(w, v):   # 겹칠 쌍이지만 한 위상 끝에도 함께 서 있지 않다: 보고하지 않고 센다
+                            n_apart[0] += 1
+                            continue
                         out.append(([w, v], f"같은 선 위에서 {ov:.0f}mm 겹친다"))
     return out
 
@@ -143,7 +149,56 @@ def _cliques(members, member_of):
     return [sorted(main + c) for c in combos]
 
 
-def _dup(ctx, kinds_ids, member_of=None):
+PHASE_CLIQUE_MAX = 200   # 중복 묶음을 위상으로 나눌 때 묶음 크기의 상한(넘으면 나누지 않고 이전처럼 한 묶음으로 보고한다: 진짜 중복을 숨기지 않는 쪽)
+
+
+def _phase_cliques(part, apart):
+    """같은 묶음(id 정렬)을 어느 위상 끝에 함께 남는 요소끼리의 부분 묶음으로 나눈다(W2 여든다섯 번째 PR) -> (두 개 이상인 부분 묶음들, 함께 남지 않는 쌍 집합).
+    함께 남는지는 schedopt.phase_clash 의 쌍 판정 apart 를 그대로 쓴다. 함께 남는 관계의 극대 완전 부분 묶음(Bron-Kerbosch)이고, 위상은 구간이라 부분 묶음은 많아야 요소 수만큼이다.
+    함께 남지 않는 쌍이 없으면 묶음 그대로다."""
+    n = len(part)
+    if n > PHASE_CLIQUE_MAX:
+        return [part], set()
+    adj, sk = [0] * n, set()
+    for i in range(n):
+        for j in range(i + 1, n):
+            if apart(part[i], part[j]):
+                sk.add(frozenset((part[i], part[j])))
+            else:
+                adj[i] |= 1 << j
+                adj[j] |= 1 << i
+    if not sk:
+        return [part], sk
+    out = []
+
+    def bk(r, p, x):
+        if not p and not x:
+            out.append(r)
+            return
+        best, bc, m = -1, -1, p | x   # 피벗: p 와 이웃이 가장 많은 꼭짓점
+        while m:
+            b = m & -m
+            u = b.bit_length() - 1
+            m ^= b
+            c = bin(p & adj[u]).count("1")
+            if c > bc:
+                best, bc = u, c
+        cand = p & ~adj[best]
+        while cand:
+            b = cand & -cand
+            v = b.bit_length() - 1
+            cand ^= b
+            bk(r | b, p & adj[v], x & adj[v])
+            p &= ~b
+            x |= b
+    bk(0, (1 << n) - 1, 0)
+    cl = sorted([part[i] for i in range(n) if r >> i & 1] for r in out)
+    return [c for c in cl if len(c) > 1], sk
+
+
+def _dup(ctx, kinds_ids, member_of=None, apart=None, n_apart=None):
+    """이름 말고 같은 요소 묶음. 옵션이 갈린 묶음은 함께 있을 수 있는 것끼리(W2 예순여섯 번째 PR), apart(위상 판정)가 있으면 어느 위상 끝에도 함께 남지 않는 쌍을 뺀 부분 묶음으로 나눈다
+    (W2 여든다섯 번째 PR). 위상이 뺀 쌍은 옵션 부분 묶음에 걸쳐 한 번씩만 n_apart[0] 에 센다."""
     st = ctx.st
     groups: dict = {}
     for k, ids in kinds_ids.items():
@@ -155,9 +210,19 @@ def _dup(ctx, kinds_ids, member_of=None):
     out = []
     for key, g in groups.items():
         if len(g) > 1:
+            skipped = set()
             for part in (_cliques(sorted(g), member_of) if member_of is not None else [sorted(g)]):   # 옵션이 갈린 묶음은 함께 있을 수 있는 것끼리만 중복이다
-                if len(part) > 1:
-                    out.append((part, f"{key[0]} {len(part)}개가 이름 말고 같다"))
+                if len(part) < 2:
+                    continue
+                if apart is not None:   # 위상을 쓰는 프로젝트: 한 위상 끝에도 함께 남지 않는 쌍은 중복이 아니다
+                    subs, sk = _phase_cliques(part, apart)
+                    skipped |= sk
+                else:
+                    subs = [part]
+                for sub in subs:
+                    out.append((sub, f"{key[0]} {len(sub)}개가 이름 말고 같다"))
+            if n_apart is not None:
+                n_apart[0] += len(skipped)
     return out
 
 
@@ -192,9 +257,11 @@ def _off_level(ctx, walls):
     return out
 
 
-def _space_open(ctx, spaces, walls, tol, conflict=None):
+def _space_open(ctx, spaces, walls, tol, conflict=None, apart=None):
     """공간 경계 변마다 같은 레벨 벽이 덮는 구간을 모아 덮이지 않은 가장 긴 틈을 본다.
-    같은 레벨의 실 분리선(W2 여든한 번째 PR)도 두께 0 인 벽으로 덮는다(실 경계가 분리선 위에 놓이므로). 분리선이 없으면 이전과 같다."""
+    같은 레벨의 실 분리선(W2 여든한 번째 PR)도 두께 0 인 벽으로 덮는다(실 경계가 분리선 위에 놓이므로). 분리선이 없으면 이전과 같다.
+    apart(위상 판정, W2 여든다섯 번째 PR)가 있으면 어느 위상 끝에도 이 공간과 함께 남지 않는 벽·분리선(신설 공간의 철거 벽)은 경계를 닫지 못한다.
+    경계 변에 닿는 벽만 판정하도록 거리 검사 뒤에 건다(공간 x 벽 전부를 판정하지 않는다)."""
     st = ctx.st
     by_lv: dict = {}
     for w in walls:
@@ -208,9 +275,9 @@ def _space_open(ctx, spaces, walls, tol, conflict=None):
         cand = by_lv.get(_lv(ctx, s), [])
         if conflict is not None:   # 다른 옵션의 벽은 이 공간과 함께 있을 수 없어 경계를 닫지 못한다
             cand = [w for w in cand if not conflict(s, w)]
-        segs = [(*_seg(st.el[w]["params"]), st.el[w]["params"]["thickness"] / 2.0) for w in cand]   # (x0, y0, x1, y1, 두께/2)
+        segs = [(*_seg(st.el[w]["params"]), st.el[w]["params"]["thickness"] / 2.0, w) for w in cand]   # (x0, y0, x1, y1, 두께/2, 벽 id)
         if seps_lv:   # 분리선 선분(두께 0). 분리선이 없으면 이 줄은 건너뛴다(이전 경로 그대로)
-            segs += [(*ln, 0.0) for e, ln in seps_lv.get(_lv(ctx, s), ()) if conflict is None or not conflict(s, e)]
+            segs += [(*ln, 0.0, e) for e, ln in seps_lv.get(_lv(ctx, s), ()) if conflict is None or not conflict(s, e)]
         pts = st.el[s]["params"]["boundary"]
         worst = 0.0
         for i in range(len(pts)):
@@ -220,12 +287,14 @@ def _space_open(ctx, spaces, walls, tol, conflict=None):
                 continue
             ux, uy = (bx - ax) / n, (by_ - ay) / n
             cover = []
-            for x0, y0, x1, y1, half in segs:
+            for x0, y0, x1, y1, half, wid in segs:
                 lw = hypot(x1 - x0, y1 - y0)
                 if lw <= 0 or abs(ux * (y1 - y0) - uy * (x1 - x0)) / lw > sin(ANG_TOL):
                     continue
                 reach = half + tol
                 if max(abs(-uy * (x0 - ax) + ux * (y0 - ay)), abs(-uy * (x1 - ax) + ux * (y1 - ay))) > reach:
+                    continue
+                if apart is not None and apart(s, wid):   # 이 공간과 함께 남는 위상이 없는 벽은 경계를 닫지 못한다
                     continue
                 s0, s1 = sorted((ux * (x0 - ax) + uy * (y0 - ay), ux * (x1 - ax) + uy * (y1 - ay)))
                 cover.append((s0 - tol, s1 + tol))
@@ -295,6 +364,8 @@ def model_check(ctx, a: ModelCheck):
     hid, oinfo = SOP.option_filter(ctx.g, a.options)   # 옵션 세트가 없는 프로젝트는 (None, None): 이전 경로 그대로
     conflict = SOP.coexist_conflict(ctx.g)
     member_of = SOP.member_of(ctx.g)
+    apart = SOP.phase_clash(ctx.g, None)[1] if want & {"overlap_wall", "duplicate", "space_open"} else None   # 위상을 쓰지 않은 프로젝트는 None: 이전 경로 그대로(W2 여든다섯 번째 PR)
+    n_apart = {"overlap_wall": [0], "duplicate": [0]}   # 위상이 뺀 쌍 수
     n_out = 0
     kinds_ids = {}
     for k in DUP_KINDS:
@@ -311,11 +382,11 @@ def model_check(ctx, a: ModelCheck):
     full = "space_stale" in want
     found = {
         "short_wall": lambda: _short(ctx, walls, a.tol),
-        "overlap_wall": lambda: _overlap(ctx, walls, a.tol, conflict),
-        "duplicate": lambda: _dup(ctx, kinds_ids, member_of),
+        "overlap_wall": lambda: _overlap(ctx, walls, a.tol, conflict, apart, n_apart["overlap_wall"]),
+        "duplicate": lambda: _dup(ctx, kinds_ids, member_of, apart, n_apart["duplicate"]),
         "orphan": lambda: _orphan(ctx, kinds_ids),
         "off_level": lambda: _off_level(ctx, walls),
-        "space_open": lambda: _space_open(ctx, kinds_ids["space"], walls, a.tol, conflict),
+        "space_open": lambda: _space_open(ctx, kinds_ids["space"], walls, a.tol, conflict, apart),
         "space_unenclosed": lambda: _space_unenclosed(ctx, kinds_ids["space"], memo, full),
         "space_redundant": lambda: _space_redundant(ctx, kinds_ids["space"]),
         "space_stale": lambda: _space_stale(ctx, kinds_ids["space"], memo, full),
@@ -333,6 +404,8 @@ def model_check(ctx, a: ModelCheck):
     base = {"counts": counts, "problems": len(rows)}
     if oinfo is not None:   # 옵션 세트가 있는 프로젝트에만: 어느 구성의 점검인지와 뺀 요소 수(옵션을 쓰지 않은 프로젝트의 응답은 이전과 같다)
         base["design_options"] = {**oinfo, "excluded": n_out}
+    if apart is not None and want & {"overlap_wall", "duplicate"}:   # 위상을 쓰는 프로젝트에만: 한 위상 끝에도 함께 남지 않아 겹침·중복에서 뺀 쌍 수(점검한 항목별). 위상을 쓰지 않은 프로젝트의 응답은 이전과 같다
+        base["skipped_by_phase"] = {c: n_apart[c][0] for c in ("overlap_wall", "duplicate") if c in want}
     chunk = rows[start:start + a.limit]
     items, cut = limits.fit(chunk, base, cursor_of=lambda i: limits.enc_cursor(start + i + 1))
     nxt = start + len(items)
