@@ -1173,6 +1173,9 @@ class Engine:
                         keyscheds.enforce(ctx, cmd.name)
                     PH.enforce(ctx, cmd.name)   # 위상(W2 예순 번째 PR, VIEW-22): 새 요소의 생성 위상 표시·위상 속성 검사. 위상 속성도 새 요소도 없는 커맨드는 효과를 한 번 훑고 끝난다
                     DO.enforce(ctx, cmd.name)   # 디자인 옵션(W2 예순두 번째 PR, VIEW-23): 옵션 속성(DesignOption) 검사. 옵션 속성이 없는 커맨드는 효과를 한 번 훑고 끝난다
+                    if self.st.by_kind.get("space"):   # 벽 편집 뒤 낡은 실 안내(W2 여든세 번째 PR, baseline.md 142절): 실이 없는 프로젝트는 이 분기를 타지 않는다. 경고만 더하고 데이터는 바꾸지 않는다
+                        from dobim_core import commands_spacebound as CSB
+                        CSB.warn_wall_edits(ctx, cmd.name)
                 except DobimError as ex:
                     if len(cmds) > 1:   # 배치(원자적 script 포함)에서는 몇 번째 항목이 실패했는지 경로로 알린다(파싱 오류의 /commands/i 와 같은 꼴)
                         ex.path = f"/commands/{i}{ex.path or ''}"

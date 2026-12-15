@@ -228,7 +228,7 @@ def test_3_손으로_그린_공간은_건드리지_않는다(tmp_path):
     r2 = ok(s.run("space.rebound", {"ids": [hand, sid]}))                              # 손으로 그린 공간을 직접 주면 건드리지 않고 알린다
     assert r2["targets"] == 1 and r2["skipped"] == [{"id": hand, "reason": "벽에서 만든 공간이 아니다(손으로 그린 공간)"}]
     assert s.eng.st.el[hand]["params"]["boundary"] == [[0.0, 0.0], [3000.0, 0.0], [3000.0, 2000.0], [0.0, 2000.0]]
-    bad(s.run("space.rebound", {"ids": [MB]}))                                          # 공간이 아닌 요소
+    bad(s.run("space.rebound", {"ids": [LV]}))                                          # 실·벽·분리선이 아닌 요소(레벨). 벽 id 는 W2 여든세 번째 PR 부터 그 벽에 닿는 실로 푼다(142.1)
     bad(s.run("space.rebound", {"ids": [sid], "level": LV}))                           # ids 와 level 은 함께 줄 수 없다
     s.close()
 
