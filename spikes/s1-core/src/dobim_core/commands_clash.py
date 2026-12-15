@@ -6,6 +6,10 @@
 - clash.export: 같은 검사를 CSV(일람표와 같은 UTF-8 BOM·CRLF) 또는 JSON(검사 정의를 함께 담아 다시 돌릴 수 있다)으로 내보낸다.
 - clash.compare: 이전 내보내기(JSON)와 지금의 결과를 견줘 새로 생긴·없어진·깊이가 달라진 쌍을 알려 준다(검사 정의는 파일에 든 것을 쓴다).
 
+디자인 옵션(W2 예순여섯 번째 PR, baseline.md 125절): options 구성의 요소만 보고 같은 세트의 다른 옵션 쌍은 뺀다.
+위상(W2 여든네 번째 PR, baseline.md 143절): 같은 판정(viewphase.bound_pred: 한 위상이 끝났을 때 남은 요소)으로 어느 위상 끝에도 함께 남지 않는 쌍(한쪽이 다른 쪽을 짓기 전에 철거)을 빼고,
+phase 인자를 주면 그 위상 끝의 구성만 본다. 응답 skipped_by_phase 는 위상을 쓰는 프로젝트(또는 phase 를 준 호출)에만 있다.
+
 계산은 clash.py(순수). 이 모듈은 선택·출력·파일만 다룬다. 설계와 한계는 spikes/phase1-drawings/baseline.md 87절."""
 from __future__ import annotations
 
@@ -53,6 +57,8 @@ class ClashDef(A):
     approx: bool = Field(True, description="false = 근사 형상(지붕·난간·승강기·커튼월·볼록하지 않은 일반 솔리드 등 경계 상자)의 요소는 뺀다")
     options: OptionsArg | None = Field(None, description="디자인 옵션 기준(W2 예순여섯 번째 PR). " + OPTIONS_DESC + ". 범주·종류·레벨로 고른 묶음을 이 구성에 있는 요소로 좁힌다(id 로 직접 준 요소는 그대로). "
                                        "어느 경우에도 같은 세트의 서로 다른 옵션에 속한 두 요소는 함께 있을 수 없어 간섭으로 보지 않는다(주 모델·다른 세트와의 간섭은 본다)")
+    phase: str | None = Field(None, max_length=64, description="기준 위상 이름(W2 여든네 번째 PR). 그 위상이 끝났을 때 남은 요소(기존·신설)끼리만 본다: 철거·임시·미래·이미 철거 요소는 뺀다(id 로 직접 준 요소도 그 쌍은 뺀다). "
+                              "생략하면 어느 위상 끝에도 함께 남지 않는 쌍(한쪽이 다른 쪽을 짓기 전에 철거)만 뺀다")
 
 
 class ClashCheck(ClashDef):
@@ -67,8 +73,9 @@ def _all_ids(g, kind):
     return out
 
 
-def _resolve(g, sel: ClashSel, hid=None, count=None) -> list:
-    """선택 묶음 -> 정렬된 요소 id. 없는 id 는 NOT_FOUND. hid 는 옵션이 빼는 요소 판정(범주·종류·레벨로 고른 요소에만 건다), count 는 뺀 수를 더하는 [수] 리스트."""
+def _resolve(g, sel: ClashSel, hid=None, count=None, hid2=None, count2=None) -> list:
+    """선택 묶음 -> 정렬된 요소 id. 없는 id 는 NOT_FOUND. hid 는 옵션이 빼는 요소 판정(범주·종류·레벨로 고른 요소에만 건다), count 는 뺀 수를 더하는 [수] 리스트.
+    hid2·count2 는 위상이 빼는 요소 판정과 그 수(W2 여든네 번째 PR: 옵션 다음에 같은 방식으로 건다)."""
     picked = set()
     for c in sel.categories:
         picked.update(S.category_ids(g, c))
@@ -83,6 +90,11 @@ def _resolve(g, sel: ClashSel, hid=None, count=None) -> list:
         kept = {e for e in picked if not hid(e)}
         if count is not None:
             count[0] += len(picked) - len(kept)
+        picked = kept
+    if hid2 is not None:
+        kept = {e for e in picked if not hid2(e)}
+        if count2 is not None:
+            count2[0] += len(picked) - len(kept)
         picked = kept
     for e in sel.ids:
         if Q.el(g, e) is None:
@@ -110,7 +122,8 @@ def _sel_dump(s: ClashSel) -> dict:
 
 def _definition(a: ClashDef) -> dict:
     return {"a": _sel_dump(a.a), **({"b": _sel_dump(a.b)} if a.b is not None else {}),
-            "tolerance": a.tolerance, "include_connected": a.include_connected, "approx": a.approx, **({"options": a.options} if a.options is not None else {})}
+            "tolerance": a.tolerance, "include_connected": a.include_connected, "approx": a.approx, **({"options": a.options} if a.options is not None else {}),
+            **({"phase": a.phase} if a.phase is not None else {})}
 
 
 def _run(ctx, a: ClashDef):
@@ -119,18 +132,24 @@ def _run(ctx, a: ClashDef):
     g = ctx.g
     hid, info = SOP.option_filter(g, a.options)   # 옵션 세트가 없는 프로젝트는 (None, None): 이전 경로 그대로
     conflict = SOP.coexist_conflict(g)
-    n_el, n_pairs = [0], [0]
-    ids_a = _resolve(g, a.a, hid, n_el)
-    ids_b = _resolve(g, a.b, hid, n_el) if a.b is not None else None
+    phid, apart, pname = SOP.phase_clash(g, a.phase)   # 위상을 쓰지 않은 프로젝트는 (None, None, ...): 이전 경로 그대로(W2 여든네 번째 PR)
+    n_el, n_pairs, p_el, p_pairs = [0], [0], [0], [0]
+    ids_a = _resolve(g, a.a, hid, n_el, phid, p_el)
+    ids_b = _resolve(g, a.b, hid, n_el, phid, p_el) if a.b is not None else None
 
-    def skip(x, y):   # 같은 세트의 다른 옵션에 속한 두 요소는 한 구성에 함께 있을 수 없다
-        if conflict(x, y):
+    def skip(x, y):   # 같은 세트의 다른 옵션에 속한 두 요소는 한 구성에 함께 있을 수 없고, 한 위상 끝에 함께 남지 않는 두 요소도 함께 있을 수 없다
+        if conflict is not None and conflict(x, y):
             n_pairs[0] += 1
             return True
+        if apart is not None and apart(x, y):
+            p_pairs[0] += 1
+            return True
         return False
-    r = CL.check(g, ids_a, ids_b, a.tolerance, a.include_connected, a.approx, skip if conflict is not None else None)
+    r = CL.check(g, ids_a, ids_b, a.tolerance, a.include_connected, a.approx, skip if (conflict is not None or apart is not None) else None)
     if info is not None:   # 옵션 세트가 있는 프로젝트에만: 어느 구성의 검사인지와 뺀 요소·쌍 수(옵션을 쓰지 않은 프로젝트의 응답은 이전과 같다)
         r["design_options"] = {**info, "excluded_elements": n_el[0], "excluded_pairs": n_pairs[0]}
+    if apart is not None or a.phase is not None:   # 위상을 쓰는 프로젝트(또는 위상을 직접 고른 호출)에만: 위상이 뺀 쌍 수(와 요소 수). 위상을 쓰지 않은 프로젝트의 응답은 이전과 같다
+        r["skipped_by_phase"] = {"pairs": p_pairs[0], **({"phase": pname, "elements": p_el[0]} if a.phase is not None else {})}
     if len(r["pairs"]) > PAIRS_MAX:
         raise DobimError("CONSTRAINT", f"간섭 쌍이 {PAIRS_MAX}개를 넘는다({len(r['pairs'])}): 선택을 좁히거나 허용 오차를 키우세요", path="/tolerance")
     return r, set(ids_a), set(ids_b) if ids_b is not None else None
@@ -164,7 +183,8 @@ def _page_of(rows, total, start, base, key="pairs"):
          args=ClashCheck, idempotent=True, since="0.26",
          examples=[{"a": {"categories": ["walls"]}, "b": {"categories": ["doors"]}, "tolerance": 1.0},
                    {"a": {"categories": ["walls"]}, "limit": 10},
-                   {"a": {"categories": ["walls"]}, "options": "all"}])
+                   {"a": {"categories": ["walls"]}, "options": "all"},
+                   {"a": {"categories": ["walls"]}, "phase": "신설"}])
 def clash_check(ctx, a: ClashCheck):
     r, sa, sb = _run(ctx, a)
     start = C._dec_cursor(a.cursor, "int") or 0
@@ -176,6 +196,8 @@ def clash_check(ctx, a: ClashCheck):
             "checked": {"candidates": r["candidates"], "no_shape": len(ns), "no_shape_ids": ns[:5]}}
     if "design_options" in r:
         base["design_options"] = r["design_options"]
+    if "skipped_by_phase" in r:
+        base["skipped_by_phase"] = r["skipped_by_phase"]
     return _page_of(rows, len(r["pairs"]), start, base)
 
 # ---------------------------------------------------------------- 내보내기
@@ -243,6 +265,8 @@ def clash_export(ctx, a: ClashExport):
            "rev": ctx.eng.rev, "snapshot": snap}
     if "design_options" in r:
         out["design_options"] = r["design_options"]
+    if "skipped_by_phase" in r:
+        out["skipped_by_phase"] = r["skipped_by_phase"]
     return out
 
 
@@ -312,4 +336,6 @@ def clash_compare(ctx, a: ClashCompare):
             "definition_from": "args" if a.definition is not None else "file"}
     if "design_options" in r:
         base["design_options"] = r["design_options"]
+    if "skipped_by_phase" in r:
+        base["skipped_by_phase"] = r["skipped_by_phase"]
     return _page_of(rows, total, start, base, key="items")

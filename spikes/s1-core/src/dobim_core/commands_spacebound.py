@@ -9,6 +9,7 @@ space.from_walls 가 만든 공간은 경계 다각형을 저장한 요소라 �
   - 판정은 space.from_walls 와 같은 함수(viewphase.bound_pred·regions.find_faces)다. 한 명령이라 실행 취소 한 번에 모두 돌아온다.
 model.check 의 space_unenclosed·space_redundant 도 같은 분석(analyze·redundant_groups)을 읽기 전용으로 쓴다.
 W2 여든두 번째 PR: 분리선 편집 뒤 낡은 실 안내(warn_stale)·fill. W2 여든세 번째 PR(baseline.md 142절): ids 에 벽·분리선(expand_ids)과 벽 편집 뒤 낡은 실 안내(warn_wall_edits, 엔진 훅).
+W2 여든네 번째 PR(baseline.md 143.4): 같은 훅이 섬 구멍이 되는 자립형 기둥의 이동·삭제·복사·위상 변경도 본다(기둥 id 는 ids 에 줄 수 없어 안내는 {level} 로 부른다).
 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -185,6 +186,8 @@ def shape_of(row):
     p = row["params"]
     if row["kind"] == "spacesep":
         return p["pts"], SS.LEN_MIN
+    if row["kind"] == "finst":   # 자립형 기둥(W2 여든네 번째 PR): 놓인 점 하나(섬 구멍이 되는 기둥은 방 안에 완전히 서야 하므로 점이 경계 안인지만 본다)
+        return [tuple(p["position"][:2])], SS.LEN_MIN
     if "arc" in p:
         segs = AG.center_segs("w", p)
         pts = [segs[0][1]] + [s[2] for s in segs]
@@ -198,6 +201,19 @@ def _wall_sig(row):
     """실 경계 입력이 읽는 벽 기하(축선·두께·호 위의 점). 이것이 같으면 경계 계산 결과가 같다."""
     p = row["params"]
     return (tuple(p["axis"]), p["thickness"], tuple(p["arc"]) if "arc" in p else None)
+
+
+def is_column(row) -> bool:
+    """실의 섬 구멍이 될 수 있는 기둥 행인가(W2 여든네 번째 PR): 저작 패밀리 인스턴스로 column 계열이고 호스트 없이 놓인 것(commands._free_columns 가 모으는 것과 같다)."""
+    p = row["params"]
+    return (row["kind"] == "finst" and row["origin"] == "authored" and str(row.get("family_id", "")).startswith("column")
+            and "position" in p and "offset" not in p)
+
+
+def _col_sig(row):
+    """기둥의 바닥 윤곽을 정하는 값(놓인 점·회전·타입). 높이·밑 높이만 바꾼 편집은 윤곽이 같다."""
+    p = row["params"]
+    return (tuple(p["position"]), p.get("rotation"), p.get("type"))
 
 
 class _Touch:
@@ -259,9 +275,11 @@ def expand_ids(ctx, elems, res) -> dict:
 
 
 def wall_edits(ctx, rename=False) -> dict:
-    """이 커맨드가 효과로 바꾼 벽 중 실 경계가 달라질 수 있는 것 {레벨: {"shapes": [(점 목록, 허용 오차)], "ids": [남은 벽 id], "gone": [지운 벽 id]}}(W2 여든세 번째 PR, baseline.md 142.2).
+    """이 커맨드가 효과로 바꾼 벽 중 실 경계가 달라질 수 있는 것 {레벨: {"shapes": [(점 목록, 허용 오차)], "ids": [남은 벽 id], "gone": [지운 벽 id], "cshapes": [...], "cids": [...], "cgone": [...]}}(W2 여든세 번째 PR, baseline.md 142.2).
     옮김·회전·대칭·축선·두께·호 변경과 만들기(복사)·지우기를 옛 모양·새 모양 모두 센다(경계 기하가 같으면 건너뛴다: 높이·이름·개구부만 바꾼 것). 위상·옵션 속성이 바뀐 벽은 현재 모양을 센다
-    (그 기준에서 벽이 경계에 들거나 빠진다). 같은 벽을 여러 번 바꿨으면 처음 모양과 마지막 모양이다."""
+    (그 기준에서 벽이 경계에 들거나 빠진다). 같은 벽을 여러 번 바꿨으면 처음 모양과 마지막 모양이다.
+    자립형 기둥(is_column: 섬 구멍이 되는 기둥)도 같은 방식으로 센다(W2 여든네 번째 PR, baseline.md 143.4): 놓인 점·회전·타입이 달라진 것(옛·새 점), 지운 것, 만든 것, 위상·옵션 속성이 바뀐 것.
+    기둥은 cshapes·cids·cgone 에 따로 담는다(점 하나라 ids 에 줄 수 있는 벽 id 가 아니다)."""
     from dobim_core import dopts as DO
     from dobim_core import phases as PH
     st = ctx.st
@@ -272,7 +290,7 @@ def wall_edits(ctx, rename=False) -> dict:
         t = e[0]
         if t == "el":
             row = e[3] if e[3] is not None else e[2]
-            if row["kind"] != "wall" or row["origin"] != "authored":
+            if (row["kind"] != "wall" or row["origin"] != "authored") and not is_column(row):
                 continue
             cur = first.get(e[1])
             if cur is None:
@@ -289,9 +307,10 @@ def wall_edits(ctx, rename=False) -> dict:
     def put(eid, lv, rows, alive):
         if lv is None:
             return
-        ent = out.setdefault(lv, {"shapes": [], "ids": [], "gone": []})
-        ent["shapes"] += [shape_of(r) for r in rows]
-        ent["ids" if alive else "gone"].append(eid)
+        ent = out.setdefault(lv, {"shapes": [], "ids": [], "gone": [], "cshapes": [], "cids": [], "cgone": []})
+        col = rows[0]["kind"] == "finst"
+        ent["cshapes" if col else "shapes"] += [shape_of(r) for r in rows]
+        ent[("cids" if alive else "cgone") if col else ("ids" if alive else "gone")].append(eid)
 
     for eid, (old, new) in first.items():
         if old is None and new is None:
@@ -299,14 +318,14 @@ def wall_edits(ctx, rename=False) -> dict:
         if new is not None:
             lvs = st.out.get(("on_level", eid))
             lv = lvs[0] if lvs else None
-            if old is not None and _wall_sig(old) == _wall_sig(new):
+            if old is not None and (_col_sig(old) == _col_sig(new) if new["kind"] == "finst" else _wall_sig(old) == _wall_sig(new)):
                 continue
             put(eid, lv, [r for r in (old, new) if r is not None], True)
         else:
             put(eid, gone_lv.get(eid), [old], False)
     for eid in dict.fromkeys(phased):
         r = st.el.get(eid)
-        if r is None or r["kind"] != "wall" or r["origin"] != "authored" or eid in first:
+        if r is None or eid in first or not ((r["kind"] == "wall" and r["origin"] == "authored") or is_column(r)):
             continue
         lvs = st.out.get(("on_level", eid))
         put(eid, lvs[0] if lvs else None, [r], True)
@@ -316,7 +335,8 @@ def wall_edits(ctx, rename=False) -> dict:
 def warn_wall_edits(ctx, name) -> None:
     """벽 편집 응답 경고(W2 여든세 번째 PR, baseline.md 142.2): 벽을 옮기거나(이동·회전·대칭·축선·두께) 지우거나 복사했거나 위상·옵션을 바꿨을 때, 같은 레벨에 저장된 경계가 그 벽(옛·새 모양)과
     닿는 벽에서 만든 실이 있으면 경고 한 줄을 더한다(자동으로 다시 계산하지 않는다: 133.2). 값싼 판정이다(141.4: 레벨의 find_faces 를 돌리지 않는다). 엔진 훅(커맨드 하나가 끝난 직후)에서 부르고,
-    실이 없는 프로젝트·되돌리기·병합·벽을 바꾸지 않은 커맨드는 곧바로 돌아온다(응답은 이전과 같다). 경고가 부르라는 명령은 space.rebound {ids: [벽 id], fill: true}(지운 벽이 있거나 벽이 많으면 {level, fill: true})다."""
+    실이 없는 프로젝트·되돌리기·병합·벽을 바꾸지 않은 커맨드는 곧바로 돌아온다(응답은 이전과 같다). 경고가 부르라는 명령은 space.rebound {ids: [벽 id], fill: true}(지운 벽이 있거나 벽이 많으면 {level, fill: true})다.
+    자립형 기둥(W2 여든네 번째 PR, 143.4): 섬을 구멍으로 빼는 실(출처 표식 islands)의 저장된 경계 안에 기둥의 놓인 점(옛·새)이 들면 센다. 기둥만 편집했으면 {level} 로 부른다(갈라진 영역이 없어 fill 은 필요 없다)."""
     st = ctx.st
     if not st.by_kind.get("space") or not ctx.effects or name.startswith(("history.", "merge.")) or name in WALL_WARN_SKIP:
         return
@@ -339,18 +359,35 @@ def warn_wall_edits(ctx, name) -> None:
         hit: set = set()
         for pts, tol in ent["shapes"]:
             hit |= t.touching(pts, tol)
-        n = sum(1 for sid in hit if src_of(st.el[sid]) is not None)
+        live = {sid for sid in hit if src_of(st.el[sid]) is not None}
+        if ent["cshapes"]:   # 기둥(W2 여든네 번째 PR): 섬을 구멍으로 빼는 실(출처 표식의 islands)만 기둥 편집에 낡는다
+            for pts, tol in ent["cshapes"]:
+                for sid in t.touching(pts, tol):
+                    s = src_of(st.el[sid])
+                    if s is not None and s["islands"]:
+                        live.add(sid)
+        n = len(live)
         if not n:
             continue
         ids, gone = ent["ids"], ent["gone"]
-        if gone or not ids or len(ids) > WARN_IDS_MAX:
-            call = f"{{level: {lv}, fill: true}}"
-        else:
-            call = "{ids: [" + ", ".join(ids) + "], fill: true}"
-        k = len(ids) + len(gone)
-        who = ("이 벽" if ids else "지운 벽") if k == 1 else f"편집한 벽 {k}개"
-        msg = (f"같은 레벨의 벽에서 만든 실 {n}개가 {who}{'과' if k == 1 else '와'} 닿아 경계가 낡았을 수 있다(자동으로 다시 계산하지 않는다): "
-               f"space.rebound {call} 로 고치고 갈라진 영역에 실을 만든다")
+        cids, cgone = ent["cids"], ent["cgone"]
+        kc = len(cids) + len(cgone)
+        if not kc:   # 벽만(이전과 같은 문구)
+            if gone or not ids or len(ids) > WARN_IDS_MAX:
+                call = f"{{level: {lv}, fill: true}}"
+            else:
+                call = "{ids: [" + ", ".join(ids) + "], fill: true}"
+            k = len(ids) + len(gone)
+            who = ("이 벽" if ids else "지운 벽") if k == 1 else f"편집한 벽 {k}개"
+            msg = (f"같은 레벨의 벽에서 만든 실 {n}개가 {who}{'과' if k == 1 else '와'} 닿아 경계가 낡았을 수 있다(자동으로 다시 계산하지 않는다): "
+                   f"space.rebound {call} 로 고치고 갈라진 영역에 실을 만든다")
+        elif not (ids or gone):   # 기둥만: 갈라진 영역이 없어 fill 은 필요 없다(섬 구멍과 면적만 달라진다). 기둥 id 는 ids 에 줄 수 없어 레벨로 부른다
+            who = ("이 기둥" if cids else "지운 기둥") if kc == 1 else f"편집한 기둥 {kc}개"
+            msg = (f"같은 레벨의 벽에서 만든 실 {n}개가 {who}{'과' if kc == 1 else '와'} 겹쳐 섬 구멍(기둥)이 낡았을 수 있다(자동으로 다시 계산하지 않는다): "
+                   f"space.rebound {{level: {lv}}} 로 고친다")
+        else:   # 벽과 기둥을 함께 편집(복사·이동 등)
+            msg = (f"같은 레벨의 벽에서 만든 실 {n}개가 편집한 벽·기둥 {len(ids) + len(gone) + kc}개와 닿아 경계가 낡았을 수 있다(자동으로 다시 계산하지 않는다): "
+                   f"space.rebound {{level: {lv}, fill: true}} 로 고치고 갈라진 영역에 실을 만든다")
         if msg not in ctx.warnings:
             ctx.warn(msg)
 
