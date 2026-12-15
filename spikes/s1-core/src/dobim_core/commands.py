@@ -1376,6 +1376,11 @@ def element_delete(ctx, a: IdArg):
             raise DobimError("CONSTRAINT", f"이 유형을 놓은 배치가 {len(users)}개 있다", path="/id", hint="배치를 지우거나 dcomp.explode 로 푼 뒤 dcomp.type.delete 로 지우세요")
     elif r["kind"] == "mgtype" and any(ctx.st.el[g]["params"]["type"] == a.id for g in ctx.st.by_kind.get("mgroup", ())):   # 모델 그룹 정의(W2 열한 번째 PR)
         raise DobimError("CONSTRAINT", "배치가 있는 모델 그룹 정의는 지울 수 없다", path="/id", hint="mgroup.ungroup 으로 배치를 푸세요")
+    elif r["kind"] == "spacesep":   # 실 분리선(W2 여든두 번째 PR, baseline.md 141절): 지우면 경계가 달라질 실이 있을 수 있다. 같은 레벨에 그런 실이 없으면 응답은 이전과 같다
+        from dobim_core import commands_spacebound as CSB
+        lv = ctx.rels_out("on_level", a.id)
+        if lv:
+            CSB.warn_stale(ctx, lv[0], [r["params"]["pts"]])
     released = _delete_one(ctx, a.id)
     return {"deleted": gone, **({"railings_released": released} if released else {})}
 
@@ -2586,14 +2591,18 @@ def _level_walls(ctx, level, hid=None) -> list:
     """레벨의 저작 벽 [(id, (x1,y1), (x2,y2), 두께)] — 공간 경계를 찾는 입력(곡선 벽은 중심선 조각 현들). hid 가 있으면 위상·옵션이 경계에서 빼는 벽은 건너뛴다.
     space.from_walls 와 space.rebound(W2 일흔네 번째 PR)가 함께 쓴다.
     실 분리선(W2 여든한 번째 PR, baseline.md 140절)은 같은 판정(hid)을 거쳐 두께 0 인 벽처럼 들어간다(spacesep.segments): 위상·옵션이 뺀 분리선은 경계가 아니다.
-    분리선이 없는 프로젝트는 이전과 같은 입력이다."""
+    분리선이 없는 프로젝트는 이전과 같은 입력이다.
+    벽 몸체 안에서 끝난 분리선 끝(벽 면까지 그은 선)은 여기서 한 번만 그 선 위의 벽 축선 교점으로 옮긴다(SS.reach_axes, W2 여든두 번째 PR, baseline.md 141절):
+    space.from_walls·space.rebound·model.check 가 모두 이 함수의 결과를 쓰므로 같은 입력이다. 저장된 분리선 점은 바꾸지 않는다."""
     walls = []
+    seps = False
     for w in sorted(ctx.rels_in("on_level", level)):
         if hid is not None and hid(w):
             continue
         r = ctx.row(w)
         if r["kind"] == "spacesep" and r["origin"] == "authored":
             walls.extend(SS.segments(w, r["params"]))
+            seps = True
             continue
         if r["kind"] != "wall" or r["origin"] != "authored":
             continue
@@ -2602,18 +2611,19 @@ def _level_walls(ctx, level, hid=None) -> list:
             continue
         x1, y1, x2, y2 = r["params"]["axis"]
         walls.append((w, (x1, y1), (x2, y2), r["params"]["thickness"]))
-    return walls
+    return SS.reach_axes(walls) if seps else walls
 
 
 def _separation_open(ctx, segs, limit=200) -> dict:
     """끝이 벽·다른 분리선에 닿지 않은 실 분리선의 진단(W2 여든한 번째 PR, baseline.md 140절). segs = _level_walls 가 낸 경계 입력(벽 + 분리선 선분).
-    그런 끝은 막다른 가지라 실을 나누지 못한다: 응답 separation_open([{id, point}], 앞 limit 개)과 경고 한 줄. 분리선이 없거나 모두 닿으면 빈 사전(응답은 이전과 같다)."""
+    그런 끝은 막다른 가지라 실을 나누지 못한다: 응답 separation_open([{id, point}], 앞 limit 개)과 경고 한 줄. 분리선이 없거나 모두 닿으면 빈 사전(응답은 이전과 같다).
+    벽 몸체 안에서 끝난 끝은 _level_walls 가 이미 축선으로 이은 뒤라 여기 오지 않는다(벽과 거의 평행한 끝만 남는다)."""
     if not ctx.st.by_kind.get(SS.KIND):
         return {}
     ends = SS.open_ends(segs)
     if not ends:
         return {}
-    ctx.warn(f"끝이 벽·다른 분리선에 닿지 않은 실 분리선 끝 {len(ends)}곳은 실을 나누지 못한다(벽 중심선·분리선에 1mm 안으로 닿아야 한다)")
+    ctx.warn(SS.OPEN_WARN.format(n=len(ends)))
     out = {"separation_open": [{"id": i, "point": pt} for i, pt in ends[:limit]]}
     if len(ends) > limit:
         out["separation_open_count"] = len(ends)

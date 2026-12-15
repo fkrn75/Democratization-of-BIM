@@ -248,7 +248,7 @@ def test_2_허용_오차는_벽_끝과_같은_1mm다(tmp_path):
     sep(s, pts=[[3000, 0.5], [3000, 3999.5]])                                                      # 두 끝이 벽 축선에서 0.5mm
     assert len(make_rooms(s)["created"]) == 2
     t = build(tmp_path / "b.dobim")
-    sep(t, pts=[[3000, 2], [3000, 3998]])                                                          # 2mm 떨어져 닿지 않는다
+    sep(t, pts=[[3000, 150], [3000, 3850]])                                                        # 벽 몸체(축선에서 두께/2 + 1mm = 101mm) 밖 150mm 라 닿지 않는다(W2 여든두 번째 PR: 몸체 안 끝은 축선까지 이어 본다 -> 이전의 2mm 는 몸체 안이라 나뉜다)
     r = make_rooms(t)
     assert len(r["created"]) == 1 and len(r["separation_open"]) == 2
     s.close(), t.close()
