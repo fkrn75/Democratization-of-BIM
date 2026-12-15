@@ -20,6 +20,7 @@
     일람표 열(그룹·정렬·필터에 쓴다): 기준 위상에서 본 요소의 상태 이름(기존·신설·철거·임시·미래·이전 철거). 뷰를 주면 그 뷰의 위상이 기준이다.
 
 간섭 검토(clash.*)와 모델 점검(model.check)도 같은 options 규약을 쓴다: option_filter 가 구성(빼는 요소)을, coexist_conflict·member_of 가 "한 구성에 함께 있을 수 없는 쌍"(같은 세트의 다른 옵션)을 정한다.
+간섭 검토는 위상도 안다(W2 여든네 번째 PR, baseline.md 143절): phase_clash 가 "어느 위상이 끝났을 때도 함께 남지 않는 쌍"(한쪽이 다른 쪽을 짓기 전에 철거)과 phase 인자의 구성(그 위상 끝에 남은 요소)을 정한다.
 
 판정은 요소 자신의 소속·위상을 보되 소속·위상 속성이 없는 문·창은 호스트 벽의 것을 따른다(W2 예순일곱 번째 PR, 도면과 같다: viewphase.phase_eff·viewopt.option_eff. 자기 속성이 있으면 자기 것이고
 위상·옵션은 각각 따로 판정한다. dopt.assign 의 hosted 는 문·창에 자기 소속을 주는 길로 남는다).
@@ -209,6 +210,38 @@ def member_of(g):
         return None
     omap = g.q(OPV.option_eff)   # 옵션 소속이 없는 문·창은 호스트 벽의 소속(W2 예순일곱 번째 PR)
     return lambda e: DO.membership(sets, omap.get(e))
+
+
+def phase_clash(g, phase=None):
+    """간섭 검토가 위상으로 거르는 판정 (W2 여든네 번째 PR, baseline.md 143절) -> (빼는 요소 판정 또는 None, 함께 없는 쌍 판정 (a, b) -> 참/거짓 또는 None, 기준 위상 이름 또는 None).
+    판정은 면적 평면·실 경계와 같은 함수(viewphase.bound_pred: 한 위상이 끝났을 때 남아 있는 요소 = 기존·신설)이고 새 판정을 만들지 않는다.
+    phase 를 주면 그 위상이 끝났을 때 남지 않은 요소(철거·임시·미래·이미 철거)가 빠진다(요소 판정 = 묶음에서 뺀다, 쌍 판정 = 한쪽이라도 빠진 요소면 뺀다).
+    phase 를 생략하면 요소는 빼지 않고, 어느 위상이 끝났을 때도 두 요소가 함께 남지 않는 쌍(한쪽이 다른 쪽을 짓기 전에 철거: 위상은 구간이라 같은 위상의 선후는 모르고
+    철거는 그 위상 안에서 끝난다)만 뺀다. 요소마다 "남는 위상 집합"(비트)을 한 번만 구해 쥔다. 위상을 쓰지 않은 프로젝트(bound_pred 가 아무것도 빼지 않는다)는 (None, None, 이름)이라
+    호출한 쪽이 이전 경로 그대로 돈다. 목록에 없는 위상 이름은 PHASE_UNKNOWN."""
+    from dobim_core import viewphase as PHV
+    names = g.q(PHV.phase_names)
+    if phase is not None:
+        vi = phase_ref(g, phase)[1]
+        hid = PHV.bound_pred(g, vi)
+        if hid is None:
+            return None, None, names[vi]
+        return hid, (lambda a, b: hid(a) or hid(b)), names[vi]
+    preds = [PHV.bound_pred(g, v) for v in range(len(names))]
+    if preds[0] is None:   # 위상 판정이 늘 같은 한 방식이라 한 위상이 None 이면 모두 None 이다(위상 속성이 없는 프로젝트)
+        return None, None, None
+    memo: dict = {}
+
+    def alive(e):
+        m = memo.get(e)
+        if m is None:
+            m = 0
+            for v, h in enumerate(preds):
+                if not h(e):
+                    m |= 1 << v
+            memo[e] = m
+        return m
+    return None, (lambda a, b: not (alive(a) & alive(b))), None
 
 
 # ================================================================ 일람표 범위
