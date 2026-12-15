@@ -344,6 +344,38 @@ class Solver:
                     self._fail("구속이 풀리지 않는다", "violated", c, error_mm=round(max(errs, key=abs), 6))
 
 
+def _phase_marks(g, edited):
+    """따라 움직인 요소 o 의 위상·옵션 표시 판정 o -> 문자열(W2 여든다섯 번째 PR, baseline.md 144절). 구속은 위상·옵션과 무관하게 지켜지므로(143.3) 철거·다른 옵션 요소도 따라 움직인다:
+    사용자가 편집한 요소(edited)와 위상·옵션 속성이 다른 요소에는 그 속성을 표시해 알린다(예: `(철거 신설)`·`(옵션 배치/A안)`). 속성이 없는 요소나 편집한 요소와 같은 속성이면 빈 문자열이다.
+    위상도 옵션도 쓰지 않은 프로젝트는 모든 표시가 빈 문자열이라 경고가 이전과 같다."""
+    from dobim_core import dopts as DO
+    from dobim_core import viewopt as OPV
+    from dobim_core import viewphase as PHV
+    pm = g.q(PHV.phase_eff)
+    sets = g.q(OPV.option_sets)
+    om = g.q(OPV.option_eff) if sets else {}
+    if not pm and not om:
+        return lambda o: ""
+
+    def parts(o):
+        out = []
+        c, d = pm.get(o[1], (None, None))
+        if c:
+            out.append(f"생성 {c}")
+        if d:
+            out.append(f"철거 {d}")
+        m = DO.membership(sets, om.get(o[1])) if om else None
+        if m is not None:
+            out.append(f"옵션 {m[0]}/{m[1]}")
+        return tuple(out)
+    base = {parts(o) for o in edited}
+
+    def mark(o):
+        p = parts(o)
+        return f"({'·'.join(p)})" if p and p not in base else ""
+    return mark
+
+
 def enforce(ctx, name: str) -> None:
     """엔진 훅: 명령 하나가 끝난 직후 호출한다(구속이 있는 프로젝트에서만). 그 명령이 바꾼 요소에 닿은 구속을 맞춘다."""
     if name.startswith(SKIP_PREFIX):
@@ -356,7 +388,8 @@ def enforce(ctx, name: str) -> None:
         return
     moved = sv.run()
     if moved:
-        shown = ", ".join(ref_owner_label(o) for o in moved[:MAX_LISTED]) + (f" 외 {len(moved) - MAX_LISTED}개" if len(moved) > MAX_LISTED else "")
+        mark = _phase_marks(sv.graph(), user)
+        shown = ", ".join(ref_owner_label(o) + mark(o) for o in moved[:MAX_LISTED]) + (f" 외 {len(moved) - MAX_LISTED}개" if len(moved) > MAX_LISTED else "")
         ctx.warn(f"치수 구속에 따라 {len(moved)}개 요소를 함께 옮겼다: {shown}")
 
 
