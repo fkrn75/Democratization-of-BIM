@@ -10,6 +10,7 @@ model.validate 는 IFC 투영의 유효성을, annot.check 는 주석을 본다.
   space_open   공간 경계 변 가운데 같은 레벨 벽(축선에서 두께/2 + tol 안, 평행)이 덮지 않는 구간이 tol 보다 긴 것
 위상(W2 여든다섯 번째 PR, baseline.md 144절): overlap_wall·duplicate·space_open 은 어느 위상이 끝났을 때도 함께 남지 않는 쌍(한쪽을 짓기 전에 다른 쪽이 철거: 철거 벽 자리의 새 벽)을 겹침·중복으로 보지 않고
 철거된 벽이 신설 공간의 경계를 닫은 것으로 보지 않는다. 판정은 간섭 검토(schedopt.phase_clash)와 같다. 위상을 쓰지 않은 프로젝트는 응답이 이전과 같다.
+phase 인자(W2 여든여섯 번째 PR, baseline.md 145절): 그 위상이 끝났을 때 남은 요소(기존·신설)만 점검한다(간섭 검토의 phase 와 같다). 항목별 규약은 145.2 의 표.
   space_unenclosed  벽에서 만든 공간(space.from_walls)의 기준점이 현재 닫힌 벽 영역에 들지 않는 것(W2 일흔네 번째 PR, baseline.md 133절: 닫히지 않음)
   space_redundant   같은 위상·옵션에서 같은 영역을 둘 이상의 공간이 차지한 묶음(중복). 실 일람표·면적 평면(rooms)은 이 묶음의 면적을 한 번만 센다(W2 일흔다섯 번째 PR, baseline.md 134절)
   space_stale       벽에서 만든 공간의 저장된 경계가 현재 벽·위상·옵션으로 다시 계산한 경계와 다른 것(W2 일흔다섯 번째 PR: 낡음, space.rebound 가 바꿀 공간). 편집마다 다시 계산하지 않고 점검할 때만 본다
@@ -27,7 +28,7 @@ from pydantic import Field
 from dobim_core import fixture as F
 from dobim_core import limits
 from dobim_core import walltop as WT
-from dobim_core.commands import OPTIONS_DESC, A, Id, OptionsArg, command
+from dobim_core.commands import OPTIONS_DESC, A, Id, Name, OptionsArg, command
 from dobim_core.errors import DobimError
 
 CHECKS = ("short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open")   # 기본 점검 여섯 가지(이전과 같다)
@@ -47,6 +48,8 @@ class ModelCheck(A):
     tol: float = Field(10.0, ge=0.1, le=1000.0, description="길이 허용치 mm(짧은 벽·겹침·열린 경계)")
     options: OptionsArg | None = Field(None, description="디자인 옵션 기준(W2 예순여섯 번째 PR). " + OPTIONS_DESC + ". 이 구성에 있는 요소만 본다. "
                                        "all 이어도 같은 세트의 서로 다른 옵션에 속한 두 요소는 함께 있을 수 없어 겹친 벽·중복으로 보지 않는다")
+    phase: Name | None = Field(None, description="기준 위상 이름(W2 여든여섯 번째 PR). 그 위상이 끝났을 때 남은 요소(기존·신설)만 점검한다: 철거·임시·미래·이전 철거 요소는 뺀다. "
+                               "생략하면 어느 위상 끝에도 함께 남지 않는 쌍만 겹침·중복에서 뺀다. 목록에 없는 이름은 PHASE_UNKNOWN")
     limit: int = Field(100, ge=1, le=1000, description="최대 개수(응답 크기 상한에 걸리면 page.truncated)")
     cursor: str | None = Field(None, max_length=2048, description="이전 응답의 page.next_cursor")
 
@@ -149,7 +152,7 @@ def _cliques(members, member_of):
     return [sorted(main + c) for c in combos]
 
 
-PHASE_CLIQUE_MAX = 200   # 중복 묶음을 위상으로 나눌 때 묶음 크기의 상한(넘으면 나누지 않고 이전처럼 한 묶음으로 보고한다: 진짜 중복을 숨기지 않는 쪽)
+PHASE_CLIQUE_MAX = 200   # 쌍마다 판정해 중복 묶음을 위상으로 나눌 때 묶음 크기의 상한(넘는 묶음은 위상 구간으로 나눈다: _interval_cliques. 옵션으로 갈린 큰 묶음은 나누지 않고 이전처럼 한 묶음으로 보고한다: 진짜 중복을 숨기지 않는 쪽)
 
 
 def _phase_cliques(part, apart):
@@ -196,6 +199,45 @@ def _phase_cliques(part, apart):
     return [c for c in cl if len(c) > 1], sk
 
 
+def _interval_cliques(part, apart):
+    """200 개를 넘는 같은 묶음(id 정렬)을 위상 구간으로 값싸게 나눈다(W2 여든여섯 번째 PR) -> (두 개 이상인 부분 묶음들, 함께 남지 않는 쌍 수).
+    요소가 남는 위상 집합(apart.alive 의 비트)은 연속한 구간이라 함께 남는 관계는 구간 그래프다: 극대 완전 부분 묶음은 위상마다 그 위상 끝에 남는 요소의 집합 중 극대인 것이고
+    (Helly) 쌍 수는 같은 집합끼리 묶어 센다(쌍마다 판정하지 않는다: O(요소 + 집합 종류^2)). _phase_cliques(Bron-Kerbosch)와 같은 결과다(시험이 무작위 구간으로 견준다).
+    집합이 구간이 아니거나(위상 판정이 비트를 주지 않는 경우 포함) 함께 남지 않는 쌍이 없으면 이전처럼 한 묶음이다."""
+    alive = getattr(apart, "alive", None)
+    if alive is None:
+        return [part], 0
+    by_mask: dict = {}
+    for e in part:
+        m = alive(e)
+        if m & (m + (m & -m)):   # 연속한 위상 구간이 아니다
+            return [part], 0
+        by_mask.setdefault(m, []).append(e)
+    masks = list(by_mask)
+    n = len(part)
+    together = 0
+    for i, mi in enumerate(masks):
+        ci = len(by_mask[mi])
+        if mi:
+            together += ci * (ci - 1) // 2
+        for mj in masks[i + 1:]:
+            if mi & mj:
+                together += ci * len(by_mask[mj])
+    skipped = n * (n - 1) // 2 - together
+    if not skipped:
+        return [part], 0
+    bits = 0
+    for m in masks:
+        bits |= m
+    sets = []
+    for v in range(bits.bit_length()):
+        if bits >> v & 1:
+            sets.append(frozenset(e for m in masks if m >> v & 1 for e in by_mask[m]))
+    uniq = set(sets)
+    best = [s for s in uniq if not any(s < t for t in uniq)]   # 다른 집합의 진부분집합이 아닌 것만(극대)
+    return [c for c in sorted(sorted(s) for s in best) if len(c) > 1], skipped
+
+
 def _dup(ctx, kinds_ids, member_of=None, apart=None, n_apart=None):
     """이름 말고 같은 요소 묶음. 옵션이 갈린 묶음은 함께 있을 수 있는 것끼리(W2 예순여섯 번째 PR), apart(위상 판정)가 있으면 어느 위상 끝에도 함께 남지 않는 쌍을 뺀 부분 묶음으로 나눈다
     (W2 여든다섯 번째 PR). 위상이 뺀 쌍은 옵션 부분 묶음에 걸쳐 한 번씩만 n_apart[0] 에 센다."""
@@ -210,19 +252,24 @@ def _dup(ctx, kinds_ids, member_of=None, apart=None, n_apart=None):
     out = []
     for key, g in groups.items():
         if len(g) > 1:
-            skipped = set()
-            for part in (_cliques(sorted(g), member_of) if member_of is not None else [sorted(g)]):   # 옵션이 갈린 묶음은 함께 있을 수 있는 것끼리만 중복이다
+            skipped, n_big = set(), 0
+            parts = _cliques(sorted(g), member_of) if member_of is not None else [sorted(g)]   # 옵션이 갈린 묶음은 함께 있을 수 있는 것끼리만 중복이다
+            for part in parts:
                 if len(part) < 2:
                     continue
                 if apart is not None:   # 위상을 쓰는 프로젝트: 한 위상 끝에도 함께 남지 않는 쌍은 중복이 아니다
-                    subs, sk = _phase_cliques(part, apart)
-                    skipped |= sk
+                    if len(part) > PHASE_CLIQUE_MAX and len(parts) == 1:   # 큰 묶음: 위상 구간으로 나눈다(옵션으로 갈린 큰 묶음은 부분 묶음이 겹쳐 쌍을 한 번만 세려면 쌍마다 봐야 해 나누지 않는다)
+                        subs, nb = _interval_cliques(part, apart)
+                        n_big += nb
+                    else:
+                        subs, sk = _phase_cliques(part, apart)
+                        skipped |= sk
                 else:
                     subs = [part]
                 for sub in subs:
                     out.append((sub, f"{key[0]} {len(sub)}개가 이름 말고 같다"))
             if n_apart is not None:
-                n_apart[0] += len(skipped)
+                n_apart[0] += len(skipped) + n_big
     return out
 
 
@@ -351,7 +398,7 @@ def _space_redundant(ctx, spaces):
 
 
 @command("model.check", kind="query", risk="read", group="model", summary="모델 품질 점검: 짧은 벽·겹친 벽·중복·고아·레벨 밖·열린 공간 경계·닫히지 않은 실·중복 실",
-         args=ModelCheck, since="0.12", idempotent=True, examples=[{}, {"checks": ["overlap_wall", "duplicate"], "level": F.LV1}, {"checks": ["overlap_wall", "duplicate"], "options": "all"}])
+         args=ModelCheck, since="0.12", idempotent=True, examples=[{}, {"checks": ["overlap_wall", "duplicate"], "level": F.LV1}, {"checks": ["overlap_wall", "duplicate"], "options": "all"}, {"phase": "신설"}])
 def model_check(ctx, a: ModelCheck):
     st = ctx.st
     if a.level is not None:
@@ -364,9 +411,15 @@ def model_check(ctx, a: ModelCheck):
     hid, oinfo = SOP.option_filter(ctx.g, a.options)   # 옵션 세트가 없는 프로젝트는 (None, None): 이전 경로 그대로
     conflict = SOP.coexist_conflict(ctx.g)
     member_of = SOP.member_of(ctx.g)
-    apart = SOP.phase_clash(ctx.g, None)[1] if want & {"overlap_wall", "duplicate", "space_open"} else None   # 위상을 쓰지 않은 프로젝트는 None: 이전 경로 그대로(W2 여든다섯 번째 PR)
+    if a.phase is not None:   # 기준 위상(W2 여든여섯 번째 PR): 그 위상이 끝났을 때 남지 않는 요소를 점검에서 먼저 빼므로 남은 쌍은 모두 함께 있다(쌍 판정 apart 는 걸지 않는다). 분리선처럼 묶음에 없는 요소는 열린 경계가 쌍 판정으로 거른다
+        phid, sp_apart, pname = SOP.phase_clash(ctx.g, a.phase)   # 목록에 없는 이름은 PHASE_UNKNOWN. 위상을 쓰지 않은 프로젝트는 (None, None, 이름): 아무것도 빼지 않는다(간섭 검토와 같다)
+        apart = None
+    else:
+        phid = sp_apart = pname = None
+        apart = SOP.phase_clash(ctx.g, None)[1] if want & {"overlap_wall", "duplicate", "space_open"} else None   # 위상을 쓰지 않은 프로젝트는 None: 이전 경로 그대로(W2 여든다섯 번째 PR)
+        sp_apart = apart
     n_apart = {"overlap_wall": [0], "duplicate": [0]}   # 위상이 뺀 쌍 수
-    n_out = 0
+    n_out = n_ph = 0   # 옵션이 뺀 요소 수, 기준 위상이 뺀 요소 수
     kinds_ids = {}
     for k in DUP_KINDS:
         ids = sorted(st.by_kind.get(k, ()))
@@ -376,6 +429,10 @@ def model_check(ctx, a: ModelCheck):
             ids = kept
         if a.level is not None:
             ids = [e for e in ids if _lv(ctx, e) == a.level or (k == "door" and any(_lv(ctx, h) == a.level for h in ctx.rels_in("hosts", e)))]
+        if phid is not None:   # 그 위상이 끝났을 때 남지 않은 요소(철거·임시·미래·이전 철거)는 어느 항목에서도 점검하지 않는다
+            kept = [e for e in ids if not phid(e)]
+            n_ph += len(ids) - len(kept)
+            ids = kept
         kinds_ids[k] = ids
     walls = kinds_ids["wall"]
     memo: dict = {}   # 닫히지 않음·낡음이 함께 쓰는 벽 분석(한 번만)
@@ -386,7 +443,7 @@ def model_check(ctx, a: ModelCheck):
         "duplicate": lambda: _dup(ctx, kinds_ids, member_of, apart, n_apart["duplicate"]),
         "orphan": lambda: _orphan(ctx, kinds_ids),
         "off_level": lambda: _off_level(ctx, walls),
-        "space_open": lambda: _space_open(ctx, kinds_ids["space"], walls, a.tol, conflict, apart),
+        "space_open": lambda: _space_open(ctx, kinds_ids["space"], walls, a.tol, conflict, sp_apart),
         "space_unenclosed": lambda: _space_unenclosed(ctx, kinds_ids["space"], memo, full),
         "space_redundant": lambda: _space_redundant(ctx, kinds_ids["space"]),
         "space_stale": lambda: _space_stale(ctx, kinds_ids["space"], memo, full),
@@ -404,8 +461,8 @@ def model_check(ctx, a: ModelCheck):
     base = {"counts": counts, "problems": len(rows)}
     if oinfo is not None:   # 옵션 세트가 있는 프로젝트에만: 어느 구성의 점검인지와 뺀 요소 수(옵션을 쓰지 않은 프로젝트의 응답은 이전과 같다)
         base["design_options"] = {**oinfo, "excluded": n_out}
-    if apart is not None and want & {"overlap_wall", "duplicate"}:   # 위상을 쓰는 프로젝트에만: 한 위상 끝에도 함께 남지 않아 겹침·중복에서 뺀 쌍 수(점검한 항목별). 위상을 쓰지 않은 프로젝트의 응답은 이전과 같다
-        base["skipped_by_phase"] = {c: n_apart[c][0] for c in ("overlap_wall", "duplicate") if c in want}
+    if (apart is not None and want & {"overlap_wall", "duplicate"}) or a.phase is not None:   # 위상을 쓰는 프로젝트(또는 위상을 직접 고른 호출)에만: 한 위상 끝에도 함께 남지 않아 겹침·중복에서 뺀 쌍 수(점검한 항목별)와, phase 를 줬으면 그 위상 이름과 뺀 요소 수. 위상을 쓰지 않은 프로젝트의 응답은 이전과 같다
+        base["skipped_by_phase"] = {**{c: n_apart[c][0] for c in ("overlap_wall", "duplicate") if c in want}, **({"phase": pname, "elements": n_ph} if a.phase is not None else {})}
     chunk = rows[start:start + a.limit]
     items, cut = limits.fit(chunk, base, cursor_of=lambda i: limits.enc_cursor(start + i + 1))
     nxt = start + len(items)

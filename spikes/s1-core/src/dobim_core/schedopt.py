@@ -241,7 +241,11 @@ def phase_clash(g, phase=None):
                     m |= 1 << v
             memo[e] = m
         return m
-    return None, (lambda a, b: not (alive(a) & alive(b))), None
+
+    def apart(a, b):
+        return not (alive(a) & alive(b))
+    apart.alive = alive   # 쌍 판정이 쥔 "남는 위상 집합"(비트) 판정: 큰 중복 묶음을 위상 구간으로 나눌 때(commands_check._interval_cliques) 같은 판정을 쓴다
+    return None, apart, None
 
 
 # ================================================================ 일람표 범위
