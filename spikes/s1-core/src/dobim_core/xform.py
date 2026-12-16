@@ -113,6 +113,8 @@ def wall(p: dict, xf: Xf) -> dict:
             q["top_profile"] = _flip_u(p["top_profile"], n)
         if "cuts" in p:   # [u0, u1, v0, v1, z0, z1]: 왼쪽 면이 그대로라 v 는 그대로
             q["cuts"] = [[_r6(n - c[1]), _r6(n - c[0]), c[2], c[3], c[4], c[5]] for c in p["cuts"]]
+        if p.get("no_join") in (["start"], ["end"]):   # 조인 금지 끝(W2 여든아홉 번째 PR): 축이 뒤집히므로 끝 이름이 바뀐다(둘 다면 그대로)
+            q["no_join"] = ["end"] if p["no_join"] == ["start"] else ["start"]
     return q
 
 

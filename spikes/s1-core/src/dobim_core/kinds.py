@@ -171,6 +171,12 @@ def tee_ok(v) -> bool:
     return isinstance(v, list) and v in (["start"], ["end"], ["start", "end"])
 
 
+def no_join_ok(v) -> bool:
+    """벽의 조인 금지 끝(W2 여든아홉 번째 PR, baseline.md 148절): ["start"], ["end"], ["start", "end"] 중 하나(tee 와 같은 모양, 이 순서로만 저장한다).
+    키가 없으면 양쪽 끝 모두 허용(이전과 같다). 금지한 끝은 join.set·join.tee·join.auto·wall.corner 가 잇지 않는다(기존 조인은 wall.set 이 푼다)."""
+    return isinstance(v, list) and v in (["start"], ["end"], ["start", "end"])
+
+
 def _wall_params(p):
     def axis(v):   # 벽 길이 1mm 이상(wall.create 의 규칙)
         return (isinstance(v, list) and len(v) == 4 and all(num_ok(x) for x in v)
@@ -180,6 +186,7 @@ def _wall_params(p):
                                                                                                          "cuts": lambda v: WC.cuts_problem(v) is None,   # 벽 잘라내기(23단계)
                                                                                                          "top_level": id_ok, "top_offset": lambda v: num_ok(v) and v != 0,
                                                                                                          "tee": tee_ok,   # T 조인 줄기 끝(W1 1-F 3차)
+                                                                                                         "no_join": no_join_ok,   # 조인 금지 끝(W2 여든아홉 번째 PR)
                                                                                                          "arc": _pt_ok,   # 곡선(원호) 벽(W2 ARC-04): 호 위의 점(가운데)
                                                                                                          "wtype": id_ok, "loc": lambda v: v in WTY.LOC_LINES[1:],   # 벽 유형·위치선(W2 일곱 번째 PR)
                                                                                                          "core": lambda v: isinstance(v, list), "stack": id_ok})   # 코어 범위·스택 벽 부분(W2 일곱 번째 PR)

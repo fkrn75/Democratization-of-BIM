@@ -187,7 +187,7 @@ def _parse_intent(kind: str, text: str) -> dict:
             raise ValueError("레벨 params 키가 다르다")
         out = {"name": _name(p["name"]), "elevation": _num(p["elevation"])}
     elif kind == "wall":
-        if set(p) - {"layers", "openings", "top_profile", "base_offset", "cuts", "top_level", "top_offset", "tee", "arc", "wtype", "loc", "core", "stack"} != {"name", "axis", "thickness", "height"} or not isinstance(p["axis"], list) or len(p["axis"]) != 4:
+        if set(p) - {"layers", "openings", "top_profile", "base_offset", "cuts", "top_level", "top_offset", "tee", "no_join", "arc", "wtype", "loc", "core", "stack"} != {"name", "axis", "thickness", "height"} or not isinstance(p["axis"], list) or len(p["axis"]) != 4:
             raise ValueError("벽 params 가 다르다")
         axis = [_num(x) for x in p["axis"]]
         if (axis[2] - axis[0]) ** 2 + (axis[3] - axis[1]) ** 2 < 1.0:
@@ -223,6 +223,10 @@ def _parse_intent(kind: str, text: str) -> dict:
             if not K.tee_ok(p["tee"]):
                 raise ValueError("벽 T 조인 표식이 올바르지 않다")
             out["tee"] = list(p["tee"])
+        if "no_join" in p:   # 조인 금지 끝(W2 여든아홉 번째 PR)
+            if not K.no_join_ok(p["no_join"]):
+                raise ValueError("벽 조인 금지 표식이 올바르지 않다")
+            out["no_join"] = list(p["no_join"])
         if "arc" in p:   # 곡선(원호) 벽(W2 ARC-04): 호 위의 점
             v = p["arc"]
             if not isinstance(v, list) or len(v) != 2:

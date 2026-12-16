@@ -553,12 +553,16 @@ class WallSet(A):
     cuts: Cuts | None = Field(None, description="벽 잘라내기 상자 목록을 통째로 바꾼다(빈 목록 = 뗀다). 보통은 wall.cut_by 가 대상 부재에서 계산한다")
     top_level: Id | None = Field(None, description="상단 레벨로 구속한다(24단계). height 를 주면 구속을 뗀다")
     top_offset: Num | None = Field(None, description="상단 레벨 기준 상단 오프셋 mm(구속된 벽 또는 top_level 과 함께). 0 이면 키를 뗀다")
+    no_join: Annotated[list[Literal["start", "end"]], Field(max_length=2)] | None = Field(
+        None, description="조인을 금지할 끝(start·end). 통째로 바꾼다: []면 모두 허용. 금지한 끝의 기존 조인은 풀리고 join.set·tee·auto·wall.corner 가 잇지 않는다")
 
     @model_validator(mode="after")
     def _any(self):
         if all(v is None for v in (self.name, self.thickness, self.height, self.axis, self.openings, self.top_profile, self.base_offset, self.cuts,
-                                   self.top_level, self.top_offset)):
+                                   self.top_level, self.top_offset, self.no_join)):
             raise ValueError("바꿀 필드가 하나도 없다")
+        if self.no_join is not None and len(set(self.no_join)) != len(self.no_join):
+            raise ValueError("no_join 에 같은 끝이 두 번 있다")
         if self.height is not None and (self.top_level is not None or self.top_offset is not None):
             raise ValueError("height 와 top_level·top_offset 은 함께 줄 수 없다")
         return self
@@ -636,7 +640,17 @@ def wall_set(ctx, a: WallSet):
                 raise DobimError("CONSTRAINT", f"호스팅된 문의 문턱이 새 벽 바닥 아래다: {d}", path="/base_offset")
     from dobim_core.commands_family import check_hosted_fit
     check_hosted_fit(ctx, a.id, r["params"], p)
+    if a.no_join is not None:   # 조인 금지 끝(W2 여든아홉 번째 PR): 저장 순서는 start, end 로 정규화하고 빈 목록이면 키를 뗀다(허용 = 키 없음)
+        want = [e for e in K.WALL_TEE_ENDS if e in a.no_join]
+        if want:
+            p["no_join"] = want
+        else:
+            p.pop("no_join", None)
     ctx.put_el(a.id, dict(r, params=p))
+    if a.no_join:   # 금지한 끝에 걸린 기존 조인은 푼다(상용 도구의 Disallow Join 과 같다). 푼 것이 없으면 응답은 이전과 같다
+        un = _unjoin_ends(ctx, a.id, p)
+        if un:
+            return {"id": a.id, "unjoined": un}
     return {"id": a.id}
 
 
@@ -696,6 +710,11 @@ def join_set(ctx, a: JoinArgs):
     _, _, lo, hi = _join_pair(ctx, a)
     if ctx.rels_out("on_level", lo) != ctx.rels_out("on_level", hi):
         raise DobimError("CONSTRAINT", "다른 레벨의 벽은 조인할 수 없다", path="/b")
+    blocked = _join_blocked(ctx, lo, hi)   # 조인 금지 끝(W2 여든아홉 번째 PR): 금지를 쓰지 않은 벽끼리는 아무것도 하지 않는다
+    if blocked:
+        w, e = blocked[0]
+        raise DobimError("CONSTRAINT", f"벽 {w} 의 {e} 끝은 조인이 금지돼 있다(no_join)", path="/a" if w == a.a else "/b",
+                         hint="wall.set 의 no_join 에서 그 끝을 빼면 조인할 수 있다")
     ctx.rel("joins", lo, hi, True)
     return {"joined": [lo, hi]}
 
@@ -739,6 +758,43 @@ def _tee_mark(ctx, stem, host, on: bool):
     return side
 
 
+def _join_end(wid, p: dict, oid, op: dict):
+    """조인 쌍(wid, oid)에서 wid 벽의 어느 끝이 조인 지점에 걸리는가: "start"|"end"|None(W2 여든아홉 번째 PR).
+    queries.wall_trim 과 같은 규칙이다: 조인 지점이 그 끝에서 JOIN_MAX_EXT 안이어야 하고, 상대 벽의 T 줄기 끝이 닿는 몸통이면 끝이 걸리지 않는다(None)."""
+    pt = any_join_pt(wid, p, oid, op)
+    if pt is None or any_tee_end(op, op.get("tee"), pt):
+        return None
+    return any_tee_end(p, K.WALL_TEE_ENDS, pt)
+
+
+def _join_blocked(ctx, wa, wb) -> list:
+    """두 벽을 조인하면 금지한 끝(params.no_join)에 걸리는 벽 [(id, 끝), ...]. 금지를 쓰지 않은 벽끼리면 빈 목록이다(계산하지 않는다)."""
+    pa, pb = ctx.st.el[wa]["params"], ctx.st.el[wb]["params"]
+    if "no_join" not in pa and "no_join" not in pb:
+        return []
+    return [(w, e) for w, p, o, op in ((wa, pa, wb, pb), (wb, pb, wa, pa)) if "no_join" in p and (e := _join_end(w, p, o, op)) in p["no_join"]]
+
+
+def _unjoin_ends(ctx, w, p: dict) -> list:
+    """벽 w 의 금지한 끝(p.no_join)에 걸린 조인을 푼다(join.clear 와 같다: 관계와 T 표식). 푼 상대 id 목록(정렬)."""
+    out = []
+    for o in sorted(set(ctx.rels_out("joins", w) + ctx.rels_in("joins", w))):
+        if _join_end(w, p, o, ctx.st.el[o]["params"]) in p["no_join"]:
+            lo, hi = min(w, o), max(w, o)
+            ctx.rel("joins", lo, hi, False)
+            for x, y in ((lo, hi), (hi, lo)):
+                _tee_mark(ctx, x, y, False)
+            out.append(o)
+    return out
+
+
+def _touch_blocked(pa: dict, pb: dict, tol: float) -> bool:
+    """곡선 벽이 낀 join.auto 는 끝점이 맞닿으면(거리 tol 안) 잇는다: 맞닿은 끝 가운데 금지한 끝이 있는가."""
+    ea, eb = pa["axis"], pb["axis"]
+    return any((ea[i] - eb[j]) ** 2 + (ea[i + 1] - eb[j + 1]) ** 2 <= tol * tol and (na in pa.get("no_join", ()) or nb in pb.get("no_join", ()))
+               for i, na in ((0, "start"), (2, "end")) for j, nb in ((0, "start"), (2, "end")))
+
+
 class JoinTee(A):
     stem: Id = Field(description="끝이 몸통 벽 중간에 닿는 줄기 벽")
     host: Id = Field(description="몸통 벽(자르지 않는다)")
@@ -772,6 +828,9 @@ def join_tee(ctx, a: JoinTee):
         th = (pt[0] - hx) * hc + (pt[1] - hy) * hs
     if not -Q.JOIN_MAX_EXT <= th <= hl + Q.JOIN_MAX_EXT:
         raise DobimError("CONSTRAINT", "줄기 벽 축선이 몸통 벽 근처를 지나지 않는다", path="/host")
+    if "no_join" in sp and (e := any_tee_end(sp, K.WALL_TEE_ENDS, pt)) in sp["no_join"]:   # 조인 금지 끝(W2 여든아홉 번째 PR): 줄기 끝만 본다(몸통은 끝이 걸리지 않는다)
+        raise DobimError("CONSTRAINT", f"줄기 벽 {a.stem} 의 {e} 끝은 조인이 금지돼 있다(no_join)", path="/stem",
+                         hint="wall.set 의 no_join 에서 그 끝을 빼면 조인할 수 있다")
     side = _tee_mark(ctx, a.stem, a.host, True)
     if side is None:
         raise DobimError("CONSTRAINT", f"줄기 벽 끝이 몸통 벽 축선에서 {Q.JOIN_MAX_EXT:g}mm 안에 있지 않다", path="/stem")
@@ -802,13 +861,16 @@ def join_auto(ctx, a: JoinAuto):
         x1, y1, x2, y2 = ctx.st.el[w]["params"]["axis"]
         ln = sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2)
         info[w] = (x1, y1, (x2 - x1) / ln, (y2 - y1) / ln, ln, ctx.st.el[w]["params"]["thickness"])
-    joined, tees = [], []
+    joined, tees, skipped = [], [], []   # skipped: 조인 금지 끝(W2 여든아홉 번째 PR, wall.set no_join)에 걸려 잇지 않은 쌍. 없으면 응답에 싣지 않는다
     for i, wa in enumerate(walls):
         xa, ya, ca, sa, la, ta = info[wa]
         for wb in walls[i + 1:]:
             xb, yb, cb, sb, lb, tb = info[wb]
             if "arc" in ctx.st.el[wa]["params"] or "arc" in ctx.st.el[wb]["params"]:   # 곡선 벽(W2 ARC-04): 두 벽의 끝점이 (두께/2 + tol) 안이면 L 조인
                 if wb not in ctx.rels_out("joins", wa) and _ends_touch(ctx.st.el[wa]["params"], ctx.st.el[wb]["params"], max(ta, tb) / 2.0 + a.tol):
+                    if _touch_blocked(ctx.st.el[wa]["params"], ctx.st.el[wb]["params"], max(ta, tb) / 2.0 + a.tol):
+                        skipped.append([wa, wb])
+                        continue
                     ctx.rel("joins", wa, wb, True)
                     joined.append([wa, wb])
                 continue
@@ -822,16 +884,22 @@ def join_auto(ctx, a: JoinAuto):
             if wb in ctx.rels_out("joins", wa):
                 continue
             if ea <= tb / 2.0 + a.tol and eb <= ta / 2.0 + a.tol:
+                if _join_blocked(ctx, wa, wb):
+                    skipped.append([wa, wb])
+                    continue
                 ctx.rel("joins", wa, wb, True)
                 joined.append([wa, wb])
             elif a.tee:   # T 조인(W1 1-F 3차): 한쪽 끝만 교점 가까이 있고 교점이 상대 벽 축선 안(양 끝에서 상대 두께/2 + tol 넘게 안쪽)
                 for stem, host, e_s, pos, lh, t_s, t_h in ((wa, wb, ea, u, lb, ta, tb), (wb, wa, eb, t, la, tb, ta)):
                     if e_s <= t_h / 2.0 + a.tol and t_s / 2.0 + a.tol < pos < lh - t_s / 2.0 - a.tol:
-                        if _tee_mark(ctx, stem, host, True) is not None:
+                        sp_ = ctx.st.el[stem]["params"]
+                        if "no_join" in sp_ and any_tee_end(sp_, K.WALL_TEE_ENDS, _join_pt(stem, sp_["axis"], host, ctx.st.el[host]["params"]["axis"])) in sp_["no_join"]:
+                            skipped.append([wa, wb])   # 줄기 끝이 금지돼 있다(몸통 끝은 걸리지 않는다)
+                        elif _tee_mark(ctx, stem, host, True) is not None:
                             ctx.rel("joins", wa, wb, True)
                             tees.append([stem, host])
                         break
-    return {"joined": joined, "count": len(joined), **({"tees": tees} if a.tee else {})}
+    return {"joined": joined, "count": len(joined), **({"tees": tees} if a.tee else {}), **({"skipped": skipped} if skipped else {})}
 
 
 # ================================================================ 벽 분할 (S5: 안정 참조의 규칙을 시험하려고 코어에 더한 모델링 커맨드)
@@ -1097,6 +1165,11 @@ def wall_split(ctx, a: WallSplit):
             pw["tee"] = ["start"]
         else:
             pw.pop("tee")
+    if "no_join" in p:   # 조인 금지 끝(W2 여든아홉 번째 PR): 시작 끝은 W, 끝 쪽 끝은 새 벽이 가진다(분할로 생긴 새 끝은 허용)
+        if "start" in p["no_join"]:
+            pw["no_join"] = ["start"]
+        else:
+            pw.pop("no_join")
     top_n = None
     if "top_profile" in p:   # 상단 윤곽(21단계)은 분할점에서 둘로 나눈다(끝 쪽은 s 를 당긴다)
         pw["top_profile"], top_n = WT.split(p["top_profile"], a.at, length)
@@ -1134,6 +1207,8 @@ def wall_split(ctx, a: WallSplit):
         np_["top_profile"] = top_n
     if tee_n:
         np_["tee"] = ["end"]
+    if "end" in p.get("no_join", ()):
+        np_["no_join"] = ["end"]
     ctx.put_el(nid, row("wall", "IfcWall", "wall.basic", np_))
     ctx.rel("on_level", nid, ctx.rels_out("on_level", a.id)[0], True)
     if "wtype" in np_:   # 벽 유형(W2 일곱 번째 PR)
