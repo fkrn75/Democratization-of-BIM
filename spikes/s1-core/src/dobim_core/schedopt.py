@@ -20,6 +20,7 @@
     일람표 열(그룹·정렬·필터에 쓴다): 기준 위상에서 본 요소의 상태 이름(기존·신설·철거·임시·미래·이전 철거). 뷰를 주면 그 뷰의 위상이 기준이다.
 
 간섭 검토(clash.*)와 모델 점검(model.check)도 같은 options 규약을 쓴다: option_filter 가 구성(빼는 요소)을, coexist_conflict·member_of 가 "한 구성에 함께 있을 수 없는 쌍"(같은 세트의 다른 옵션)을 정한다.
+모델 점검의 view 인자(W2 여든일곱 번째 PR, baseline.md 146절)는 일람표의 view 와 같은 규약(options·phase 와 함께 못 쓴다)이고, 뷰의 위상(phase_clash 에 phase 로 넘긴다)과 옵션 선택(option_filter 에 options 로 넘긴다)만 따른다(위상 필터는 걸지 않는다).
 간섭 검토는 위상도 안다(W2 여든네 번째 PR, baseline.md 143절): phase_clash 가 "어느 위상이 끝났을 때도 함께 남지 않는 쌍"(한쪽이 다른 쪽을 짓기 전에 철거)과 phase 인자의 구성(그 위상 끝에 남은 요소)을 정한다.
 
 판정은 요소 자신의 소속·위상을 보되 소속·위상 속성이 없는 문·창은 호스트 벽의 것을 따른다(W2 예순일곱 번째 PR, 도면과 같다: viewphase.phase_eff·viewopt.option_eff. 자기 속성이 있으면 자기 것이고

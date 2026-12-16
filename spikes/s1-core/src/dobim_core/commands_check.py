@@ -11,6 +11,7 @@ model.validate 는 IFC 투영의 유효성을, annot.check 는 주석을 본다.
 위상(W2 여든다섯 번째 PR, baseline.md 144절): overlap_wall·duplicate·space_open 은 어느 위상이 끝났을 때도 함께 남지 않는 쌍(한쪽을 짓기 전에 다른 쪽이 철거: 철거 벽 자리의 새 벽)을 겹침·중복으로 보지 않고
 철거된 벽이 신설 공간의 경계를 닫은 것으로 보지 않는다. 판정은 간섭 검토(schedopt.phase_clash)와 같다. 위상을 쓰지 않은 프로젝트는 응답이 이전과 같다.
 phase 인자(W2 여든여섯 번째 PR, baseline.md 145절): 그 위상이 끝났을 때 남은 요소(기존·신설)만 점검한다(간섭 검토의 phase 와 같다). 항목별 규약은 145.2 의 표.
+view 인자(W2 여든일곱 번째 PR, baseline.md 146절): 그 뷰의 위상(phase 와 같은 뜻)과 디자인 옵션 선택(options 와 같은 뜻)을 따른다. 위상 필터(철거 표시 등)는 보이기 설정이라 걸지 않는다(면적 평면·실 경계와 같다).
   space_unenclosed  벽에서 만든 공간(space.from_walls)의 기준점이 현재 닫힌 벽 영역에 들지 않는 것(W2 일흔네 번째 PR, baseline.md 133절: 닫히지 않음)
   space_redundant   같은 위상·옵션에서 같은 영역을 둘 이상의 공간이 차지한 묶음(중복). 실 일람표·면적 평면(rooms)은 이 묶음의 면적을 한 번만 센다(W2 일흔다섯 번째 PR, baseline.md 134절)
   space_stale       벽에서 만든 공간의 저장된 경계가 현재 벽·위상·옵션으로 다시 계산한 경계와 다른 것(W2 일흔다섯 번째 PR: 낡음, space.rebound 가 바꿀 공간). 편집마다 다시 계산하지 않고 점검할 때만 본다
@@ -23,7 +24,7 @@ import json
 from math import atan2, cos, floor, hypot, pi, sin
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from dobim_core import fixture as F
 from dobim_core import limits
@@ -50,8 +51,17 @@ class ModelCheck(A):
                                        "all 이어도 같은 세트의 서로 다른 옵션에 속한 두 요소는 함께 있을 수 없어 겹친 벽·중복으로 보지 않는다")
     phase: Name | None = Field(None, description="기준 위상 이름(W2 여든여섯 번째 PR). 그 위상이 끝났을 때 남은 요소(기존·신설)만 점검한다: 철거·임시·미래·이전 철거 요소는 뺀다. "
                                "생략하면 어느 위상 끝에도 함께 남지 않는 쌍만 겹침·중복에서 뺀다. 목록에 없는 이름은 PHASE_UNKNOWN")
+    view: Id | None = Field(None, description="뷰 id(W2 여든일곱 번째 PR). 그 뷰의 위상(phase 와 같은 뜻)과 옵션 선택(options 와 같은 뜻)을 따른다. 위상 필터는 걸지 않는다. phase·options 와 함께 못 쓴다")
     limit: int = Field(100, ge=1, le=1000, description="최대 개수(응답 크기 상한에 걸리면 page.truncated)")
     cursor: str | None = Field(None, max_length=2048, description="이전 응답의 page.next_cursor")
+
+    @model_validator(mode="after")
+    def _view_alone(self):   # 일람표·수량(OptionScope)의 view 와 같은 규약: 뷰는 자기 위상·옵션을 따르므로 같은 것을 또 주면 거절한다
+        if self.view is not None and self.options is not None:
+            raise ValueError("options 와 view 는 함께 줄 수 없다(view 는 그 뷰의 옵션 선택을 따른다)")
+        if self.view is not None and self.phase is not None:
+            raise ValueError("phase 와 view 는 함께 줄 수 없다(view 는 그 뷰의 위상을 따른다)")
+        return self
 
 
 def _lv(ctx, e):
@@ -398,7 +408,7 @@ def _space_redundant(ctx, spaces):
 
 
 @command("model.check", kind="query", risk="read", group="model", summary="모델 품질 점검: 짧은 벽·겹친 벽·중복·고아·레벨 밖·열린 공간 경계·닫히지 않은 실·중복 실",
-         args=ModelCheck, since="0.12", idempotent=True, examples=[{}, {"checks": ["overlap_wall", "duplicate"], "level": F.LV1}, {"checks": ["overlap_wall", "duplicate"], "options": "all"}, {"phase": "신설"}])
+         args=ModelCheck, since="0.12", idempotent=True, examples=[{}, {"checks": ["overlap_wall", "duplicate"], "level": F.LV1}, {"checks": ["overlap_wall", "duplicate"], "options": "all"}, {"phase": "신설"}, {"view": F.V1}])
 def model_check(ctx, a: ModelCheck):
     st = ctx.st
     if a.level is not None:
@@ -408,11 +418,26 @@ def model_check(ctx, a: ModelCheck):
     else:   # 벽에서 만든 공간이 없는 프로젝트는 이전 여섯 항목만(응답 키가 이전과 같다)
         want = set(ALL_CHECKS if any(st.el[s]["origin"] == "authored" and "src_walls" in st.el[s]["params"] for s in st.by_kind.get("space", ())) else CHECKS)
     from dobim_core import schedopt as SOP
-    hid, oinfo = SOP.option_filter(ctx.g, a.options)   # 옵션 세트가 없는 프로젝트는 (None, None): 이전 경로 그대로
+    phase = a.phase
+    if a.view is not None:   # 뷰 기준(W2 여든일곱 번째 PR): 뷰의 위상은 phase 인자로, 뷰의 옵션 선택은 options 인자로 넘기는 것과 같다(판정 함수도 같다). 위상 필터는 걸지 않는다
+        from dobim_core import viewopt as OPV
+        from dobim_core import viewphase as PHV
+        vr = st.el.get(a.view)
+        if vr is None or vr["kind"] != "view":
+            raise DobimError("NOT_FOUND", f"view 를 찾을 수 없다: {a.view}", path="/view")
+        if vr["params"]["type"] in ("legend", "drafting"):   # 모델을 그리지 않는 뷰는 위상·옵션을 쓰지 않는다(view.phase.set·view.dopt.set·phase.work.set 이 같은 뷰를 거절한다)
+            raise DobimError("CONSTRAINT", "범례 뷰·제도 뷰는 모델을 그리지 않아 위상·옵션 기준이 될 수 없다", path="/view")
+        vp = ctx.g.q(PHV.view_phase, a.view)   # 위상 설정이 없는 뷰는 phase 를 주지 않은 것과 같다(뷰가 위상으로 거르지 않는다)
+        phase = ctx.g.q(PHV.phase_names)[vp[0]] if vp is not None else None
+        vchoice = ctx.g.q(OPV.view_choice, a.view)   # 세트마다 뷰가 보일 옵션(정하지 않았으면 주 옵션). 옵션 세트가 없으면 빈 사전
+        hid, oinfo = SOP.option_filter(ctx.g, dict(vchoice) or None)
+        oinfo = {"mode": "view", "view": a.view, "choice": dict(vchoice)}
+    else:
+        hid, oinfo = SOP.option_filter(ctx.g, a.options)   # 옵션 세트가 없는 프로젝트는 (None, None): 이전 경로 그대로
     conflict = SOP.coexist_conflict(ctx.g)
     member_of = SOP.member_of(ctx.g)
-    if a.phase is not None:   # 기준 위상(W2 여든여섯 번째 PR): 그 위상이 끝났을 때 남지 않는 요소를 점검에서 먼저 빼므로 남은 쌍은 모두 함께 있다(쌍 판정 apart 는 걸지 않는다). 분리선처럼 묶음에 없는 요소는 열린 경계가 쌍 판정으로 거른다
-        phid, sp_apart, pname = SOP.phase_clash(ctx.g, a.phase)   # 목록에 없는 이름은 PHASE_UNKNOWN. 위상을 쓰지 않은 프로젝트는 (None, None, 이름): 아무것도 빼지 않는다(간섭 검토와 같다)
+    if phase is not None:   # 기준 위상(W2 여든여섯 번째 PR): 그 위상이 끝났을 때 남지 않는 요소를 점검에서 먼저 빼므로 남은 쌍은 모두 함께 있다(쌍 판정 apart 는 걸지 않는다). 분리선처럼 묶음에 없는 요소는 열린 경계가 쌍 판정으로 거른다
+        phid, sp_apart, pname = SOP.phase_clash(ctx.g, phase)   # 목록에 없는 이름은 PHASE_UNKNOWN. 위상을 쓰지 않은 프로젝트는 (None, None, 이름): 아무것도 빼지 않는다(간섭 검토와 같다)
         apart = None
     else:
         phid = sp_apart = pname = None
@@ -459,10 +484,10 @@ def model_check(ctx, a: ModelCheck):
     if start > len(rows):
         raise DobimError("SCHEMA_INVALID", "커서가 목록 범위를 벗어났다", path="/cursor")
     base = {"counts": counts, "problems": len(rows)}
-    if oinfo is not None:   # 옵션 세트가 있는 프로젝트에만: 어느 구성의 점검인지와 뺀 요소 수(옵션을 쓰지 않은 프로젝트의 응답은 이전과 같다)
+    if oinfo is not None:   # 옵션 세트가 있는 프로젝트(또는 view 를 준 호출)에만: 어느 구성(뷰)의 점검인지와 뺀 요소 수(옵션을 쓰지 않은 프로젝트의 응답은 이전과 같다)
         base["design_options"] = {**oinfo, "excluded": n_out}
-    if (apart is not None and want & {"overlap_wall", "duplicate"}) or a.phase is not None:   # 위상을 쓰는 프로젝트(또는 위상을 직접 고른 호출)에만: 한 위상 끝에도 함께 남지 않아 겹침·중복에서 뺀 쌍 수(점검한 항목별)와, phase 를 줬으면 그 위상 이름과 뺀 요소 수. 위상을 쓰지 않은 프로젝트의 응답은 이전과 같다
-        base["skipped_by_phase"] = {**{c: n_apart[c][0] for c in ("overlap_wall", "duplicate") if c in want}, **({"phase": pname, "elements": n_ph} if a.phase is not None else {})}
+    if (apart is not None and want & {"overlap_wall", "duplicate"}) or phase is not None:   # 위상을 쓰는 프로젝트(또는 위상을 직접 고른 호출)에만: 한 위상 끝에도 함께 남지 않아 겹침·중복에서 뺀 쌍 수(점검한 항목별)와, phase 를 줬으면 그 위상 이름과 뺀 요소 수. 위상을 쓰지 않은 프로젝트의 응답은 이전과 같다
+        base["skipped_by_phase"] = {**{c: n_apart[c][0] for c in ("overlap_wall", "duplicate") if c in want}, **({"phase": pname, "elements": n_ph} if phase is not None else {})}
     chunk = rows[start:start + a.limit]
     items, cut = limits.fit(chunk, base, cursor_of=lambda i: limits.enc_cursor(start + i + 1))
     nxt = start + len(items)
