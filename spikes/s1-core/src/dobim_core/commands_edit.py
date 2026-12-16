@@ -710,9 +710,15 @@ def wall_corner(ctx, a: WallCorner):
     ends = {w: _near_end_any(ctx.st.el[w]["params"], pt) for w in (a.a, a.b)}
     for w, path in ((a.a, "/a"), (a.b, "/b")):
         _to_point(ctx, w, ends[w], pt, path)
+    joined = a.join
     if a.join:
-        ctx.rel("joins", min(a.a, a.b), max(a.a, a.b), True)
-    return {"point": list(pt), "ends": ends, "joined": a.join}
+        blocked = C._join_blocked(ctx, a.a, a.b)   # 조인 금지 끝(W2 여든아홉 번째 PR): 모서리는 맞추되 금지한 끝이면 조인하지 않고 알린다
+        if blocked:
+            joined = False
+            ctx.warn(f"벽 {blocked[0][0]} 의 {blocked[0][1]} 끝은 조인이 금지돼(no_join) 모서리만 맞추고 조인하지 않았다")
+        else:
+            ctx.rel("joins", min(a.a, a.b), max(a.a, a.b), True)
+    return {"point": list(pt), "ends": ends, "joined": joined}
 
 
 # ================================================================ 일괄 편집(W1 1-F 2차, UI-04)
