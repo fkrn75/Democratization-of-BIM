@@ -8,12 +8,14 @@ Revit 의 방 분리선은 벽 없이 열린 공간(거실·주방, 로비·복�
   - 분리선 쪽 경계는 두께 0 이라 마감(inner)·중심(center) 방식과 관계없이 선 위치 그대로다.
 저장 params: {"name": 이름, "pts": [[x, y], ...](점 2~PTS_MAX 개, mm, 레벨 평면)}. 첫 점과 마지막 점이 같으면 닫힌 꺾은선이다(점 4개 이상). 레벨은 관계 on_level 이다.
 IFC: IfcVirtualElement(ObjectType SPACE_SEPARATION, 층에 담기고 몸체 표현이 GeometricCurveSet 의 폴리라인). 위상·디자인 옵션 속성(Phasing·DesignOption)을 가질 수 있다.
+점 일부 편집(edit_points)과 원호 펴기(arc_points)도 여기 있다(W2 여든여덟 번째 PR, baseline.md 147절): 둘 다 점 목록만 받아 새 점 목록을 돌려주고, 값 검사는 부른 쪽이 params_problem 으로 한다.
 이 모듈은 순수 값만 다룬다(그래프·엔진·ifcopenshell 을 import 하지 않는다).
 """
 from __future__ import annotations
 
 from math import hypot, isfinite, radians, sin
 
+from dobim_core import arcgeom as AG        # 원호 펴기(순수 함수: 사칙연산과 sqrt 만)
 from dobim_core.regions import point_in   # 순수 평면 기하(ifcopenshell·엔진을 가져오지 않는다)
 
 KIND = "spacesep"
@@ -55,6 +57,62 @@ def params_problem(p) -> str | None:
     if pts[0][0] == pts[-1][0] and pts[0][1] == pts[-1][1] and len(pts) < 4:
         return "spacesep 이 닫히려면 점이 4개 이상이어야 한다(첫 점으로 되돌아온다)"
     return None
+
+
+class PointEditError(ValueError):
+    """점 편집·호 펴기의 거절 이유. path 는 잘못된 인자의 경로(/at·/to·/arc_through)다."""
+
+    def __init__(self, path: str, why: str):
+        super().__init__(why)
+        self.path = path
+
+
+def edit_points(pts, op: str, at: int, to=None) -> list:
+    """꺾은선의 점 하나만 고친 새 점 목록(W2 여든여덟 번째 PR, baseline.md 147절). 값 검사(params_problem)는 부른 쪽이 새 목록에 한 번 더 한다(만들기와 같은 검사).
+    move: at 번 점을 to 로 옮긴다. 닫힌 꺾은선의 첫 점·마지막 점(같은 점)은 둘 다 옮겨 닫힘이 유지된다.
+    add : at 번 점 앞에 to 를 끼운다(at 은 1~점수-1: 이웃한 두 점 사이). remove: at 번 점을 뺀다. 닫힌 꺾은선의 첫·마지막 점을 빼면 다음 점이 새 시작점이 된다.
+    남는 점이 열린 선은 2개, 닫힌 선은 서로 다른 점 3개 미만이면 거절한다."""
+    n = len(pts)
+    new = [[q[0], q[1]] for q in pts]
+    closed = is_closed(pts)
+    if op == "add":
+        if not 1 <= at <= n - 1:
+            raise PointEditError("/at", f"add 의 번호는 1~{n - 1} 이다(그 번호의 점 앞에 끼운다, 점 {n}개)")
+        new.insert(at, [float(to[0]), float(to[1])])
+        return new
+    if not 0 <= at < n:
+        raise PointEditError("/at", f"점 번호는 0~{n - 1} 이다(점 {n}개)")
+    end = closed and at in (0, n - 1)   # 닫힌 선의 첫·마지막 점은 같은 점이다
+    if op == "move":
+        q = [float(to[0]), float(to[1])]
+        new[at] = q
+        if end:
+            new[0], new[-1] = list(q), list(q)
+        return new
+    if closed:
+        if n - 1 <= 3:
+            raise PointEditError("/at", "닫힌 분리선은 서로 다른 점이 3개 이상 남아야 한다")
+        return new[1:-1] + [list(new[1])] if end else new[:at] + new[at + 1:]
+    if n <= 2:
+        raise PointEditError("/at", "남는 점이 2개 미만이라 뺄 수 없다(분리선은 점 2개 이상이다)")
+    del new[at]
+    return new
+
+
+def arc_points(p0, p1, through) -> list:
+    """시작점 p0·끝점 p1·호 위의 한 점 through 로 정한 원호를 꺾은선 점 목록으로 편다(W2 여든여덟 번째 PR, baseline.md 147절).
+    곡선 벽을 도면에 그릴 때와 같은 조각 나눔(arcgeom.facet_n: 중심각 5도·현-호 거리 2mm 이하)과 결정적 삼각함수(arcgeom.sincos)를 쓴다. 호 정보는 저장하지 않는다(펴진 점만 남는다)."""
+    axis = [float(p0[0]), float(p0[1]), float(p1[0]), float(p1[1])]
+    why = AG.problem(axis, through, 0.0)
+    if why:
+        raise PointEditError("/arc_through", why)
+    ai = AG.info(axis, through)
+    n = AG.facet_n(ai)
+    if n + 1 > PTS_MAX:
+        raise PointEditError("/arc_through", f"호를 펴면 점이 {n + 1}개라 {PTS_MAX}개를 넘는다(호를 나누어 그리세요)")
+    ln = AG.length(ai)
+    mid = [[round(x, 6) + 0.0, round(y, 6) + 0.0] for x, y in (AG.point(ai, ln * k / n) for k in range(1, n))]
+    return [[axis[0], axis[1]]] + mid + [[axis[2], axis[3]]]
 
 
 def key_of(sid: str) -> str:
