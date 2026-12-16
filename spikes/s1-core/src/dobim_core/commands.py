@@ -573,6 +573,8 @@ class WallSet(A):
 def wall_set(ctx, a: WallSet):
     r = ctx.authored(a.id, "wall")
     p = dict(r["params"])
+    if "tee" in p:   # 예전에 ["end","start"] 로 저장된 값은 고칠 때 start, end 로 정규화한다(그 밖의 값은 그대로, W2 아흔 번째 PR)
+        p["tee"] = K.tee_norm(p["tee"])
     if a.thickness is not None and "wtype" in p and abs(a.thickness - p["thickness"]) > 1e-9:   # 벽 유형(W2 일곱 번째 PR): 두께는 유형이 정한다
         raise DobimError("CONSTRAINT", "유형이 있는 벽의 두께는 유형이 정한다", path="/thickness",
                          hint="walltype.set 으로 유형을 고치거나 wall.type.set 으로 다른 유형을 입히세요(type null 이면 뗀다)")
@@ -747,7 +749,7 @@ def _tee_mark(ctx, stem, host, on: bool):
     if side is None:
         return None
     cur = list(sp.get("tee", ()))
-    new = sorted(set(cur) | {side}) if on else [x for x in cur if x != side]
+    new = [x for x in K.WALL_TEE_ENDS if x in cur or x == side] if on else [x for x in cur if x != side]   # 저장 순서는 start, end(W2 아흔 번째 PR: 양쪽 끝이 줄기면 예전엔 sorted 로 ["end","start"] 가 돼 행 검사·IFC 왕복이 깨졌다)
     if new != cur:
         np_ = dict(sp)
         if new:

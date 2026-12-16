@@ -167,8 +167,15 @@ ARC_EXCLUSIVE_LABEL = "잘라내기"
 
 
 def tee_ok(v) -> bool:
-    """벽의 T 조인 줄기 끝(W1 1-F 3차): ["start"], ["end"], ["start", "end"] 중 하나. 그 끝이 조인 상대 벽의 중간에 닿는다."""
-    return isinstance(v, list) and v in (["start"], ["end"], ["start", "end"])
+    """벽의 T 조인 줄기 끝(W1 1-F 3차): ["start"], ["end"], ["start", "end"] 중 하나. 그 끝이 조인 상대 벽의 중간에 닿는다.
+    저장 순서는 start, end 다(no_join 과 같다, W2 아흔 번째 PR). 예전 버전이 양쪽 끝 줄기를 ["end", "start"] 로 저장했으므로 그 값도 받아들이고(복사·회전·대칭·가져오기·병합이 거절하던 것),
+    쓰는 쪽(join.tee·join.auto·element.*·wall.set·IFC 가져오기)이 tee_norm 으로 정규화한다. 열 때는 바이트를 건드리지 않는다."""
+    return isinstance(v, list) and v in (["start"], ["end"], ["start", "end"], ["end", "start"])
+
+
+def tee_norm(v):
+    """tee 저장 순서를 start, end 로 정규화한다(옛 ["end", "start"] 만 바뀐다. 나머지는 같은 값 그대로)."""
+    return ["start", "end"] if v == ["end", "start"] else v
 
 
 def no_join_ok(v) -> bool:

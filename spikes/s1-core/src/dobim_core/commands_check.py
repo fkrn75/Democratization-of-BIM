@@ -16,6 +16,8 @@ view 인자(W2 여든일곱 번째 PR, baseline.md 146절): 그 뷰의 위상(ph
   space_redundant   같은 위상·옵션에서 같은 영역을 둘 이상의 공간이 차지한 묶음(중복). 실 일람표·면적 평면(rooms)은 이 묶음의 면적을 한 번만 센다(W2 일흔다섯 번째 PR, baseline.md 134절)
   space_stale       벽에서 만든 공간의 저장된 경계가 현재 벽·위상·옵션으로 다시 계산한 경계와 다른 것(W2 일흔다섯 번째 PR: 낡음, space.rebound 가 바꿀 공간). 편집마다 다시 계산하지 않고 점검할 때만 본다
                     (space_unenclosed·space_redundant·space_stale 은 벽에서 만든 공간이 있는 프로젝트에서만 기본으로 본다)
+  wall_join_off     조인 금지 끝(params.no_join, W2 여든아홉 번째 PR)에 조인이 걸린 벽 쌍(W2 아흔 번째 PR, baseline.md 149절). 금지를 건 뒤 벽을 옮겨 조인 지점이 금지한 끝으로 간 경우를 잡는다.
+                    no_join 을 쓴 벽이 있는 프로젝트에서만 기본으로 본다(없으면 응답이 이전과 같다). 점검 범위(레벨·옵션·위상·뷰)에는 금지를 건 벽만 들고 상대 벽은 범위 밖이어도 보고한다(조인은 뷰와 무관한 모델 기하)
 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -29,13 +31,14 @@ from pydantic import Field, model_validator
 from dobim_core import fixture as F
 from dobim_core import limits
 from dobim_core import walltop as WT
-from dobim_core.commands import OPTIONS_DESC, A, Id, Name, OptionsArg, command
+from dobim_core.commands import OPTIONS_DESC, A, Id, Name, OptionsArg, _join_end, command
 from dobim_core.errors import DobimError
 
 CHECKS = ("short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open")   # 기본 점검 여섯 가지(이전과 같다)
 SPACE_CHECKS = ("space_unenclosed", "space_redundant", "space_stale")   # W2 일흔네 번째 PR(unenclosed·redundant)·일흔다섯 번째 PR(stale): 벽에서 만든 공간(src_walls)이 있는 프로젝트에서만 기본 점검에 든다(없으면 응답이 이전과 같다). checks 로 고르면 늘 본다
-ALL_CHECKS = CHECKS + SPACE_CHECKS
-Check = Literal["short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open", "space_unenclosed", "space_redundant", "space_stale"]
+JOIN_CHECKS = ("wall_join_off",)   # W2 아흔 번째 PR: 조인 금지 끝(params.no_join)을 쓴 벽이 있는 프로젝트에서만 기본 점검에 든다(없으면 응답이 이전과 같다). checks 로 고르면 늘 본다
+ALL_CHECKS = CHECKS + SPACE_CHECKS + JOIN_CHECKS
+Check = Literal["short_wall", "overlap_wall", "duplicate", "orphan", "off_level", "space_open", "space_unenclosed", "space_redundant", "space_stale", "wall_join_off"]
 DUP_KINDS = ("wall", "slab", "door", "space", "stair", "railing", "roof", "solid", "finst")   # 중복을 보는 형상 요소
 LEVEL_KINDS = ("wall", "slab", "stair", "space", "railing", "roof", "solid")                # 레벨 관계가 꼭 있어야 하는 요소
 ANG_TOL = 0.5 * pi / 180.0      # 평행 판정 각(0.5도)
@@ -44,7 +47,7 @@ MSG_CHARS = 120
 
 
 class ModelCheck(A):
-    checks: list[Check] | None = Field(None, min_length=1, max_length=len(ALL_CHECKS), description="볼 항목(생략하면 기본 항목: 벽에서 만든 공간이 있는 프로젝트는 전부, 없으면 앞의 여섯 가지. space_unenclosed·space_redundant·space_stale 은 고르면 늘 본다)")
+    checks: list[Check] | None = Field(None, min_length=1, max_length=len(ALL_CHECKS), description="볼 항목(생략하면 기본 항목: 앞의 여섯 가지에 더해 벽에서 만든 공간이 있으면 space_*, 조인 금지(no_join)를 쓴 벽이 있으면 wall_join_off. 그 항목들은 고르면 늘 본다)")
     level: Id | None = Field(None, description="이 레벨의 요소만 본다")
     tol: float = Field(10.0, ge=0.1, le=1000.0, description="길이 허용치 mm(짧은 벽·겹침·열린 경계)")
     options: OptionsArg | None = Field(None, description="디자인 옵션 기준(W2 예순여섯 번째 PR). " + OPTIONS_DESC + ". 이 구성에 있는 요소만 본다. "
@@ -394,6 +397,29 @@ def _space_stale(ctx, spaces, memo, full):
     return [([s], f"저장된 경계가 현재 벽 기준 경계와 다르다(면적 {r['before']:.2f} -> {r['after']:.2f} ㎡): space.rebound 로 갱신") for s, r in res.items() if r["status"] == "changed"]
 
 
+def _join_off(ctx, walls):
+    """조인 금지 끝(params.no_join)에 조인이 걸린 벽 쌍(W2 아흔 번째 PR). 금지는 join.*·wall.corner 가 새 조인을 잇지 않게 하고 wall.set 이 그때의 조인을 풀 뿐이라,
+    금지를 건 뒤 wall.move·wall.set axis 로 조인 지점이 금지한 끝으로 옮겨 가거나 금지한 벽에 조인이 다시 생기면 조인이 남는다(baseline.md 148.8).
+    걸린 끝은 join.set·wall.set 이 쓰는 규칙(commands._join_end)과 같다(상대 벽의 T 줄기 끝이 닿는 몸통이면 끝이 걸리지 않는다).
+    점검 범위(레벨·옵션·위상·뷰)에는 금지를 건 벽만 든다. 조인은 뷰와 무관한 모델 기하라서(124.5) 상대 벽이 범위 밖(철거·다른 옵션 등)이어도 보고한다.
+    쌍 하나에 한 줄이다(양쪽 모두 금지했으면 두 끝을 한 줄에)."""
+    st = ctx.st
+    hit: dict = {}
+    for w in walls:
+        p = st.el[w]["params"]
+        nj = p.get("no_join")
+        if not nj:
+            continue
+        for o in sorted(set(ctx.rels_out("joins", w)) | set(ctx.rels_in("joins", w))):
+            r = st.el.get(o)
+            if r is None or r["kind"] != "wall":
+                continue
+            e = _join_end(w, p, o, r["params"])
+            if e in nj:
+                hit.setdefault((min(w, o), max(w, o)), []).append((w, e))
+    return [([lo, hi], "조인 금지(no_join) 끝에 조인이 걸려 있다: " + ", ".join(f"{w} 의 {e} 끝" for w, e in ends)) for (lo, hi), ends in hit.items()]
+
+
 def _space_redundant(ctx, spaces):
     """같은 위상·옵션에서 같은 영역(한쪽의 기준점이 다른 쪽 영역 안)을 차지한 공간 묶음."""
     from dobim_core import commands_spacebound as CSB
@@ -415,8 +441,12 @@ def model_check(ctx, a: ModelCheck):
         ctx.row(a.level, "level")
     if a.checks:
         want = set(a.checks)
-    else:   # 벽에서 만든 공간이 없는 프로젝트는 이전 여섯 항목만(응답 키가 이전과 같다)
-        want = set(ALL_CHECKS if any(st.el[s]["origin"] == "authored" and "src_walls" in st.el[s]["params"] for s in st.by_kind.get("space", ())) else CHECKS)
+    else:   # 벽에서 만든 공간이 없는 프로젝트는 이전 여섯 항목만, 조인 금지를 쓴 벽이 없으면 wall_join_off 도 빼서 응답 키가 이전과 같다
+        want = set(CHECKS)
+        if any(st.el[s]["origin"] == "authored" and "src_walls" in st.el[s]["params"] for s in st.by_kind.get("space", ())):
+            want |= set(SPACE_CHECKS)
+        if any("no_join" in st.el[w]["params"] for w in st.by_kind.get("wall", ())):
+            want |= set(JOIN_CHECKS)
     from dobim_core import schedopt as SOP
     phase = a.phase
     if a.view is not None:   # 뷰 기준(W2 여든일곱 번째 PR): 뷰의 위상은 phase 인자로, 뷰의 옵션 선택은 options 인자로 넘기는 것과 같다(판정 함수도 같다). 위상 필터는 걸지 않는다
@@ -472,6 +502,7 @@ def model_check(ctx, a: ModelCheck):
         "space_unenclosed": lambda: _space_unenclosed(ctx, kinds_ids["space"], memo, full),
         "space_redundant": lambda: _space_redundant(ctx, kinds_ids["space"]),
         "space_stale": lambda: _space_stale(ctx, kinds_ids["space"], memo, full),
+        "wall_join_off": lambda: _join_off(ctx, walls),
     }
     rows, counts = [], {}
     for c in ALL_CHECKS:
