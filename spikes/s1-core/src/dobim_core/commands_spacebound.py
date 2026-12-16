@@ -9,7 +9,8 @@ space.from_walls 가 만든 공간은 경계 다각형을 저장한 요소라 �
   - 판정은 space.from_walls 와 같은 함수(viewphase.bound_pred·regions.find_faces)다. 한 명령이라 실행 취소 한 번에 모두 돌아온다.
 model.check 의 space_unenclosed·space_redundant 도 같은 분석(analyze·redundant_groups)을 읽기 전용으로 쓴다.
 W2 여든두 번째 PR: 분리선 편집 뒤 낡은 실 안내(warn_stale)·fill. W2 여든세 번째 PR(baseline.md 142절): ids 에 벽·분리선(expand_ids)과 벽 편집 뒤 낡은 실 안내(warn_wall_edits, 엔진 훅).
-W2 여든네 번째 PR(baseline.md 143.4): 같은 훅이 섬 구멍이 되는 자립형 기둥의 이동·삭제·복사·위상 변경도 본다(기둥 id 는 ids 에 줄 수 없어 안내는 {level} 로 부른다).
+W2 여든네 번째 PR(baseline.md 143.4): 같은 훅이 섬 구멍이 되는 자립형 기둥의 이동·삭제·복사·위상 변경도 본다(안내는 {level} 로 부른다).
+W2 여든일곱 번째 PR(baseline.md 146절): ids 에 그 기둥의 id 도 줄 수 있다(그 기둥이 닿은 실 중 섬을 구멍으로 빼는 실로 푼다: 안내의 기둥 기준과 같다).
 이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
@@ -270,7 +271,10 @@ def expand_ids(ctx, elems, res) -> dict:
     out: dict = {}
     for eid, lv in elems:
         t = index.get(lv)
-        out[eid] = sorted(t.touching(*shape_of(st.el[eid]))) if t is not None else []
+        hit = t.touching(*shape_of(st.el[eid])) if t is not None else set()
+        if hit and is_column(st.el[eid]):   # 기둥(W2 여든일곱 번째 PR)은 섬을 구멍으로 빼는 실(출처 표식의 islands)에만 영향을 준다: warn_wall_edits 의 기둥 판정과 같은 기준
+            hit = {sid for sid in hit if src_of(st.el[sid])["islands"]}
+        out[eid] = sorted(hit)
     return out
 
 
@@ -469,7 +473,7 @@ def fill_new(ctx, res, keep, old) -> tuple:
 
 class SpaceRebound(A):
     ids: list[Id] | None = Field(None, min_length=1, max_length=IDS_MAX,
-                                 description="다시 계산할 공간. 벽·실 분리선 id 도 줄 수 있다(그 요소의 현재 모양이 저장된·다시 계산한 경계와 닿는 같은 레벨 공간으로 풀리고 expanded 로 알린다). "
+                                 description="다시 계산할 공간. 벽·실 분리선·자립형 기둥 id 도 줄 수 있다(그 요소의 현재 모양이 저장된·다시 계산한 경계와 닿는 같은 레벨 공간으로 풀리고 expanded 로 알린다. 기둥은 섬을 구멍으로 빼는 실만). "
                                              "생략하면 벽에서 만든 공간(space.from_walls 가 만든 것) 전부. 손으로 그린 공간을 주면 건드리지 않고 skipped 로 알린다")
     level: Id | None = Field(None, description="이 레벨의 공간만(ids 와 함께 줄 수 없다)")
     fill: bool = Field(False, description="참이면 다시 계산한 뒤 실이 없는 새 영역 중 원래 실에서 갈라져 나온 영역에만 실을 만든다(분리선·칸막이로 둘이 된 큰 실의 남은 쪽). "
@@ -496,7 +500,7 @@ def space_rebound(ctx, a: SpaceRebound):
         sids = []
         for i in dict.fromkeys(a.ids):
             r0 = st.el.get(i)
-            if r0 is not None and r0["kind"] in ELEM_KINDS:   # 벽·분리선: 그 요소에 닿는 실로 푼다(없는 id·다른 종류는 아래 실 검사의 오류 그대로다)
+            if r0 is not None and (r0["kind"] in ELEM_KINDS or is_column(r0)):   # 벽·분리선·자립형 기둥(W2 여든일곱 번째 PR): 그 요소에 닿는 실로 푼다(없는 id·다른 종류는 아래 실 검사의 오류 그대로다)
                 ctx._frozen_check(i, r0, "다시 계산 대상으로 고르는 것")
                 lv = _lv(ctx, i)
                 if lv is None:

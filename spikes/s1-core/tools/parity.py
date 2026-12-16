@@ -225,7 +225,7 @@ PRE = {**_DRAFT_PRE, "history.redo": [("history.undo", {})], "ifc.restore": [_EX
        "dopt.work.set": [_DO1],   # 작업 옵션(W2 예순세 번째 PR): 세트 하나(A안·B안)가 있어야 set·option 예시가 통한다
        "dopt.copy": [_DO1, _DO2],   # 옵션 간 복사(W2 예순네 번째 PR): 세트 하나와 B안에 속한 벽 W1(호스트된 문 D1 포함)이 있어야 B안 -> A안 예시가 통한다
        "schedule.compare": [_DO1, _DO2, _PH1, _PH2, _PH5],   #옵션별 일람표·물량 비교(W2 예순다섯 번째 PR): 세트 하나와 B안에 속한 벽이 있어야 옵션마다 다른 숫자가 나온다. 위상별 비교(W2 예순여섯 번째 PR): 위상 철거와 철거 벽
-       "clash.check": [_DO1, _DO2], "model.check": [_DO1, _DO2],   # 옵션을 아는 간섭 검사·모델 검사(W2 예순여섯 번째 PR): 세트 하나와 B안에 속한 벽이 있어야 옵션 인자 예시가 통한다
+       "clash.check": [_DO1, _DO2], "model.check": [_V1, _DO1, _DO2],   # 옵션을 아는 간섭 검사·모델 검사(W2 예순여섯 번째 PR): 세트 하나와 B안에 속한 벽이 있어야 옵션 인자 예시가 통한다. 뷰 기준 인자 예시(W2 여든일곱 번째 PR)가 통하도록 뷰도 준비한다
        "schedule.rows": [_V1, _DO1, _DO2, _PH1, _PH2], "schedule.summary": [_V1, _DO1, _DO2, _PH1, _PH2], "schedule.categories": [_V1, _DO1, _DO2, _PH1, _PH2],   # 일람표·수량의 옵션·뷰 기준 인자(같은 PR): 옵션 예시가 통하도록 세트와 뷰를 준비한다
        "cad.copy_to_view": [_V1, _V2, _CAD1],
        "cad.dedupe": [_V1, _CAD1, _VX1, _CAD2]}   # CAD 링크 배치·뷰 사이 복사(W2 쉰세 번째 PR): 복사할 링크와 복사해 둘 단면 뷰; 겹치는 직접 링크 정리(W2 예순 번째 PR)
