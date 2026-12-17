@@ -84,6 +84,20 @@ def arc_walls(g):
     return g.input(("arc_walls",))
 
 
+def thru_any(g) -> bool:
+    """접합 순서(관계 join_through, W2 아흔세 번째 PR)를 정한 쌍이 하나라도 있는가. 없으면 L 조인 모서리는 작은 id 벽이 닫는다(이전과 같다: 쌍마다 관계를 읽지 않는다)."""
+    return g.input(("thru_any",))
+
+
+def closes_corner(g, w, o, thr) -> bool:
+    """조인 쌍 (w, o) 에서 벽 w 가 L 모서리를 닫는가(상대 벽 반 두께만큼 더 나가 바깥 노치를 채운다). 기본은 작은 id 벽이고,
+    접합 순서(join_through: 큰 id 벽이 닫도록 정한 쌍)가 있으면 큰 id 벽이다. thr = thru_any(g) 를 부르는 쪽이 한 번만 읽어 넘긴다."""
+    if not thr:
+        return w < o
+    lo, hi = (w, o) if w < o else (o, w)
+    return (w < o) != (lo in rel_out(g, "join_through", hi))
+
+
 def psets(g, eid):
     return g.input(("pset", eid))
 
@@ -296,10 +310,11 @@ def _arc_extent(g, w):
                 start += ext
             elif side == "end" and (end - ext) - start >= MIN_TRIMMED:
                 end -= ext
+    thr = thru_any(g)
     for o in g.q(wall_joins, w):
-        if not w < o:
+        if not closes_corner(g, w, o, thr):
             continue
-        pt = g.q(join_point, w, o)
+        pt = g.q(join_point, min(w, o), max(w, o))
         if pt is None:
             continue
         if tee and _stem_side(g, w, tee, pt) or _is_stem_at(g, o, pt):
@@ -352,10 +367,11 @@ def wall_extent(g, w):
                 start += ext
             elif side == "end" and (end - ext) - start >= MIN_TRIMMED:
                 end -= ext
+    thr = thru_any(g)
     for o in g.q(wall_joins, w):
-        if not w < o:
+        if not closes_corner(g, w, o, thr):
             continue
-        pt = g.q(join_point, w, o)
+        pt = g.q(join_point, min(w, o), max(w, o))
         if pt is None:
             continue
         if tee and tee_end_at((x, y, c, s, length), tee, pt) or _is_stem_at(g, o, pt):
@@ -999,10 +1015,11 @@ def foundation_strip_range(g, f):
                 start += ext
             elif side == "end" and (end - ext) - start >= MIN_TRIMMED:
                 end -= ext
+    thr = thru_any(g)
     for o in joins:
-        if not w < o:
+        if not closes_corner(g, w, o, thr):
             continue
-        pt = g.q(join_point, w, o)
+        pt = g.q(join_point, min(w, o), max(w, o))
         if pt is None:
             continue
         if tee and tee_end_at((x, y, c, s, length), tee, pt) or _is_stem_at(g, o, pt):
@@ -1341,6 +1358,8 @@ def intent_of(g, e):
     elif row["kind"] == "wall":
         out["level"] = g.q(wall_level, e)
         out["joins"] = list(g.q(wall_joins, e))
+        if thru_any(g) and (th := rel_out(g, "join_through", e)):   # 접합 순서(W2 아흔세 번째 PR): 이 벽이 모서리를 닫도록 정한 상대(작은 id). 정한 쌍이 없으면 키를 싣지 않는다(의도 JSON 이 이전과 같다)
+            out["thru"] = list(th)
     elif row["kind"] in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation", "spacesep"):
         out["level"] = g.q({"slab": slab_level, "stair": stair_level, "space": space_level, "railing": railing_level, "elevator": elevator_level, "roof": roof_level, "solid": solid_level,
                             "curtwall": curtain_level, "stackwall": stack_level, "beam": beam_level, "beamsys": stack_level, "truss": stack_level, "foundation": foundation_level,

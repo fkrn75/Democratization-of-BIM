@@ -675,7 +675,7 @@ def host_range(ctx, wid: str, wp: dict | None = None) -> tuple[float, float]:
     if not ok:
         start, end = 0.0, length
     for o, oax in (pax if ok and C.Q.CORNER_EXTEND else ()):
-        if not wid < o:
+        if not C.closes_corner(ctx.st, wid, o):   # 모서리를 닫는 벽(접합 순서: 기본은 작은 id 벽, queries.closes_corner 와 같은 규칙)
             continue
         pt = C._join_pt(wid, axis, o, oax)
         if pt is None:

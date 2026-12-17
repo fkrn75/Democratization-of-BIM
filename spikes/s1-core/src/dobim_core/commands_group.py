@@ -194,8 +194,15 @@ def _write_members(ctx, pairs: list, xf: X.Xf, lvl: tuple) -> list:
         for o in ctx.rels_out("joins", t) + ctx.rels_in("joins", t):
             if o in inside and o not in want_j:
                 ctx.rel("joins", min(t, o), max(t, o), False)
+                ctx.rel("join_through", max(t, o), min(t, o), False)
         for o in sorted(want_j):
             ctx.rel("joins", min(t, o), max(t, o), True)
+        if ctx.st.jt:   # 접합 순서(W2 아흔세 번째 PR)도 원본 쌍과 같은 벽이 모서리를 닫게 맞춘다
+            for so in ctx.rels_out("joins", s) + ctx.rels_in("joins", s):
+                if so in idmap:
+                    closer = idmap[max(s, so)] if (max(s, so), min(s, so)) in ctx.st.jt else None   # 원본에서 닫는 벽의 짝(정하지 않았으면 None)
+                    hi2, lo2 = max(t, idmap[so]), min(t, idmap[so])
+                    ctx.rel("join_through", hi2, lo2, closer == hi2)
         sp, tp = ctx.psets(s), ctx.psets(t)
         for pset in sorted(set(sp) | set(tp)):
             for prop in sorted(set(sp.get(pset, {})) | set(tp.get(pset, {}))):

@@ -110,6 +110,11 @@ def digest(obj: Any) -> str:
 
 
 # ---------------------------------------------------------------- 메모리 상태
+def _wc_layers(p: dict) -> int:
+    """벽의 재료 층 수(IFC 연결 우선순위는 층마다 값 하나, W2 아흔세 번째 PR). 층 구성이 없으면 1."""
+    return len(p["layers"]) if p.get("layers") else 1
+
+
 class State:
     """의도 저장소의 메모리 사본. 행은 불변으로 취급한다(바꿀 때는 새 dict 로 교체)."""
 
@@ -121,6 +126,7 @@ class State:
         self.count: dict[str, int] = {}
         self.by_kind: dict[str, set] = {}
         self.origins: dict[str, int] = {}   # authored / foreign / detached 별 요소 수
+        self.jt: set[tuple] = set()         # 접합 순서(관계 join_through)가 있는 쌍 (모서리를 닫는 큰 id 벽, 작은 id 벽)(W2 아흔세 번째 PR). 비어 있으면 L 조인 모서리는 작은 id 벽이 닫는다(이전과 같다)
         self.cons: set[str] = set()         # 잠금(params.lock)·균등(params.eq) 구속이 있는 치수 id(W2 서른일곱 번째 PR). 비어 있으면 구속 해석을 건너뛴다
         self.gb: set[str] = set()           # 요소 매개변수가 연결된(params.binds) 글로벌 매개변수 id(W2 서른여덟 번째 PR). 비어 있으면 연결 점검을 건너뛴다
         self.ks: set[str] = set()           # 키를 지정한 요소가 있는(params.assign) 키 일람표 id(W2 서른아홉 번째 PR). 비어 있으면 키 점검을 건너뛴다
@@ -210,6 +216,11 @@ class State:
             self.el[eid] = new
 
     def apply_rel(self, kind, src, dst, present):
+        if kind == "join_through":   # 접합 순서 색인(되돌리기·다시 열기·병합 경로도 여기를 지난다)
+            if present:
+                self.jt.add((src, dst))
+            else:
+                self.jt.discard((src, dst))
         for table, key, other in ((self.out, (kind, src), dst), (self.inn, (kind, dst), src)):
             lst = table.setdefault(key, [])
             i = bisect.bisect_left(lst, other)
@@ -270,6 +281,8 @@ class _Inputs:
             return tuple(st.out.get((key[1], key[2]), ()))
         if t == "rel_in":
             return tuple(st.inn.get((key[1], key[2]), ()))
+        if t == "thru_any":   # 접합 순서(join_through)가 하나라도 있는가: 없으면 L 조인 모서리 규칙은 이전 그대로(작은 id 벽이 닫는다). 이 입력이 바뀌는 경우는 kinds.EFFECTS 가 정한다
+            return bool(st.jt)
         if t == "xcut_finsts":   # 함께 자르는 벽이 있는 인스턴스(25단계)
             return tuple(sorted(f for f in st.by_kind.get("finst", ()) if "also_cuts" in st.el[f]["params"]))
         if t == "tied_walls":   # 상단 구속 벽(24단계): 이 입력이 바뀌는 경우는 kinds._keys_el 이 정한다
@@ -1411,6 +1424,7 @@ class Engine:
             return {}
         from dobim_core import commands as C   # 지연 import: 조인이 있을 때만 쓴다(commands 가 엔진을 import 한다)
         el, rel, ents = st.el, st.out, self.ifc.ents
+        jt = st.jt
         old, memo, res = self._wc_memo, {}, {}
         for lo in walls:
             dsts = rel.get(("joins", lo))
@@ -1428,6 +1442,8 @@ class Engine:
                 v = hit[2] if hit is not None and hit[0] is rl and hit[1] is rh else C.join_conn(lo, rl["params"], hi, rh["params"])
                 memo[key] = (rl, rh, v)
                 if v is not None:
+                    if jt and (hi, lo) in jt and C._is_corner(lo, rl["params"], hi, rh["params"]):   # 접합 순서를 정한 L 모서리: 큰 id 벽이 닫는다(RelatedPriorities 가 더 높다). 정하지 않은 쌍은 이전 값 그대로(우선순위 빈 목록)
+                        v = (v[0], v[1], (0,) * _wc_layers(rl["params"]), (100,) * _wc_layers(rh["params"]))
                     res[key] = v
         self._wc_memo = memo
         return res

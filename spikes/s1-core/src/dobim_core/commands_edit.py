@@ -330,6 +330,7 @@ def _copy_set(ctx, sel: list, xf: X.Xf, level, ids: list, warn_top: list) -> lis
         for o in ctx.rels_out("joins", e):
             if o in s:
                 ctx.rel("joins", min(nid, mp[o]), max(nid, mp[o]), True)
+                C.carry_join_order(ctx, e, o, nid, mp[o])
         for pset, props in sorted(ctx.psets(e).items()):
             for prop in sorted(props):
                 ctx.set_prop(nid, pset, prop, props[prop])
@@ -553,6 +554,7 @@ def wall_offset(ctx, a: WallOffset):
         for o in ctx.rels_out("joins", w):
             if o in mp:
                 ctx.rel("joins", min(mp[w], mp[o]), max(mp[w], mp[o]), True)
+                C.carry_join_order(ctx, w, o, mp[w], mp[o])
     a.new_ids = out
     return {"count": len(out), "ids": out[:ANS_IDS], **({"truncated": True} if len(out) > ANS_IDS else {})}
 
