@@ -8,7 +8,7 @@
 """
 from __future__ import annotations
 
-from math import atan2, hypot
+from math import atan2, floor, hypot
 
 SNAP = 1.0   # mm. 이 안의 점은 같은 점으로 본다
 
@@ -17,14 +17,56 @@ def _key(p):
     return (round(p[0] / SNAP), round(p[1] / SNAP))
 
 
+PAIR_ALL = 48        # 선분이 이보다 적으면 모든 쌍을 본다(격자를 만들 값어치가 없다)
+PAIR_MARGIN = 3.0 * SNAP   # 쌍 후보를 거르는 상자의 여유. 자르는 조건(교점이 두 선분 끝에서 SNAP 안)이면 두 선분은 서로 2 SNAP 안이라 이 여유를 더한 상자는 반드시 겹친다
+PAIR_CELLS = 64      # 선분(상자) 하나가 걸치는 격자 칸 수의 상한(넘으면 격자에 넣지 않고 모든 쌍을 본다)
+
+
+def _pair_candidates(segs):
+    """선분 i 마다 교점·접합이 생길 수 있는 j > i 목록(오름차순) -> 목록의 목록. 모든 쌍 대신 상자(여유 PAIR_MARGIN)가 격자 칸을 함께 쓰는 쌍만 본다(W2 아흔한 번째 PR).
+    자르는 조건은 교점(평행이면 끝점)이 두 선분 끝에서 SNAP 안일 때뿐이라 상자가 겹치지 않는 쌍은 어떤 점도 보태지 않는다 -> 결과(cuts)가 모든 쌍을 볼 때와 같다.
+    칸이 너무 많이 걸치는 긴 선분은 늘 후보로 둔다."""
+    n = len(segs)
+    m = PAIR_MARGIN
+    boxes = []
+    for s in segs:
+        (ax, ay), (bx, by) = s[0], s[1]
+        boxes.append((min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m))
+    cell = max(sorted(max(b[2] - b[0], b[3] - b[1]) for b in boxes)[n // 2] / 2.0, 1.0)
+    cells: dict = {}
+    big = []
+    for i, (x0, y0, x1, y1) in enumerate(boxes):
+        ix0, ix1, iy0, iy1 = floor(x0 / cell), floor(x1 / cell), floor(y0 / cell), floor(y1 / cell)
+        if (ix1 - ix0 + 1) * (iy1 - iy0 + 1) > PAIR_CELLS:
+            big.append(i)
+            continue
+        for ix in range(ix0, ix1 + 1):
+            for iy in range(iy0, iy1 + 1):
+                cells.setdefault((ix, iy), []).append(i)
+    is_big = set(big)
+    out = []
+    for i, (x0, y0, x1, y1) in enumerate(boxes):
+        if i in is_big:
+            out.append(range(i + 1, n))
+            continue
+        got = {j for j in big if j > i}
+        for ix in range(floor(x0 / cell), floor(x1 / cell) + 1):
+            for iy in range(floor(y0 / cell), floor(y1 / cell) + 1):
+                got.update(j for j in cells.get((ix, iy), ()) if j > i)
+        out.append(sorted(got))
+    return out
+
+
 def _split_points(segs):
-    """각 선분(축선)을 나눌 매개변수 t 목록: 끝점과, 다른 선분과의 교점(교차·T 접합)."""
+    """각 선분(축선)을 나눌 매개변수 t 목록: 끝점과, 다른 선분과의 교점(교차·T 접합).
+    쌍 후보는 _pair_candidates 가 좁힌다(선분 수의 제곱 -> 이웃 선분만). 같은 점들을 더한다(순서만 다를 수 있고 부르는 쪽이 정렬·중복 제거한다)."""
     n = len(segs)
     cuts = [[0.0, 1.0] for _ in range(n)]
+    cand = _pair_candidates(segs) if n >= PAIR_ALL else None
     for i in range(n):
         (ax, ay), (bx, by) = segs[i][0], segs[i][1]
         dx, dy = bx - ax, by - ay
-        for j in range(i + 1, n):
+        for j in (range(i + 1, n) if cand is None else cand[i]):
             (cx, cy), (ex, ey) = segs[j][0], segs[j][1]
             fx, fy = ex - cx, ey - cy
             den = dx * fy - dy * fx
