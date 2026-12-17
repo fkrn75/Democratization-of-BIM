@@ -222,7 +222,7 @@ def _parse_intent(kind: str, text: str) -> dict:
         if "tee" in p:   # T 조인 줄기 끝(W1 1-F 3차)
             if not K.tee_ok(p["tee"]):
                 raise ValueError("벽 T 조인 표식이 올바르지 않다")
-            out["tee"] = list(p["tee"])
+            out["tee"] = list(K.tee_norm(p["tee"]))   # 예전 내보내기가 쓴 ["end","start"] 도 받아 start, end 로 정규화한다(W2 아흔 번째 PR)
         if "no_join" in p:   # 조인 금지 끝(W2 여든아홉 번째 PR)
             if not K.no_join_ok(p["no_join"]):
                 raise ValueError("벽 조인 금지 표식이 올바르지 않다")

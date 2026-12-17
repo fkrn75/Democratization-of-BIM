@@ -101,6 +101,15 @@ def _flip_openings(ops, length: float) -> list:
     return [dict(o, offset=_r6(length - o["offset"])) for o in ops]
 
 
+_SWAP_END = {"start": "end", "end": "start"}
+
+
+def _ends(v, flip: bool) -> list:
+    """끝 이름 목록(tee·no_join)을 start, end 순으로 돌려준다. flip(대칭)이면 start <-> end 를 바꾼다(예전에 ["end", "start"] 로 저장된 값도 이 순서로 정규화된다)."""
+    s = {_SWAP_END[e] for e in v} if flip else set(v)
+    return [e for e in ("start", "end") if e in s]
+
+
 def wall(p: dict, xf: Xf) -> dict:
     q = dict(p, axis=_line(xf, p["axis"], True))
     if "arc" in p:   # 곡선 벽(W2 ARC-04): 호 위의 점도 옮긴다(대칭이면 축이 뒤집혀도 가운데 점은 가운데 점이다)
@@ -113,8 +122,9 @@ def wall(p: dict, xf: Xf) -> dict:
             q["top_profile"] = _flip_u(p["top_profile"], n)
         if "cuts" in p:   # [u0, u1, v0, v1, z0, z1]: 왼쪽 면이 그대로라 v 는 그대로
             q["cuts"] = [[_r6(n - c[1]), _r6(n - c[0]), c[2], c[3], c[4], c[5]] for c in p["cuts"]]
-        if p.get("no_join") in (["start"], ["end"]):   # 조인 금지 끝(W2 여든아홉 번째 PR): 축이 뒤집히므로 끝 이름이 바뀐다(둘 다면 그대로)
-            q["no_join"] = ["end"] if p["no_join"] == ["start"] else ["start"]
+    for k in ("tee", "no_join"):   # 끝 이름 목록(T 줄기 끝 W1 1-F 3차·조인 금지 끝 W2 여든아홉 번째 PR): 대칭은 축을 뒤집으므로 start <-> end 가 바뀌어야 같은 물리 끝에 남는다(둘 다면 그대로). 저장 순서는 늘 start, end
+        if k in p:
+            q[k] = _ends(p[k], xf.mirror)
     return q
 
 
