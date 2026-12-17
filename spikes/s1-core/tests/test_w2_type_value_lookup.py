@@ -556,7 +556,7 @@ def test_7_값_편집이_없는_흐름의_해시가_main_과_같다(bench):
     assert r5["type"] == "3LerkAPwHMavNjGqZhHgt_" and r5["type_created"] is False
     assert [x["status"] for x in r6["loaded"]] == ["reused", "overwritten"]
     assert hashes(bench) == {"derived": "7a5d7b37e33a951105a942d90e697c64d894341c84a0f46ba84dde81218d68f2",
-                             "ifc": "0f4731ee163a4d66ab56013413547a524a5face2b896bc0849911689e3db5baa",
+                             "ifc": "5441a58e1ae5851b5839eaeac45f076bf004cbcdbcf9077969db97ea019ea08b",   # W2 아흔두 번째 PR: 기준 프로젝트의 조인(W1-W2) 하나가 IfcRelConnectsPathElements 로 더해진 의도한 변화(관계 줄을 뺀 해시는 이전 값 0f4731ee... 와 같다)
                              "state": "c82c6063f1cb87c3545561133413ccf2e0e2c8cc485364291726632bfd88aa79"}
 
 

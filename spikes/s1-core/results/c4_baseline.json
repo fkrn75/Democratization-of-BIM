@@ -35,6 +35,18 @@
       "mode": "full",
       "commit": "8816d43",
       "reason": "W2 열세 번째 PR(ARC-23): 저작 문이 벽 끝을 문틀 폭 한도(100mm) 안으로 넘으면 받는다. 퍼즈의 door.set 몇 건이 거절에서 성공으로 바뀌어 성공 수·로그 수·해시가 바뀌었다(시드 1: +4, 시드 2: +1, 실행 취소 거래 +2). 상태 일치(diffs)는 그대로. bench_t0·s10·s11 은 그대로"
+    },
+    {
+      "date": "2026-12-17",
+      "mode": "quick",
+      "commit": "6969eca",
+      "reason": "W2 아흔두 번째 PR: 벽 조인을 IfcRelConnectsPathElements 로 투영해 조인이 있는 퍼즈 모델의 IFC 해시(ifc)만 관계 줄만큼 달라졌다(의도한 변화). 관계 줄을 뺀 의미 해시는 이전 기준값과 같다(quick 시드 20261107: 관계 9줄을 빼면 7e8f1643..., full 시드 20261107·424242: 관계 396·403줄을 빼면 5900c72a...·bebaa64a...). state·derived 해시·로그 수·성공/실패 수·실행 취소·bench_t0·s10·s11 은 그대로(s10 의 ra01 기대값은 s10-headless/results/expected.json 에서 따로 갱신)"
+    },
+    {
+      "date": "2026-12-17",
+      "mode": "full",
+      "commit": "6969eca",
+      "reason": "W2 아흔두 번째 PR: 벽 조인을 IfcRelConnectsPathElements 로 투영해 조인이 있는 퍼즈 모델의 IFC 해시(ifc)만 관계 줄만큼 달라졌다(의도한 변화). 관계 줄을 뺀 의미 해시는 이전 기준값과 같다(quick 시드 20261107: 관계 9줄을 빼면 7e8f1643..., full 시드 20261107·424242: 관계 396·403줄을 빼면 5900c72a...·bebaa64a...). state·derived 해시·로그 수·성공/실패 수·실행 취소·bench_t0·s10·s11 은 그대로(s10 의 ra01 기대값은 s10-headless/results/expected.json 에서 따로 갱신)"
     }
   ],
   "quick": {
@@ -47,7 +59,7 @@
         "hashes": {
           "state": "7db4cb05f4e3e6da1cb8337307c949117a2d403b2e6890351cfbf4df828b7101",
           "derived": "095b336b060d3d291d16a6140134e1b87237e01c1f8848e3ead51cfb7c2bd902",
-          "ifc": "7e8f16434800f097814ad2a75f9378fe34896f8e1cad52ec9a706139494eba15"
+          "ifc": "0deaae3dae40cc7cfea08c9f5a39bef1c5fe976844ae349c1737c08880945deb"
         },
         "log_entries": 268,
         "items_succeeded": 247,
@@ -82,7 +94,7 @@
         "hashes": {
           "state": "8cebec5333e25ff532cef18e3b05336070003e30b0300783a616cca1062d8fb1",
           "derived": "d0dacd6f6d33d5cb49c3e8a62bd010b2d7d2517faa5e16f424ed4d78f101d620",
-          "ifc": "5900c72a4987723d159c8f74d331e77528d82f5e40a096cec5b3c4594d7e22d9"
+          "ifc": "6f6993184c4f54a4842db6bece7e642a0c79c02210751912646ea284d375989a"
         },
         "log_entries": 9281,
         "items_succeeded": 8548,
@@ -102,7 +114,7 @@
         "hashes": {
           "state": "5702a8d8dc6d1355854c024daa5a35a1002ab4ee7dde8d84ce18af32c753080e",
           "derived": "0cdfe0f15e37635277a5eddf911fbdc9ee23d537a969098d34b96d6411c47924",
-          "ifc": "bebaa64af6deecfe35ad460779c377eb1045e94daf6ee733710250663d643f12"
+          "ifc": "735535b7e875f2f343cc1adad44d230edd75cef5cbf27bcb9cf8b1d5db0c18e9"
         },
         "log_entries": 9270,
         "items_succeeded": 8607,

@@ -265,6 +265,7 @@ RAILTYPE_MARK = "DoBIM railing type"   # 난간 유형 투영(W2 열세 번째 P
 FOOTINGTYPE_MARK = "DoBIM footing type"   # 기초 유형 투영(W2 스물아홉 번째 PR)의 표식(난간·보 유형과 같은 쓰임)
 BEAMTYPE_MARK = "DoBIM beam type"   # 보 유형 투영(W2 열다섯 번째 PR)의 표식(벽·지붕·난간 유형과 같은 쓰임)
 ROOFTYPE_MARK = "DoBIM roof type"   # 지붕 유형 투영(W2 여덟 번째 PR)의 표식(벽 유형과 같은 쓰임)
+WALLCONN_MARK = "DoBIM wall join"   # 벽 조인 투영(W2 아흔두 번째 PR)의 IfcRelConnectsPathElements Description: 투영이 소유한다는 표식(다른 도구가 만든 같은 클래스 관계와 구분한다)
 # 처마 부속(W2 여덟 번째 PR, ARC-20)의 IFC 클래스·PredefinedType·ObjectType. IFC4 IfcCoveringTypeEnum 에 FASCIA·SOFFIT 가 없어 USERDEFINED + ObjectType 로 적는다
 DRAIN_RIM = 20.0   # 평지붕 배수구 몸체가 지붕 윗면 위로 올라오는 높이 mm(드레인 몸체 테두리)
 EAVE_IFC = {"fascia": ("IfcCovering", {"PredefinedType": "USERDEFINED", "ObjectType": "FASCIA"}),
@@ -563,6 +564,8 @@ def _is_core_rel(r) -> bool:
         return True
     if r.is_a("IfcRelDefinesByType") and getattr(r, "Description", None) in (WALLTYPE_MARK, ROOFTYPE_MARK):   # 벽·지붕 유형 지정(W2 일곱·여덟 번째 PR)은 투영이 소유한다
         return True
+    if r.is_a("IfcRelConnectsPathElements") and getattr(r, "Description", None) == WALLCONN_MARK:   # 벽 조인 연결(W2 아흔두 번째 PR)도 투영이 소유한다: 요소를 지우고 되돌려도 다음 투영이 다시 맞춘다
+        return True
     if r.is_a("IfcRelDefinesByProperties"):
         d = r.RelatingPropertyDefinition
         return isinstance(d, ifcopenshell.entity_instance) and d.is_a("IfcPropertySet")
@@ -703,6 +706,9 @@ class IfcModel:
         self._grp_sig: dict[str, tuple] = {}  # 모델 그룹 배치 id -> 마지막으로 맞춘 명세(W2 열한 번째 PR, IfcGroup)
         self._asm_sig: dict[str, tuple] = {}  # 조립품 id -> 마지막으로 맞춘 명세(W2 열한 번째 PR, IfcElementAssembly)
         self._grp_scanned = False             # 가져온 파일의 투영 IfcGroup·IfcElementAssembly 를 한 번 훑었는가
+        self._wc: dict[tuple, tuple] = {}     # 벽 조인 (작은 id, 큰 id) -> (Relating 끝, Related 끝, IfcRelConnectsPathElements 엔티티) (W2 아흔두 번째 PR)
+        self._wc_idx: dict[str, set] = {}     # 벽 id -> 그 벽이 낀 _wc 쌍들(벽을 지울 때 함께 가는 관계를 상태에서도 뺀다)
+        self._wc_scanned = False              # 가져온 파일의 투영 벽 조인 관계를 한 번 훑었는가
         self._eave_mats: dict[str, dict] = {}   # 지붕 id -> {처마 부속 종류: 재료 이름} (W2 아홉 번째 PR, 마지막 투영의 값)
         self._sweep_mats: dict[str, dict] = {}  # 벽 id -> {스윕 부속 이름표: 재료 이름} (W2 서른한 번째 PR, 마지막 투영의 값)
         self.container_of: dict[str, str] = {}  # 요소 id -> 현재 담긴 층 id (투영 상태)
@@ -1073,6 +1079,8 @@ class IfcModel:
         cur_mat = ue.get_material(e, should_inherit=False)
         lset = usage_set(cur_mat) if our_usage(cur_mat) else None
         self._remove_product(e)   # 실패하면 ents 가 그대로라 상태가 설명 가능하다(순서: 지운 뒤에 목록에서 뺀다)
+        if self._wc_idx:   # 벽 조인 연결(W2 아흔두 번째 PR)은 remove_product 가 함께 지웠다: 상태에서도 뺀다(되돌려 벽이 돌아오면 다음 투영이 다시 만든다)
+            self._wc_forget(eid)
         if lset is not None:   # 요소와 함께 사라진 코어 층 구성(고아)을 치운다: 재료 목록이 상태의 함수여야 한다
             self._drop_layer_set(lset)
         self.ents.pop(eid)
@@ -2399,6 +2407,82 @@ class IfcModel:
                     f.create_entity("IfcRelContainedInSpatialStructure", GlobalId=cg, RelatedElements=[e], RelatingStructure=host)
             self._members_rel(part_guid(aid, "assembly:agg"), "IfcRelAggregates", "RelatingObject", "RelatedObjects", e, want)
             self._asm_sig[aid] = sig
+
+    # ------------------------------------------------------------ 벽 조인 연결(W2 아흔두 번째 PR, baseline.md 151절)
+    # 저작 벽끼리의 조인(joins) 하나마다 IfcRelConnectsPathElements 하나(GlobalId = part_guid(작은 id, "wconn:큰 id"), Description = WALLCONN_MARK,
+    # RelatingElement = 작은 id 벽, RelatedElement = 큰 id 벽, 끝 종류 = commands.join_conn). 조인·T 표식·벽 축이 정본이고 이것은 투영이다
+    # (DoBIM_Intent 가 왕복을 맡는다: 가져올 때 이 관계는 읽지 않고, 첫 투영이 의도에서 다시 맞춘다). 조인이 하나도 없으면 아무것도 만들지 않는다
+    def _wc_forget(self, eid: str) -> None:
+        for pair in self._wc_idx.pop(eid, ()):
+            self._wc.pop(pair, None)
+            for w in pair:
+                s = self._wc_idx.get(w)
+                if s is not None:
+                    s.discard(pair)
+                    if not s:
+                        del self._wc_idx[w]
+
+    def _wc_put(self, pair: tuple, a: str, b: str, rel) -> None:
+        self._wc[pair] = (a, b, rel)
+        for w in pair:
+            self._wc_idx.setdefault(w, set()).add(pair)
+
+    def _wc_drop(self, pair: tuple) -> None:
+        a, b, rel = self._wc.pop(pair)
+        for w in pair:
+            s = self._wc_idx.get(w)
+            if s is not None:
+                s.discard(pair)
+                if not s:
+                    del self._wc_idx[w]
+        self.f.remove(rel)
+
+    @staticmethod
+    def _wc_owned(r) -> bool:
+        return getattr(r, "Description", None) == WALLCONN_MARK and r.RelatingElement is not None and r.RelatedElement is not None
+
+    def sync_wall_connects(self, want: dict, authored=None) -> None:
+        """want = {(작은 벽 id, 큰 벽 id): (Relating 끝, Related 끝)} 에 IFC 를 맞춘다(엔진 flush 가 투영 뒤에 부른다). 끝 = ATSTART|ATEND|ATPATH.
+        authored(id) 는 그 벽이 저작 요소인가: 가져온 파일에 남은 투영 소유 관계 중 지금 조인이 아닌 것은 지우되, 한쪽이라도 저작이 아니면(외래·분리 벽) 그대로 둔다.
+        조인이 없고 투영한 관계도 없으면 아무것도 하지 않는다(조인 없는 프로젝트의 IFC 그대로)."""
+        f = self.f
+        if self.base_mode and not self._wc_scanned:
+            self._wc_scanned = True
+            for r in list(f.by_type("IfcRelConnectsPathElements")):
+                if not self._wc_owned(r):
+                    continue
+                pair = (r.RelatingElement.GlobalId, r.RelatedElement.GlobalId)
+                if pair in self._wc or pair[0] not in self.ents or pair[1] not in self.ents:
+                    if pair in self._wc:   # 같은 쌍의 중복 관계: 하나만 둔다
+                        f.remove(r)
+                    continue
+                self._wc_put(pair, r.RelatingConnectionType, r.RelatedConnectionType, r)
+        if not want and not self._wc:
+            return
+        for pair in sorted(set(self._wc) - set(want)):
+            if authored is None or (authored(pair[0]) and authored(pair[1])):
+                self._wc_drop(pair)
+        for pair in sorted(want):
+            a, b = want[pair]
+            have = self._wc.get(pair)
+            if have is not None:
+                if (have[0], have[1]) != (a, b):
+                    rel = have[2]
+                    rel.RelatingConnectionType, rel.RelatedConnectionType = a, b
+                    self._wc[pair] = (a, b, rel)
+                continue
+            lo, hi = pair
+            if lo not in self.ents or hi not in self.ents:
+                continue
+            gid = part_guid(lo, f"wconn:{hi}")
+            old = self._by_guid(gid)
+            if old is not None:   # 같은 GlobalId 의 연결 관계가 파일에 이미 있다(표식을 잃은 이전 투영 등): 새로 만들 것으로 갈음한다. 다른 클래스면 GlobalId 가 겹치는 외래 개체라 건드리지 않는다
+                if not old.is_a("IfcRelConnectsPathElements"):
+                    continue
+                f.remove(old)
+            rel = f.create_entity("IfcRelConnectsPathElements", GlobalId=gid, Description=WALLCONN_MARK, RelatingElement=self.ents[lo],
+                                  RelatedElement=self.ents[hi], RelatingPriorities=[], RelatedPriorities=[], RelatedConnectionType=b, RelatingConnectionType=a)
+            self._wc_put(pair, a, b, rel)
 
     def flush_rels(self) -> None:
         """일괄 모드에서 모아 둔 층 담기·타입 관계 추가를 반영한다(모은 것이 없으면 아무것도 하지 않는다)."""
