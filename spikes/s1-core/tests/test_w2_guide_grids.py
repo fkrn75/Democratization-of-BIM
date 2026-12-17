@@ -135,7 +135,7 @@ PIN = {"render.1.svg": "4d2f5d0e8b632974", "render.1.pdf": "ebbc80742ccfba6b", "
        "render.4.svg": "c13ddf7422c281df", "render.4.pdf": "a7c474d13f0dcc88", "render.4.dxf": "5e23443877c2bd2a", "render.4.png": "69b14b960eeb1244",
        "export.svg": "004550eba2106e88", "export.pdf": "4660146cc4a35d52", "export.dxf": "0936ff00ed904bf7",
        "view.svg": "b7c0b5d17932c4a8", "view.pdf": "94684eb4cfe3c3e0", "view.dxf": "46a0806f55eb61b7", "sheet.list": "80f31daff4862dbe",
-       "image.1": "a30644f4b6d4e3e2", "ifc.IFC4.sorted": "8c8f0e6144111bb6", "ifc.IFC2X3.sorted": "e6bccfdcfc711721"}   # 이 값은 origin/main 0ed37a6 에서 뽑았다
+       "image.1": "a30644f4b6d4e3e2", "ifc.IFC4.sorted": "38624a00b59cfb11", "ifc.IFC2X3.sorted": "b340c63a0793ac9d"}   # 나머지는 origin/main 0ed37a6 에서 뽑았다. ifc 둘은 W2 아흔두 번째 PR 에서 갱신: 기준 프로젝트의 조인(W1-W2)이 IfcRelConnectsPathElements 1줄로 더해졌다(그 줄을 뺀 정렬 해시는 이전 값 8c8f0e61...·e6bccfdc... 와 같다)
 
 
 def outputs(b, td):
