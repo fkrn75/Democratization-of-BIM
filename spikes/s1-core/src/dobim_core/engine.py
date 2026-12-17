@@ -721,6 +721,7 @@ class Engine:
         self._proj_stamp: dict[str, int] = {}
         self._pending: set = set()
         self._defs_cache: dict[str, tuple] = {}   # 뷰·주석 id -> (행 객체, IFC 에 적을 정의 텍스트). 행은 불변이라 같은 객체면 텍스트도 같다
+        self._wc_memo: dict[tuple, tuple] = {}   # 벽 조인 (작은 id, 큰 id) -> (작은 벽 행, 큰 벽 행, 연결 끝 종류 또는 None). 행은 불변이라 같은 객체면 결과도 같다(W2 아흔두 번째 PR)
         self._dead_views: set = set()   # 지워진 뷰: 그래프에 남은 그 뷰의 노드를 다음 갱신 때 정리한다
         inputs = _Inputs(self)
         self.g = Graph(inputs)
@@ -1395,6 +1396,41 @@ class Engine:
             asms[aid] = (p["name"], p["type"], lv, ms)
         return groups, asms
 
+    def _is_authored(self, eid) -> bool:
+        r = self.st.el.get(eid)
+        return r is not None and r["origin"] == "authored"
+
+    def wallconn_map(self) -> dict:
+        """벽 조인 -> {(작은 벽 id, 큰 벽 id): (작은 벽 쪽 끝, 큰 벽 쪽 끝)}(W2 아흔두 번째 PR, IfcRelConnectsPathElements 투영). 끝 = ATSTART|ATEND|ATPATH.
+        저작·투영된 벽끼리, 내보낼 연결인 조인만 싣는다(commands.join_conn: 교점이 없거나 벽 밖인 조인은 뺀다). 조인이 없으면 빈 표.
+        쌍마다 결과를 두 벽 행(불변)에 묶어 기억한다: 행이 그대로면 다시 계산하지 않는다."""
+        st = self.st
+        walls = st.by_kind.get("wall")
+        if not walls:
+            self._wc_memo = {}
+            return {}
+        from dobim_core import commands as C   # 지연 import: 조인이 있을 때만 쓴다(commands 가 엔진을 import 한다)
+        el, rel, ents = st.el, st.out, self.ifc.ents
+        old, memo, res = self._wc_memo, {}, {}
+        for lo in walls:
+            dsts = rel.get(("joins", lo))
+            if not dsts:
+                continue
+            rl = el[lo]
+            if rl["origin"] != "authored" or lo not in ents:
+                continue
+            for hi in dsts:
+                rh = el.get(hi)
+                if rh is None or rh["origin"] != "authored" or hi not in ents:
+                    continue
+                key = (lo, hi)
+                hit = old.get(key)
+                v = hit[2] if hit is not None and hit[0] is rl and hit[1] is rh else C.join_conn(lo, rl["params"], hi, rh["params"])
+                memo[key] = (rl, rh, v)
+                if v is not None:
+                    res[key] = v
+        self._wc_memo = memo
+        return res
     def georef_want(self):
         """공유 좌표 행(pcoords, W2 마흔다섯 번째 PR) -> IFC 에 맞출 설정 (동, 북, 고도, 진북 각, 좌표계 이름, 위도, 경도) 또는 None(행 없음).
         위도·경도는 프로젝트 위치(W2 쉰 번째 PR)이고 없으면 None 이다."""
@@ -1424,6 +1460,7 @@ class Engine:
             self.ifc.sync_foundation_types(self.fndtype_map())   # 기초 유형(W2 스물아홉 번째 PR): IfcFootingType. 유형이 없으면 아무것도 하지 않는다
             self.ifc.sync_grids(self.grid_map())   # 통심선 IfcGrid(W2 열 번째 PR, ARC-38). 통심선이 없으면 아무것도 하지 않는다
             self.ifc.sync_groups(*self.group_maps())   # 모델 그룹 IfcGroup·조립품 IfcElementAssembly(W2 열한 번째 PR). 없으면 아무것도 하지 않는다
+            self.ifc.sync_wall_connects(self.wallconn_map(), self._is_authored)   # 벽 조인 IfcRelConnectsPathElements(W2 아흔두 번째 PR). 조인이 없으면 아무것도 하지 않는다
             self.ifc.sync_georef(self.georef_want())   # 공유 좌표 IfcMapConversion·TrueNorth(W2 마흔다섯 번째 PR, COL-06). 행이 없으면 아무것도 하지 않는다
         except BaseException as ex:
             self._taint("정의 속성", ex)

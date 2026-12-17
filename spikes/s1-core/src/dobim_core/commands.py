@@ -769,6 +769,39 @@ def _join_end(wid, p: dict, oid, op: dict):
     return any_tee_end(p, K.WALL_TEE_ENDS, pt)
 
 
+def join_conn(wa, pa: dict, wb, pb: dict):
+    """조인 쌍(wa, wb)의 IFC 연결 끝 종류 (wa 쪽, wb 쪽): "ATSTART"|"ATEND"|"ATPATH". 내보낼 연결이 아니면 None(W2 아흔두 번째 PR, IfcRelConnectsPathElements).
+    wall_trim·_join_end 와 같은 규칙으로 조인 지점(두 축선의 교점)을 쓴다. 각 벽에 대해:
+      1. 그 벽이 그 지점의 T 줄기(params.tee)면 줄기 끝(ATSTART·ATEND)이다. 양쪽이 서로의 줄기여도 각자 끝이다(표식 없는 L 과 같다).
+      2. 상대 벽이 그 지점의 T 줄기면 이 벽은 몸통이라 ATPATH 다(wall_trim 이 몸통을 자르지 않는 것과 같다). 지점이 이 벽 길이에서 JOIN_MAX_EXT 넘게 밖이면 연결이 아니다.
+      3. 그 밖에는 지점이 한 끝에서 JOIN_MAX_EXT 안이면 그 끝이고(가까운 쪽), 아니면 지점이 벽 길이 안일 때 ATPATH, 밖이면 연결이 아니다.
+    교점이 없는 쌍(나란한 벽·만나지 않는 곡선)이나 한쪽 벽의 길이에서 JOIN_MAX_EXT 넘게 밖인 쌍은 wall_trim·wall_extent 가 이미 무시하는 조인이라 None 이다
+    (NOTDEFINED 로 내보내면 다른 도구가 서로 닿지 않는 벽을 잇으려 할 수 있다). 부수 효과 없는 순수 함수라 엔진이 행 객체 단위로 되쓴다."""
+    pt = any_join_pt(wa, pa, wb, pb)
+    if pt is None:
+        return None
+    out = []
+    for p, op in ((pa, pb), (pb, pa)):
+        stem = any_tee_end(p, p.get("tee"), pt)   # 이 벽이 지점의 T 줄기인가(끝 이름)
+        if stem:
+            out.append("AT" + stem.upper())
+            continue
+        u, length = any_u(p, pt), wall_len(p)
+        if any_tee_end(op, op.get("tee"), pt):   # 상대가 줄기: 이 벽이 몸통(길이 밖 한계는 join.tee 가 거절하는 것과 같다)
+            if not -Q.JOIN_MAX_EXT <= u <= length + Q.JOIN_MAX_EXT:
+                return None
+            out.append("ATPATH")
+            continue
+        end = any_tee_end(p, K.WALL_TEE_ENDS, pt)
+        if end:
+            out.append("AT" + end.upper())
+        elif 0.0 <= u <= length:
+            out.append("ATPATH")
+        else:
+            return None
+    return out[0], out[1]
+
+
 def _join_blocked(ctx, wa, wb) -> list:
     """두 벽을 조인하면 금지한 끝(params.no_join)에 걸리는 벽 [(id, 끝), ...]. 금지를 쓰지 않은 벽끼리면 빈 목록이다(계산하지 않는다)."""
     pa, pb = ctx.st.el[wa]["params"], ctx.st.el[wb]["params"]
