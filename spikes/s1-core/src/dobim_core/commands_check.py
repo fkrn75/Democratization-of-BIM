@@ -317,11 +317,57 @@ def _off_level(ctx, walls):
     return out
 
 
+SIN_ANG_TOL = sin(ANG_TOL)
+GRID_WALL_CELLS = 64     # 벽(선분) 하나가 걸치는 격자 칸 수의 상한(넘으면 격자에 넣지 않고 늘 후보로 본다)
+GRID_QUERY_CELLS = 4096  # 경계 변 하나가 훑는 격자 칸 수의 상한(넘으면 선분 전부를 후보로 본다)
+
+
+class _SegGrid:
+    """같은 레벨의 선분(벽 축선·분리선) 격자 색인(model.check 의 열린 공간 경계 속도). 변 하나가 덮을 수 있는 선분만 돌려준다 -> 선분 목록(원래 순서).
+    선분 (x0, y0, x1, y1, 두께/2, id, 길이) 이 변(A, B) 의 덮개가 되려면 두 끝이 변의 직선에서 두께/2 + tol 안에 있고, 변 위 투영 구간이
+    (-tol, n + tol) 와 겹쳐야 의미가 있다(그 밖의 구간은 틈 계산에 아무 영향이 없다). 그러면 선분은 변의 상자를 (두께/2 + 2 tol) 만큼 넓힌 상자와 만난다.
+    그래서 선분의 상자를 그만큼 넓혀 칸에 넣고 변의 상자가 닿는 칸만 본다(부동소수 오차 여유 1mm 를 더 넓힌다). 후보에는 덮지 못하는 선분도 있을 수 있어
+    호출한 쪽이 이전과 같은 판정(평행·거리·위상)을 그대로 한다 -> 결과가 이전과 같다."""
+
+    def __init__(self, segs, tol):
+        self.segs = segs
+        boxes = []
+        for sg in segs:
+            m = sg[4] + 2.0 * tol + 1.0
+            boxes.append((min(sg[0], sg[2]) - m, min(sg[1], sg[3]) - m, max(sg[0], sg[2]) + m, max(sg[1], sg[3]) + m))
+        sizes = sorted(max(b[2] - b[0], b[3] - b[1]) for b in boxes)
+        self.cell = max(sizes[len(sizes) // 2] / 2.0, 1.0) if sizes else 1.0
+        self.cells: dict = {}
+        self.big: list = []   # 칸이 너무 많이 걸리는 긴 선분: 늘 후보
+        c = self.cell
+        for i, (a0, b0, a1, b1) in enumerate(boxes):
+            ix0, ix1, iy0, iy1 = floor(a0 / c), floor(a1 / c), floor(b0 / c), floor(b1 / c)
+            if (ix1 - ix0 + 1) * (iy1 - iy0 + 1) > GRID_WALL_CELLS:
+                self.big.append(i)
+                continue
+            for ix in range(ix0, ix1 + 1):
+                for iy in range(iy0, iy1 + 1):
+                    self.cells.setdefault((ix, iy), []).append(i)
+
+    def near(self, ax, ay, bx, by_):
+        c = self.cell
+        ix0, ix1, iy0, iy1 = floor(min(ax, bx) / c), floor(max(ax, bx) / c), floor(min(ay, by_) / c), floor(max(ay, by_) / c)
+        if (ix1 - ix0 + 1) * (iy1 - iy0 + 1) > GRID_QUERY_CELLS:
+            return self.segs
+        got = set(self.big)
+        for ix in range(ix0, ix1 + 1):
+            for iy in range(iy0, iy1 + 1):
+                got.update(self.cells.get((ix, iy), ()))
+        return [self.segs[i] for i in sorted(got)]
+
+
 def _space_open(ctx, spaces, walls, tol, conflict=None, apart=None):
     """공간 경계 변마다 같은 레벨 벽이 덮는 구간을 모아 덮이지 않은 가장 긴 틈을 본다.
     같은 레벨의 실 분리선(W2 여든한 번째 PR)도 두께 0 인 벽으로 덮는다(실 경계가 분리선 위에 놓이므로). 분리선이 없으면 이전과 같다.
     apart(위상 판정, W2 여든다섯 번째 PR)가 있으면 어느 위상 끝에도 이 공간과 함께 남지 않는 벽·분리선(신설 공간의 철거 벽)은 경계를 닫지 못한다.
-    경계 변에 닿는 벽만 판정하도록 거리 검사 뒤에 건다(공간 x 벽 전부를 판정하지 않는다)."""
+    경계 변에 닿는 벽만 판정하도록 거리 검사 뒤에 건다(공간 x 벽 전부를 판정하지 않는다).
+    속도(W2 아흔한 번째 PR, baseline.md 150절): 레벨마다 선분을 한 번만 모아 격자 색인(_SegGrid)에 넣고 변마다 가까운 선분만 이전과 같은 판정에 건다.
+    예전에는 공간마다·변마다 같은 레벨 선분 전부를 훑었다(공간 수 x 벽 수). 결과는 같다."""
     st = ctx.st
     by_lv: dict = {}
     for w in walls:
@@ -330,14 +376,29 @@ def _space_open(ctx, spaces, walls, tol, conflict=None, apart=None):
     for e in sorted(st.by_kind.get("spacesep", ())):
         pts = st.el[e]["params"]["pts"]
         seps_lv.setdefault(_lv(ctx, e), []).extend((e, [a[0], a[1], b[0], b[1]]) for a, b in zip(pts, pts[1:]))
+    grids: dict = {}   # 레벨 -> _SegGrid (그 레벨에 공간이 있을 때 한 번만 만든다)
+
+    def grid_of(lv):
+        g = grids.get(lv)
+        if g is None:
+            segs = []
+            for w in by_lv.get(lv, ()):
+                x0, y0, x1, y1 = _seg(st.el[w]["params"])
+                lw = hypot(x1 - x0, y1 - y0)
+                if lw > 0:   # 길이 0 인 선분은 이전에도 늘 건너뛰었다
+                    segs.append((x0, y0, x1, y1, st.el[w]["params"]["thickness"] / 2.0, w, lw))   # 마지막은 선분 길이
+            if seps_lv:   # 분리선 선분(두께 0). 분리선이 없으면 이 줄은 건너뛴다
+                for e, ln in seps_lv.get(lv, ()):
+                    x0, y0, x1, y1 = ln
+                    lw = hypot(x1 - x0, y1 - y0)
+                    if lw > 0:
+                        segs.append((x0, y0, x1, y1, 0.0, e, lw))
+            g = grids[lv] = _SegGrid(segs, tol)
+        return g
+
     out = []
     for s in spaces:
-        cand = by_lv.get(_lv(ctx, s), [])
-        if conflict is not None:   # 다른 옵션의 벽은 이 공간과 함께 있을 수 없어 경계를 닫지 못한다
-            cand = [w for w in cand if not conflict(s, w)]
-        segs = [(*_seg(st.el[w]["params"]), st.el[w]["params"]["thickness"] / 2.0, w) for w in cand]   # (x0, y0, x1, y1, 두께/2, 벽 id)
-        if seps_lv:   # 분리선 선분(두께 0). 분리선이 없으면 이 줄은 건너뛴다(이전 경로 그대로)
-            segs += [(*ln, 0.0, e) for e, ln in seps_lv.get(_lv(ctx, s), ()) if conflict is None or not conflict(s, e)]
+        grid = grid_of(_lv(ctx, s))
         pts = st.el[s]["params"]["boundary"]
         worst = 0.0
         for i in range(len(pts)):
@@ -347,9 +408,10 @@ def _space_open(ctx, spaces, walls, tol, conflict=None, apart=None):
                 continue
             ux, uy = (bx - ax) / n, (by_ - ay) / n
             cover = []
-            for x0, y0, x1, y1, half, wid in segs:
-                lw = hypot(x1 - x0, y1 - y0)
-                if lw <= 0 or abs(ux * (y1 - y0) - uy * (x1 - x0)) / lw > sin(ANG_TOL):
+            for x0, y0, x1, y1, half, wid, lw in grid.near(ax, ay, bx, by_):
+                if conflict is not None and conflict(s, wid):   # 다른 옵션의 벽은 이 공간과 함께 있을 수 없어 경계를 닫지 못한다
+                    continue
+                if abs(ux * (y1 - y0) - uy * (x1 - x0)) / lw > SIN_ANG_TOL:
                     continue
                 reach = half + tol
                 if max(abs(-uy * (x0 - ax) + ux * (y0 - ay)), abs(-uy * (x1 - ax) + ux * (y1 - ay))) > reach:
