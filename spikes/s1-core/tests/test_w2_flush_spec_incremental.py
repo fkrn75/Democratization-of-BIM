@@ -455,7 +455,9 @@ def gen_ops(rng, n: int, state: dict) -> list:
         elif k == "fam":
             ops.append(("family.place", {"family": "window.fixed", "host": a, "offset": rng.choice([800, 1500, 2500])}))
             if rng.random() < 0.5:
-                ops.append(("family.set", {"id": rng.choice(fam), "offset": rng.choice([900, 1600, 2600])}))   # (family.set_type 은 뺀다: main 에서도 라이브와 새로 연 엔진의 IFC 가 갈라진다 - baseline.md 154.5)
+                ops.append(("family.set", {"id": rng.choice(fam), "offset": rng.choice([900, 1600, 2600])}))
+            if rng.random() < 0.5:   # family.set_type(type_values): 투영한 인스턴스의 타입을 바꾼다(W2 아흔여섯 번째 PR 이 라이브 = 새로 열기로 고쳤다: baseline.md 155절)
+                ops.append(("family.set_type", {"id": rng.choice(fam), "type_values": {"width": rng.choice([600, 900, 1200])}}))
         elif k == "beam":
             ops.append(("beam.set", {"id": kit.mkid("9", 37), "offset": rng.choice([2400, 2800])}))
         elif k == "pset":
