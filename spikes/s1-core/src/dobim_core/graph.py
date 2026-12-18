@@ -108,11 +108,14 @@ class Graph:
             for d in n.deps:
                 d.rdeps.discard(n)
         gone_ids = {id(n) for n in gone}
+        on_mark = self.on_mark
         for n in gone:
             for r in n.rdeps:
                 if id(r) not in gone_ids:
                     r.deps = [d for d in r.deps if d is not n]
                     r.state = NEW
+                    if on_mark is not None:   # 치운 노드를 읽던 노드 자신도 "확인 필요"가 됐다(_mark 는 그 역의존만 알린다): 알림이 없으면 이 노드의 변경을 놓친다
+                        on_mark(r)
                     self._mark(r)
             n.rdeps = set()
         return len(gone)
