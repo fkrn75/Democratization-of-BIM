@@ -3430,6 +3430,8 @@ REL_KINDS: dict[str, RelKind] = {r.name: r for r in (
     # 레벨은 분리돼 있어도 그 위의 저작 벽이 레벨을 따른다(S2): 레벨 쪽은 막지 않고, 놓이는 요소만 저작이어야 한다
     RelKind("on_level", _fs("wall", "slab", "stair", "space", "railing", "elevator", "roof", "solid", "finst", "foreign", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation", "modelline", "modeltext", "spacesep"), _fs("level"), guard=("src",), violation="LEVEL_DELETED", message="벽이 놓인 레벨이 지워졌다"),
     RelKind("joins", _fs("wall"), _fs("wall"), guard=("src", "dst"), violation="JOIN_TARGET_DELETED", message="조인 대상 벽이 지워졌다"),
+    # 접합 순서(W2 아흔세 번째 PR): L 조인에서 모서리를 닫는 벽을 큰 id 쪽으로 바꾼 쌍. src = 모서리를 닫는 벽(큰 id), dst = 상대 벽(작은 id). 정하지 않은 쌍(기본: 작은 id 벽이 닫는다)에는 관계가 없다
+    RelKind("join_through", _fs("wall"), _fs("wall"), guard=("src", "dst"), violation="JOIN_TARGET_DELETED", message="접합 순서가 가리키는 벽이 지워졌다"),
     RelKind("hosts", _fs("wall"), _fs("door", "finst"), guard=("src", "dst"), violation="HOST_DELETED",
             message="호스트 벽이 지워졌는데 문이 그 벽에 놓여 있다"),
     RelKind("succ", _fs("wall"), _fs("wall"), dangling_ok=True),
@@ -3438,7 +3440,7 @@ REL_KINDS: dict[str, RelKind] = {r.name: r for r in (
     RelKind("of_type", _fs("finst", "wall", "roof", "railing", "beam", "foundation"), _fs("ftype", "walltype", "rooftype", "railtype", "beamtype", "fndtype"), violation="TYPE_DELETED", message="인스턴스의 패밀리 타입이 지워졌다"),
 )}
 REL_NAMES = tuple(REL_KINDS)
-READ_REL_NAMES = ("on_level", "joins", "hosts", "of_type")   # element.get / relation.list 가 보이는 관계(주석·분할 이력은 따로 읽는다)
+READ_REL_NAMES = ("on_level", "joins", "hosts", "of_type", "join_through")   # element.get / relation.list 가 보이는 관계(주석·분할 이력은 따로 읽는다). 접합 순서(join_through)는 정한 쌍에만 있다
 
 
 # ---------------------------------------------------------------- 효과 태그
@@ -3464,7 +3466,7 @@ def _keys_el(e):
 
 EFFECTS: dict[str, EffectKind] = {x.name: x for x in (
     EffectKind("el", True, _keys_el),
-    EffectKind("rel", False, lambda e: {("rel_out", e[1], e[2]), ("rel_in", e[1], e[3])}),
+    EffectKind("rel", False, lambda e: {("rel_out", e[1], e[2]), ("rel_in", e[1], e[3]), ("thru_any",)} if e[1] == "join_through" else {("rel_out", e[1], e[2]), ("rel_in", e[1], e[3])}),   # 접합 순서가 하나라도 있는지(thru_any)도 이 관계가 바뀔 때만 바뀐다
     EffectKind("pset", False, lambda e: {("pset", e[1]), ("phasing",)} if e[2] == PHA.PSET else {("pset", e[1]), ("dopts",)} if e[2] == DOP.PSET else {("pset", e[1])}),   # 위상 속성(W2 예순 번째 PR)은 요소 전체의 위상 표를 읽는 질의(viewphase.phase_map)의, 옵션 속성(W2 예순두 번째 PR)은 옵션 표(viewopt.option_map)의 입력도 바꾼다
     EffectKind("mat", True, lambda e: {("mat", e[1])}),
     # 외래 부속 스냅숏(S2)은 IFC 쪽 부속일 뿐 파생값의 입력이 아니다: 그래프 키가 없다(적용도 아무 키를 건드리지 않는다)

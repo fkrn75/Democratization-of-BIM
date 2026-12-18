@@ -176,7 +176,7 @@ def _parse_intent(kind: str, text: str) -> dict:
     """DoBIM_Intent 텍스트를 현재 코어 스키마로 해석한다. 못 하면 ValueError. 숫자는 float 로 맞춘다(저작 행과 같은 모양)."""
     d = json.loads(text)
     extra = {"level": (), "wall": ("level", "joins"), "door": ("host",), "slab": ("level",), "stair": ("level",), "space": ("level",), "railing": ("level",), "elevator": ("level",), "roof": ("level",), "site": (), "solid": ("level",), "curtwall": ("level",), "stackwall": ("level",), "beam": ("level",), "beamsys": ("level",), "truss": ("level",), "foundation": ("level",), "spacesep": ("level",)}[kind]
-    if not isinstance(d, dict) or set(d) != {"kind", "params", "family_id", *extra} or d["kind"] != kind or d["family_id"] != FAMILY[kind]:
+    if not isinstance(d, dict) or set(d) - ({"thru"} if kind == "wall" else set()) != {"kind", "params", "family_id", *extra} or d["kind"] != kind or d["family_id"] != FAMILY[kind]:   # thru = 접합 순서(W2 아흔세 번째 PR, 벽만, 정한 쌍이 있을 때만)
         raise ValueError("의도 모양이 현재 스키마와 다르다")
     p = d["params"]
     if not isinstance(p, dict):
@@ -571,6 +571,11 @@ def _parse_intent(kind: str, text: str) -> dict:
         if not isinstance(lv, str) or not _ID.match(lv) or not isinstance(joins, list) or not all(isinstance(j, str) and _ID.match(j) for j in joins):
             raise ValueError("레벨·조인 참조가 올바르지 않다")
         res["level"], res["joins"] = lv, sorted(set(joins))
+        if "thru" in d:   # 접합 순서: 이 벽이 모서리를 닫도록 정한 상대 id(조인 상대이고 더 작은 id 인지는 아래 고정점 검사가 본다)
+            th = d["thru"]
+            if not isinstance(th, list) or not th or not all(isinstance(j, str) and _ID.match(j) for j in th):
+                raise ValueError("접합 순서 참조가 올바르지 않다")
+            res["thru"] = sorted(set(th))
     elif kind in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation", "spacesep"):
         if not isinstance(d["level"], str) or not _ID.match(d["level"]):
             raise ValueError("레벨 참조가 올바르지 않다")
@@ -727,6 +732,8 @@ class _Inputs:
             return tuple(sorted(f for f, r in st.el.items() if r is not None and r["kind"] == "finst" and "also_cuts" in r["params"]))
         if t == "arc_walls":   # 곡선(원호) 벽(W2 ARC-04)
             return frozenset(w for w, r in st.el.items() if r is not None and r["kind"] == "wall" and "arc" in r["params"])
+        if t == "thru_any":   # 접합 순서(W2 아흔세 번째 PR): 지금 계획에 올라온 관계에 있는가
+            return bool(st.jt)
         if t == "count":   # 독립 개구 객체(W2 세 번째 PR, ARC-34): 호스트 명세가 개구 객체를 센다
             return st.count.get(key[1], 0)
         if t == "bucket":
@@ -1359,6 +1366,8 @@ def plan_import(data: bytes) -> ImportPlan:
                     bad = "조인 상대가 없거나 대칭이 아니다"
                 elif any(cand[j]["level"] != it["level"] for j in it["joins"]):
                     bad = "다른 레벨의 벽과 조인돼 있다"
+                elif any(j not in it["joins"] or not j < g for j in it.get("thru", ())):
+                    bad = "접합 순서가 조인 상대(작은 id)를 가리키지 않는다"
                 elif "stack" in it["params"] and (cand.get(it["params"]["stack"], {}).get("kind") != "stackwall"
                                                   or g not in cand[it["params"]["stack"]]["params"]["parts"]):   # 스택 벽 부분 벽(W2 일곱 번째 PR)
                     bad = "스택 벽(전체)이 없거나 이 벽을 부분으로 갖지 않는다"
@@ -1422,6 +1431,7 @@ def plan_import(data: bytes) -> ImportPlan:
         if it["kind"] == "wall":
             rels.add(("on_level", g, it["level"]))
             rels.update(("joins", min(g, j), max(g, j)) for j in it["joins"])
+            rels.update(("join_through", g, j) for j in it.get("thru", ()))   # 접합 순서(W2 아흔세 번째 PR)
         elif it["kind"] in ("slab", "stair", "space", "railing", "elevator", "roof", "solid", "curtwall", "stackwall", "beam", "beamsys", "truss", "foundation", "spacesep"):
             rels.add(("on_level", g, it["level"]))
         elif it["kind"] == "door":

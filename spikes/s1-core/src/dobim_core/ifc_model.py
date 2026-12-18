@@ -706,7 +706,7 @@ class IfcModel:
         self._grp_sig: dict[str, tuple] = {}  # 모델 그룹 배치 id -> 마지막으로 맞춘 명세(W2 열한 번째 PR, IfcGroup)
         self._asm_sig: dict[str, tuple] = {}  # 조립품 id -> 마지막으로 맞춘 명세(W2 열한 번째 PR, IfcElementAssembly)
         self._grp_scanned = False             # 가져온 파일의 투영 IfcGroup·IfcElementAssembly 를 한 번 훑었는가
-        self._wc: dict[tuple, tuple] = {}     # 벽 조인 (작은 id, 큰 id) -> (Relating 끝, Related 끝, IfcRelConnectsPathElements 엔티티) (W2 아흔두 번째 PR)
+        self._wc: dict[tuple, tuple] = {}     # 벽 조인 (작은 id, 큰 id) -> (Relating 끝, Related 끝, IfcRelConnectsPathElements 엔티티, (Relating 우선순위, Related 우선순위)) (W2 아흔두·아흔세 번째 PR)
         self._wc_idx: dict[str, set] = {}     # 벽 id -> 그 벽이 낀 _wc 쌍들(벽을 지울 때 함께 가는 관계를 상태에서도 뺀다)
         self._wc_scanned = False              # 가져온 파일의 투영 벽 조인 관계를 한 번 훑었는가
         self._eave_mats: dict[str, dict] = {}   # 지붕 id -> {처마 부속 종류: 재료 이름} (W2 아홉 번째 PR, 마지막 투영의 값)
@@ -2422,13 +2422,13 @@ class IfcModel:
                     if not s:
                         del self._wc_idx[w]
 
-    def _wc_put(self, pair: tuple, a: str, b: str, rel) -> None:
-        self._wc[pair] = (a, b, rel)
+    def _wc_put(self, pair: tuple, a: str, b: str, rel, pri: tuple = ((), ())) -> None:
+        self._wc[pair] = (a, b, rel, pri)
         for w in pair:
             self._wc_idx.setdefault(w, set()).add(pair)
 
     def _wc_drop(self, pair: tuple) -> None:
-        a, b, rel = self._wc.pop(pair)
+        a, b, rel, _pri = self._wc.pop(pair)
         for w in pair:
             s = self._wc_idx.get(w)
             if s is not None:
@@ -2442,7 +2442,8 @@ class IfcModel:
         return getattr(r, "Description", None) == WALLCONN_MARK and r.RelatingElement is not None and r.RelatedElement is not None
 
     def sync_wall_connects(self, want: dict, authored=None) -> None:
-        """want = {(작은 벽 id, 큰 벽 id): (Relating 끝, Related 끝)} 에 IFC 를 맞춘다(엔진 flush 가 투영 뒤에 부른다). 끝 = ATSTART|ATEND|ATPATH.
+        """want = {(작은 벽 id, 큰 벽 id): (Relating 끝, Related 끝[, Relating 우선순위, Related 우선순위])} 에 IFC 를 맞춘다(엔진 flush 가 투영 뒤에 부른다). 끝 = ATSTART|ATEND|ATPATH.
+        우선순위(층마다 값 하나, 0..100 정수)는 접합 순서를 정한 L 모서리에만 붙는다: 모서리를 닫는 벽이 더 높다. 없으면 빈 목록(이전 출력과 같다).
         authored(id) 는 그 벽이 저작 요소인가: 가져온 파일에 남은 투영 소유 관계 중 지금 조인이 아닌 것은 지우되, 한쪽이라도 저작이 아니면(외래·분리 벽) 그대로 둔다.
         조인이 없고 투영한 관계도 없으면 아무것도 하지 않는다(조인 없는 프로젝트의 IFC 그대로)."""
         f = self.f
@@ -2456,20 +2457,23 @@ class IfcModel:
                     if pair in self._wc:   # 같은 쌍의 중복 관계: 하나만 둔다
                         f.remove(r)
                     continue
-                self._wc_put(pair, r.RelatingConnectionType, r.RelatedConnectionType, r)
+                self._wc_put(pair, r.RelatingConnectionType, r.RelatedConnectionType, r, (tuple(r.RelatingPriorities or ()), tuple(r.RelatedPriorities or ())))
         if not want and not self._wc:
             return
         for pair in sorted(set(self._wc) - set(want)):
             if authored is None or (authored(pair[0]) and authored(pair[1])):
                 self._wc_drop(pair)
         for pair in sorted(want):
-            a, b = want[pair]
+            a, b, *pr = want[pair]   # 접합 순서(W2 아흔세 번째 PR)를 정한 쌍만 (.., Relating 우선순위, Related 우선순위) 가 더 붙는다: 정하지 않은 쌍은 빈 목록(이전과 같다)
+            pri = (tuple(pr[0]), tuple(pr[1])) if pr else ((), ())
             have = self._wc.get(pair)
             if have is not None:
-                if (have[0], have[1]) != (a, b):
+                if (have[0], have[1], have[3]) != (a, b, pri):
                     rel = have[2]
                     rel.RelatingConnectionType, rel.RelatedConnectionType = a, b
-                    self._wc[pair] = (a, b, rel)
+                    if have[3] != pri:
+                        rel.RelatingPriorities, rel.RelatedPriorities = list(pri[0]), list(pri[1])
+                    self._wc[pair] = (a, b, rel, pri)
                 continue
             lo, hi = pair
             if lo not in self.ents or hi not in self.ents:
@@ -2481,8 +2485,8 @@ class IfcModel:
                     continue
                 f.remove(old)
             rel = f.create_entity("IfcRelConnectsPathElements", GlobalId=gid, Description=WALLCONN_MARK, RelatingElement=self.ents[lo],
-                                  RelatedElement=self.ents[hi], RelatingPriorities=[], RelatedPriorities=[], RelatedConnectionType=b, RelatingConnectionType=a)
-            self._wc_put(pair, a, b, rel)
+                                  RelatedElement=self.ents[hi], RelatingPriorities=list(pri[0]), RelatedPriorities=list(pri[1]), RelatedConnectionType=b, RelatingConnectionType=a)
+            self._wc_put(pair, a, b, rel, pri)
 
     def flush_rels(self) -> None:
         """일괄 모드에서 모아 둔 층 담기·타입 관계 추가를 반영한다(모은 것이 없으면 아무것도 하지 않는다)."""

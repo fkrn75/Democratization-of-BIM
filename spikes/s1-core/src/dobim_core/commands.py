@@ -136,7 +136,7 @@ def no_arc(ctx, w: str, what: str, path: str = "/id") -> None:
 
 
 # 요소를 지울 때 끊는 관계(분할 이력 succ 제외). 로그의 효과 순서가 바뀌지 않게 순서는 고정하고, 레지스트리와 같은 집합인지 import 때 확인한다
-DELETE_REL_NAMES = ("joins", "on_level", "hosts", "annot_of", "of_type")
+DELETE_REL_NAMES = ("joins", "join_through", "on_level", "hosts", "annot_of", "of_type")
 assert set(DELETE_REL_NAMES) == {k for k, r in REL_KINDS.items() if not r.dangling_ok}, "kinds.REL_KINDS 에 관계를 더했으면 DELETE_REL_NAMES 도 고친다"
 
 
@@ -705,11 +705,48 @@ def _join_pair(ctx, x: JoinArgs):
     return ra, rb, min(x.a, x.b), max(x.a, x.b)
 
 
+class JoinSet(JoinArgs):
+    through: Id | None = Field(None, description="L 모서리를 닫는 벽(a 또는 b). 큰 id 벽을 주면 그 벽이 닫고, 작은 id 벽을 주면 기본(작은 id 가 닫는다)으로 돌아간다")
+
+
+def closes_corner(st, w, o) -> bool:
+    """조인 쌍 (w, o) 에서 벽 w 가 L 모서리를 닫는가(상태판: queries.closes_corner 와 같은 규칙). 기본은 작은 id 벽이고 접합 순서(join_through)를 정한 쌍은 큰 id 벽이다."""
+    if not st.jt:
+        return w < o
+    return (w < o) != ((max(w, o), min(w, o)) in st.jt)
+
+
+def carry_join_order(ctx, e, o, ne, no) -> None:
+    """복사: 원본 조인 쌍 (e < o)의 접합 순서를 복사본 쌍 (ne, no)에 옮긴다. 큰 id 벽 o 가 모서리를 닫던 쌍이면 복사본에서도 no 가 닫게 한다
+    (복사본에서 no 가 더 큰 id 일 때만 관계가 필요하다: 아니면 기본 규칙이 같은 벽을 가리킨다). 접합 순서가 하나도 없으면 아무 일도 없다."""
+    if ctx.st.jt and (o, e) in ctx.st.jt and no > ne:
+        ctx.rel("join_through", no, ne, True)
+
+
+def _is_corner(wa, pa: dict, wb, pb: dict) -> bool:
+    """두 벽의 조인이 L 모서리인가(접합 순서를 정할 수 있는 쌍): 두 벽 모두 조인 지점이 한 끝이고(join_conn 이 ATPATH 를 내지 않고) T 줄기 표식이 지점에 걸리지 않는다."""
+    c = join_conn(wa, pa, wb, pb)
+    if c is None or "ATPATH" in c:
+        return False
+    pt = any_join_pt(wa, pa, wb, pb)
+    return not any(any_tee_end(p, p.get("tee"), pt) for p in (pa, pb))
+
+
+def _clear_pair(ctx, lo, hi) -> None:
+    """조인 쌍을 푼다: 관계, 접합 순서, T 표식(그 끝이 이 상대와의 조인 지점일 때만, W1 1-F 3차)."""
+    ctx.rel("joins", lo, hi, False)
+    ctx.rel("join_through", hi, lo, False)
+    for w, o in ((lo, hi), (hi, lo)):
+        _tee_mark(ctx, w, o, False)
+
+
 @command("join.set", kind="mutation", risk="write", group="model.join", summary="벽 조인",
-         args=JoinArgs, since="0.1",
-         examples=[{"a": F.W2, "b": F.W3}])
-def join_set(ctx, a: JoinArgs):
+         args=JoinSet, since="0.1",
+         examples=[{"a": F.W2, "b": F.W3}, {"a": F.W2, "b": F.W3, "through": F.W3}])
+def join_set(ctx, a: JoinSet):
     _, _, lo, hi = _join_pair(ctx, a)
+    if a.through is not None and a.through not in (a.a, a.b):
+        raise DobimError("CONSTRAINT", "through 는 a 또는 b 여야 한다", path="/through")
     if ctx.rels_out("on_level", lo) != ctx.rels_out("on_level", hi):
         raise DobimError("CONSTRAINT", "다른 레벨의 벽은 조인할 수 없다", path="/b")
     blocked = _join_blocked(ctx, lo, hi)   # 조인 금지 끝(W2 여든아홉 번째 PR): 금지를 쓰지 않은 벽끼리는 아무것도 하지 않는다
@@ -717,19 +754,54 @@ def join_set(ctx, a: JoinArgs):
         w, e = blocked[0]
         raise DobimError("CONSTRAINT", f"벽 {w} 의 {e} 끝은 조인이 금지돼 있다(no_join)", path="/a" if w == a.a else "/b",
                          hint="wall.set 의 no_join 에서 그 끝을 빼면 조인할 수 있다")
+    if a.through == hi and not _is_corner(lo, ctx.st.el[lo]["params"], hi, ctx.st.el[hi]["params"]):   # 접합 순서(W2 아흔세 번째 PR): 모서리(L)만. T 는 몸통이 통과하고 교차·나란한 쌍은 닫을 모서리가 없다
+        raise DobimError("CONSTRAINT", "L 모서리 조인만 모서리를 닫는 벽을 정한다(T 조인은 몸통이 통과하고 교차·나란한 쌍은 닫을 모서리가 없다)", path="/through",
+                         hint="작은 id 벽을 through 로 주면 기본으로 돌아간다")
     ctx.rel("joins", lo, hi, True)
-    return {"joined": [lo, hi]}
+    if a.through is None:
+        return {"joined": [lo, hi]}
+    ctx.rel("join_through", hi, lo, a.through == hi)   # 정하지 않은 상태 = 관계 없음(작은 id 벽이 닫는다): 큰 id 벽을 정할 때만 관계를 둔다
+    return {"joined": [lo, hi], "through": a.through}
+
+
+MAX_CLEAR_PAIRS = 1000   # join.clear pairs 한 번에 풀 수 있는 쌍 수
+
+
+class JoinClear(A):
+    a: Id | None = None
+    b: Id | None = None
+    pairs: Annotated[list[Annotated[list[Id], Field(min_length=2, max_length=2)]], Field(min_length=1, max_length=MAX_CLEAR_PAIRS)] | None = Field(
+        None, description="[[a, b], ...] 여러 쌍을 한 번에(실행 취소도 한 번). a·b 와 함께 줄 수 없다. model.check 의 wall_join_off 항목의 ids 를 그대로 넣는다")
+
+    @model_validator(mode="after")
+    def _form(self):
+        if self.pairs is None:
+            if self.a is None or self.b is None:
+                raise ValueError("a·b 또는 pairs 를 주세요")
+        elif self.a is not None or self.b is not None:
+            raise ValueError("pairs 는 a·b 와 함께 줄 수 없다")
+        return self
 
 
 @command("join.clear", kind="mutation", risk="write", group="model.join", summary="벽 조인을 푼다",
-         args=JoinArgs, since="0.1",
-         examples=[{"a": F.W1, "b": F.W2}])
-def join_clear(ctx, a: JoinArgs):
-    _, _, lo, hi = _join_pair(ctx, a)
-    ctx.rel("joins", lo, hi, False)
-    for w, o in ((lo, hi), (hi, lo)):   # T 조인 표식(W1 1-F 3차)도 뗀다: 그 끝이 이 상대와의 조인 지점일 때만
-        _tee_mark(ctx, w, o, False)
-    return {"cleared": [lo, hi]}
+         args=JoinClear, since="0.1",
+         examples=[{"a": F.W1, "b": F.W2}, {"pairs": [[F.W1, F.W2], [F.W3, F.W2]]}])
+def join_clear(ctx, a: JoinClear):
+    if a.pairs is None:
+        _, _, lo, hi = _join_pair(ctx, JoinArgs(a=a.a, b=a.b))
+        _clear_pair(ctx, lo, hi)
+        return {"cleared": [lo, hi]}
+    done: list = []
+    for i, (x, y) in enumerate(a.pairs):   # 한 쌍이라도 잘못이면 전체가 거절된다(원자적)
+        try:
+            _, _, lo, hi = _join_pair(ctx, JoinArgs(a=x, b=y))
+        except DobimError as ex:
+            ex.path, ex.message = f"/pairs/{i}", f"pairs[{i}]: {ex.message}"
+            raise
+        if [lo, hi] not in done:
+            done.append([lo, hi])
+            _clear_pair(ctx, lo, hi)
+    return {"cleared": done, "count": len(done)}
 
 
 def _tee_mark(ctx, stem, host, on: bool):
@@ -816,9 +888,7 @@ def _unjoin_ends(ctx, w, p: dict) -> list:
     for o in sorted(set(ctx.rels_out("joins", w) + ctx.rels_in("joins", w))):
         if _join_end(w, p, o, ctx.st.el[o]["params"]) in p["no_join"]:
             lo, hi = min(w, o), max(w, o)
-            ctx.rel("joins", lo, hi, False)
-            for x, y in ((lo, hi), (hi, lo)):
-                _tee_mark(ctx, x, y, False)
+            _clear_pair(ctx, lo, hi)
             out.append(o)
     return out
 
@@ -870,6 +940,7 @@ def join_tee(ctx, a: JoinTee):
     if side is None:
         raise DobimError("CONSTRAINT", f"줄기 벽 끝이 몸통 벽 축선에서 {Q.JOIN_MAX_EXT:g}mm 안에 있지 않다", path="/stem")
     ctx.rel("joins", lo, hi, True)
+    ctx.rel("join_through", hi, lo, False)   # T 조인에는 모서리를 닫는 벽이 없다(몸통이 통과한다): 정해 둔 접합 순서는 뗀다
     return {"stem": a.stem, "host": a.host, "end": side}
 
 
@@ -1259,6 +1330,11 @@ def wall_split(ctx, a: WallSplit):
     for o, _ in to_n:
         ctx.rel("joins", min(a.id, o), max(a.id, o), False)
         ctx.rel("joins", min(nid, o), max(nid, o), True)
+        if ctx.st.jt and (max(a.id, o), min(a.id, o)) in ctx.st.jt:   # 접합 순서(W2 아흔세 번째 PR): 모서리를 닫던 벽이 W 면 끝 쪽 조각 N 이, 상대 o 면 그대로 o 가 닫는다
+            ctx.rel("join_through", max(a.id, o), min(a.id, o), False)
+            closer, other = (nid, o) if max(a.id, o) == a.id else (o, nid)
+            if closer > other:
+                ctx.rel("join_through", closer, other, True)
     for nx in ctx.rels_out("succ", a.id):          # 이미 끝을 넘겨준 이력이 있으면 N 이 이어받는다(W -> N -> 기존 후계)
         ctx.rel("succ", a.id, nx, False)
         ctx.rel("succ", nid, nx, True)

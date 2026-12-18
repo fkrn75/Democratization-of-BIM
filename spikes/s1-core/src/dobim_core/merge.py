@@ -403,6 +403,8 @@ class View:
             return tuple(self.inn.get((key[1], key[2]), ()))
         if t == "arc_walls":   # 곡선(원호) 벽(W2 ARC-04)
             return frozenset(e for e in self.exists if self.rows[e]["kind"] == "wall" and "arc" in self.rows[e]["params"])
+        if t == "thru_any":   # 접합 순서(W2 아흔세 번째 PR)
+            return any(k == "join_through" for k, _ in self.out)
         raise KeyError(key)
 
 
