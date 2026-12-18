@@ -2441,13 +2441,16 @@ class IfcModel:
     def _wc_owned(r) -> bool:
         return getattr(r, "Description", None) == WALLCONN_MARK and r.RelatingElement is not None and r.RelatedElement is not None
 
-    def sync_wall_connects(self, want: dict, authored=None) -> None:
+    def sync_wall_connects(self, want: dict, authored=None, touched=None, dirty=None) -> None:
         """want = {(작은 벽 id, 큰 벽 id): (Relating 끝, Related 끝[, Relating 우선순위, Related 우선순위])} 에 IFC 를 맞춘다(엔진 flush 가 투영 뒤에 부른다). 끝 = ATSTART|ATEND|ATPATH.
         우선순위(층마다 값 하나, 0..100 정수)는 접합 순서를 정한 L 모서리에만 붙는다: 모서리를 닫는 벽이 더 높다. 없으면 빈 목록(이전 출력과 같다).
         authored(id) 는 그 벽이 저작 요소인가: 가져온 파일에 남은 투영 소유 관계 중 지금 조인이 아닌 것은 지우되, 한쪽이라도 저작이 아니면(외래·분리 벽) 그대로 둔다.
-        조인이 없고 투영한 관계도 없으면 아무것도 하지 않는다(조인 없는 프로젝트의 IFC 그대로)."""
+        조인이 없고 투영한 관계도 없으면 아무것도 하지 않는다(조인 없는 프로젝트의 IFC 그대로).
+        touched·dirty(W2 아흔네 번째 PR)를 주면 증분이다: 지난 맞춤 뒤 want 가 달라졌을 수 있는 쌍(touched)과 신원·행이 바뀐 벽(dirty)이 낀 관계만 본다.
+        want 는 늘 전체 표다. 안 주면(None) 전체를 본다. 가져온 파일의 관계를 처음 훑는 호출은 늘 전체다."""
         f = self.f
         if self.base_mode and not self._wc_scanned:
+            touched = None   # 파일에서 읽은 관계가 상태에 처음 올라온다: 표와 전체를 견줘야 한다
             self._wc_scanned = True
             for r in list(f.by_type("IfcRelConnectsPathElements")):
                 if not self._wc_owned(r):
@@ -2460,33 +2463,46 @@ class IfcModel:
                 self._wc_put(pair, r.RelatingConnectionType, r.RelatedConnectionType, r, (tuple(r.RelatingPriorities or ()), tuple(r.RelatedPriorities or ())))
         if not want and not self._wc:
             return
-        for pair in sorted(set(self._wc) - set(want)):
+        if touched is None:
+            drops, ups = sorted(set(self._wc) - set(want)), sorted(want)
+        else:   # 증분: 다시 볼 쌍 = 표가 달라졌을 수 있는 쌍 + 행이 바뀐 벽이 낀 기존 관계(그 벽이 지워졌다 돌아오면 관계 상태가 비어 있다). 나머지는 전체 맞춤이 건드리지 않는 쌍이다
+            cand = set(touched)
+            for w in dirty or ():
+                cand.update(self._wc_idx.get(w, ()))
+            drops = sorted(p for p in cand if p in self._wc and p not in want)
+            ups = sorted(p for p in cand if p in want)
+        for pair in drops:
             if authored is None or (authored(pair[0]) and authored(pair[1])):
                 self._wc_drop(pair)
-        for pair in sorted(want):
-            a, b, *pr = want[pair]   # 접합 순서(W2 아흔세 번째 PR)를 정한 쌍만 (.., Relating 우선순위, Related 우선순위) 가 더 붙는다: 정하지 않은 쌍은 빈 목록(이전과 같다)
-            pri = (tuple(pr[0]), tuple(pr[1])) if pr else ((), ())
-            have = self._wc.get(pair)
-            if have is not None:
-                if (have[0], have[1], have[3]) != (a, b, pri):
-                    rel = have[2]
-                    rel.RelatingConnectionType, rel.RelatedConnectionType = a, b
-                    if have[3] != pri:
-                        rel.RelatingPriorities, rel.RelatedPriorities = list(pri[0]), list(pri[1])
-                    self._wc[pair] = (a, b, rel, pri)
-                continue
-            lo, hi = pair
-            if lo not in self.ents or hi not in self.ents:
-                continue
-            gid = part_guid(lo, f"wconn:{hi}")
-            old = self._by_guid(gid)
-            if old is not None:   # 같은 GlobalId 의 연결 관계가 파일에 이미 있다(표식을 잃은 이전 투영 등): 새로 만들 것으로 갈음한다. 다른 클래스면 GlobalId 가 겹치는 외래 개체라 건드리지 않는다
-                if not old.is_a("IfcRelConnectsPathElements"):
-                    continue
-                f.remove(old)
-            rel = f.create_entity("IfcRelConnectsPathElements", GlobalId=gid, Description=WALLCONN_MARK, RelatingElement=self.ents[lo],
-                                  RelatedElement=self.ents[hi], RelatingPriorities=list(pri[0]), RelatedPriorities=list(pri[1]), RelatedConnectionType=b, RelatingConnectionType=a)
-            self._wc_put(pair, a, b, rel, pri)
+        for pair in ups:
+            self._wc_upsert(pair, want[pair])
+
+    def _wc_upsert(self, pair: tuple, val: tuple) -> None:
+        """표의 한 쌍에 IFC 를 맞춘다: 관계가 있으면 끝 종류·우선순위만 고치고, 없으면 만든다."""
+        f = self.f
+        a, b, *pr = val   # 접합 순서(W2 아흔세 번째 PR)를 정한 쌍만 (.., Relating 우선순위, Related 우선순위) 가 더 붙는다: 정하지 않은 쌍은 빈 목록(이전과 같다)
+        pri = (tuple(pr[0]), tuple(pr[1])) if pr else ((), ())
+        have = self._wc.get(pair)
+        if have is not None:
+            if (have[0], have[1], have[3]) != (a, b, pri):
+                rel = have[2]
+                rel.RelatingConnectionType, rel.RelatedConnectionType = a, b
+                if have[3] != pri:
+                    rel.RelatingPriorities, rel.RelatedPriorities = list(pri[0]), list(pri[1])
+                self._wc[pair] = (a, b, rel, pri)
+            return
+        lo, hi = pair
+        if lo not in self.ents or hi not in self.ents:
+            return
+        gid = part_guid(lo, f"wconn:{hi}")
+        old = self._by_guid(gid)
+        if old is not None:   # 같은 GlobalId 의 연결 관계가 파일에 이미 있다(표식을 잃은 이전 투영 등): 새로 만들 것으로 갈음한다. 다른 클래스면 GlobalId 가 겹치는 외래 개체라 건드리지 않는다
+            if not old.is_a("IfcRelConnectsPathElements"):
+                return
+            f.remove(old)
+        rel = f.create_entity("IfcRelConnectsPathElements", GlobalId=gid, Description=WALLCONN_MARK, RelatingElement=self.ents[lo],
+                              RelatedElement=self.ents[hi], RelatingPriorities=list(pri[0]), RelatedPriorities=list(pri[1]), RelatedConnectionType=b, RelatingConnectionType=a)
+        self._wc_put(pair, a, b, rel, pri)
 
     def flush_rels(self) -> None:
         """일괄 모드에서 모아 둔 층 담기·타입 관계 추가를 반영한다(모은 것이 없으면 아무것도 하지 않는다)."""

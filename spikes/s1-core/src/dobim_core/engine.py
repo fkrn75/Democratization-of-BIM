@@ -735,6 +735,10 @@ class Engine:
         self._pending: set = set()
         self._defs_cache: dict[str, tuple] = {}   # 뷰·주석 id -> (행 객체, IFC 에 적을 정의 텍스트). 행은 불변이라 같은 객체면 텍스트도 같다
         self._wc_memo: dict[tuple, tuple] = {}   # 벽 조인 (작은 id, 큰 id) -> (작은 벽 행, 큰 벽 행, 연결 끝 종류 또는 None). 행은 불변이라 같은 객체면 결과도 같다(W2 아흔두 번째 PR)
+        self._wc_res: dict | None = None   # 마지막으로 맞춘 벽 조인 표(wallconn_map 과 같은 꼴). None = 아직 전체를 계산하지 않았다(열기·복구 뒤 첫 flush 는 전체를 계산한다, W2 아흔네 번째 PR)
+        self._wc_dirty: set = set()   # 마지막 flush 뒤 행이 바뀐(만들어지거나 지워진 것 포함) 벽 id
+        self._wc_touch: set = set()   # 마지막 flush 뒤 조인(joins)·접합 순서(join_through) 관계가 바뀐 쌍 (작은 id 쪽 src, 큰 id 쪽 dst)
+        self._wc_mode = "none"   # 마지막 flush 의 벽 조인 연결 맞추기 방식: none(벽 없음)·full(전체 계산)·delta(바뀐 벽·쌍만): 시험이 증분 길을 탔는지 본다
         self._dead_views: set = set()   # 지워진 뷰: 그래프에 남은 그 뷰의 노드를 다음 갱신 때 정리한다
         inputs = _Inputs(self)
         self.g = Graph(inputs)
@@ -995,6 +999,8 @@ class Engine:
         self._pending |= EFFECTS[t].keys(e)
         if t == "el":
             _, eid, old, new = e
+            if (new is not None and new["kind"] == "wall") or (old is not None and old["kind"] == "wall"):
+                self._wc_dirty.add(eid)   # 벽 행·신원이 바뀌었다: 다음 flush 가 그 벽이 낀 조인 쌍의 IFC 연결을 다시 본다(W2 아흔네 번째 PR)
             self.st.apply_el(eid, old, new)
             if new is None and old is not None and old["kind"] == "view":
                 self._dead_views.add(eid)
@@ -1023,6 +1029,10 @@ class Engine:
                               (eid, new["kind"], new["ifc_class"], new["origin"], new["family_id"], canon(new["params"]), eid))
         elif t == "rel":
             _, kind, src, dst, _, new = e
+            if kind == "joins":
+                self._wc_touch.add((src, dst))   # 조인 쌍이 생기거나 풀렸다
+            elif kind == "join_through":
+                self._wc_touch.add((dst, src))   # 접합 순서: src = 닫는 큰 id 벽, dst = 작은 id 벽이라 조인 쌍은 (dst, src) 다
             self.st.apply_rel(kind, src, dst, bool(new))
             if persist:
                 if new:
@@ -1422,31 +1432,77 @@ class Engine:
         if not walls:
             self._wc_memo = {}
             return {}
-        from dobim_core import commands as C   # 지연 import: 조인이 있을 때만 쓴다(commands 가 엔진을 import 한다)
-        el, rel, ents = st.el, st.out, self.ifc.ents
-        jt = st.jt
+        rel = st.out
         old, memo, res = self._wc_memo, {}, {}
         for lo in walls:
             dsts = rel.get(("joins", lo))
             if not dsts:
                 continue
-            rl = el[lo]
-            if rl["origin"] != "authored" or lo not in ents:
-                continue
             for hi in dsts:
-                rh = el.get(hi)
-                if rh is None or rh["origin"] != "authored" or hi not in ents:
-                    continue
-                key = (lo, hi)
-                hit = old.get(key)
-                v = hit[2] if hit is not None and hit[0] is rl and hit[1] is rh else C.join_conn(lo, rl["params"], hi, rh["params"])
-                memo[key] = (rl, rh, v)
-                if v is not None:
-                    if jt and (hi, lo) in jt and C._is_corner(lo, rl["params"], hi, rh["params"]):   # 접합 순서를 정한 L 모서리: 큰 id 벽이 닫는다(RelatedPriorities 가 더 높다). 정하지 않은 쌍은 이전 값 그대로(우선순위 빈 목록)
-                        v = (v[0], v[1], (0,) * _wc_layers(rl["params"]), (100,) * _wc_layers(rh["params"]))
-                    res[key] = v
+                self._wc_pair((lo, hi), old, memo, res)
         self._wc_memo = memo
         return res
+
+    def _wc_pair(self, key: tuple, old: dict, memo: dict, res: dict) -> None:
+        """조인 쌍 key = (src, dst) 하나의 연결 표 값을 계산해 memo·res 에 더한다(내보낼 연결이 아니면 res 에 더하지 않고, 조인·저작·투영 조건을 못 채우면 memo 에도 더하지 않는다).
+        전체 계산(wallconn_map)과 증분 계산(wallconn_update)이 같은 이 함수를 쓴다: 한 쌍의 값은 어느 길로 구해도 같다."""
+        st = self.st
+        lo, hi = key
+        rl, rh = st.el.get(lo), st.el.get(hi)
+        if rl is None or rl["kind"] != "wall" or rl["origin"] != "authored" or lo not in self.ifc.ents:
+            return
+        if rh is None or rh["origin"] != "authored" or hi not in self.ifc.ents:
+            return
+        from dobim_core import commands as C   # 지연 import: 조인이 있을 때만 쓴다(commands 가 엔진을 import 한다)
+        hit = old.get(key)
+        v = hit[2] if hit is not None and hit[0] is rl and hit[1] is rh else C.join_conn(lo, rl["params"], hi, rh["params"])
+        memo[key] = (rl, rh, v)
+        if v is not None:
+            if st.jt and (hi, lo) in st.jt and C._is_corner(lo, rl["params"], hi, rh["params"]):   # 접합 순서를 정한 L 모서리: 큰 id 벽이 닫는다(RelatedPriorities 가 더 높다). 정하지 않은 쌍은 이전 값 그대로(우선순위 빈 목록)
+                v = (v[0], v[1], (0,) * _wc_layers(rl["params"]), (100,) * _wc_layers(rh["params"]))
+            res[key] = v
+
+    # 넓은 변경의 기준(W2 아흔네 번째 PR): 바뀐 벽·쌍이 max(WC_WIDE_MIN, 벽 수 / WC_WIDE_DIV) 개를 넘으면 전체를 다시 계산한다.
+    # 증분은 바뀐 것마다 조인 목록을 찾아 쌍을 다시 보고(전체는 벽마다 한 번 훑는다) 어느 쪽이든 결과가 같아 기준은 속도만 정한다.
+    # 5만 합성(벽 21,120)에서 잰 교차점이 바뀐 벽 약 1만 개(벽 수의 절반)라 2 로 둔다(baseline.md 153.4)
+    WC_WIDE_MIN = 64
+    WC_WIDE_DIV = 2
+
+    def wallconn_update(self) -> tuple:
+        """flush 가 쓸 벽 조인 연결 표를 맞춘다: (표, 다시 본 쌍 집합 또는 None(전체), 행이 바뀐 벽 집합 또는 None).
+        전체를 계산하는 경우(열기·복구 뒤 첫 flush, 벽이 하나도 없음, 넓은 변경)는 wallconn_map 과 같고 둘째·셋째가 None 이다.
+        아니면 지난 flush 의 표(_wc_res)에서 마지막 flush 뒤 바뀐 벽(_wc_dirty)·조인 쌍(_wc_touch)이 낀 쌍만 다시 계산한다.
+        표는 어느 길로 구해도 wallconn_map() 과 같다(시험이 무작위 편집 열로 대조한다). 바뀐 목록은 flush 가 끝난 뒤에야 비운다(wallconn_commit)."""
+        st = self.st
+        walls = st.by_kind.get("wall")
+        res = self._wc_res
+        dirty, touch = self._wc_dirty, self._wc_touch
+        self._wc_res = None   # 이 flush 의 동기화가 끝까지 가야(wallconn_commit) 표를 믿는다: 중간에 실패하면 다음 flush 는 전체를 계산한다
+        if res is None or not walls or len(dirty) + len(touch) > max(self.WC_WIDE_MIN, len(walls) // self.WC_WIDE_DIV):
+            self._wc_mode = "full" if walls else "none"
+            return self.wallconn_map(), None, None
+        rel_out, rel_in = st.out, st.inn
+        cand = set(touch)
+        for w in dirty:   # 행이 바뀐 벽이 낀 지금의 조인 쌍(관계가 그대로여도 끝 종류가 달라질 수 있다). 풀린 쌍은 touch 에 이미 있다
+            for d in rel_out.get(("joins", w), ()):
+                cand.add((w, d))
+            for s in rel_in.get(("joins", w), ()):
+                cand.add((s, w))
+        memo = self._wc_memo
+        for key in cand:
+            res.pop(key, None)
+            old = {key: memo.pop(key)} if key in memo else {}   # 행 객체 기억은 _wc_pair 가 읽고 다시 쓴다(조건을 못 채우면 기억도 지운다)
+            if key[1] in rel_out.get(("joins", key[0]), ()):   # 조인 관계가 지금도 있는 쌍만(없으면 전체 계산에도 없다)
+                self._wc_pair(key, old, memo, res)
+        self._wc_mode = "delta"
+        return res, cand, set(dirty)
+
+    def wallconn_commit(self, res: dict) -> None:
+        """벽 조인 연결 동기화가 끝났다: 표를 믿고 바뀐 목록을 비운다."""
+        self._wc_res = res
+        self._wc_dirty = set()
+        self._wc_touch = set()
+
     def georef_want(self):
         """공유 좌표 행(pcoords, W2 마흔다섯 번째 PR) -> IFC 에 맞출 설정 (동, 북, 고도, 진북 각, 좌표계 이름, 위도, 경도) 또는 None(행 없음).
         위도·경도는 프로젝트 위치(W2 쉰 번째 PR)이고 없으면 None 이다."""
@@ -1476,7 +1532,9 @@ class Engine:
             self.ifc.sync_foundation_types(self.fndtype_map())   # 기초 유형(W2 스물아홉 번째 PR): IfcFootingType. 유형이 없으면 아무것도 하지 않는다
             self.ifc.sync_grids(self.grid_map())   # 통심선 IfcGrid(W2 열 번째 PR, ARC-38). 통심선이 없으면 아무것도 하지 않는다
             self.ifc.sync_groups(*self.group_maps())   # 모델 그룹 IfcGroup·조립품 IfcElementAssembly(W2 열한 번째 PR). 없으면 아무것도 하지 않는다
-            self.ifc.sync_wall_connects(self.wallconn_map(), self._is_authored)   # 벽 조인 IfcRelConnectsPathElements(W2 아흔두 번째 PR). 조인이 없으면 아무것도 하지 않는다
+            want, touched, dirty = self.wallconn_update()   # 벽 조인 IfcRelConnectsPathElements(W2 아흔두 번째 PR). 조인이 없으면 아무것도 하지 않는다. 바뀐 벽·쌍만 다시 맞춘다(W2 아흔네 번째 PR)
+            self.ifc.sync_wall_connects(want, self._is_authored, touched, dirty)
+            self.wallconn_commit(want)
             self.ifc.sync_georef(self.georef_want())   # 공유 좌표 IfcMapConversion·TrueNorth(W2 마흔다섯 번째 PR, COL-06). 행이 없으면 아무것도 하지 않는다
         except BaseException as ex:
             self._taint("정의 속성", ex)
