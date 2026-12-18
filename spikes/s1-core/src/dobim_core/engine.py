@@ -740,9 +740,31 @@ class Engine:
         self._wc_touch: set = set()   # 마지막 flush 뒤 조인(joins)·접합 순서(join_through) 관계가 바뀐 쌍 (작은 id 쪽 src, 큰 id 쪽 dst)
         self._wc_mode = "none"   # 마지막 flush 의 벽 조인 연결 맞추기 방식: none(벽 없음)·full(전체 계산)·delta(바뀐 벽·쌍만): 시험이 증분 길을 탔는지 본다
         self._dead_views: set = set()   # 지워진 뷰: 그래프에 남은 그 뷰의 노드를 다음 갱신 때 정리한다
+        # flush 의 요소별 IFC 명세 질의를 바뀐 요소로 좁히는 장부(W2 아흔다섯 번째 PR, baseline.md 154절).
+        # _spec_dirty: 그래프가 "확인 필요"로 표시한 ifc_spec 노드의 요소 id(on_mark 훅이 쌓는다) — 명세 값이 달라질 수 있는 요소는 이 안에만 있다.
+        # _spec_todo: 요소 효과(만듦·지움·행 변경)가 건드렸거나 투영 스탬프를 지운 요소 — 그래프 표시와 무관하게 투영 여부를 다시 봐야 하는 요소.
+        # _spec_full: 열기·복구 뒤 첫 flush 는 전체를 훑는다(스탬프 표가 비어 있고 어떤 요소가 투영 대상인지 장부가 모른다)
+        self._spec_dirty: set = set()
+        self._spec_todo: set = set()
+        self._spec_full = True
+        self._spec_mode = "none"   # 마지막 flush 의 명세 질의 방식: full(전체 순회)·delta(바뀐 요소만). 시험이 증분 길을 탔는지 본다
+        self._spec_seen = 0   # 마지막 flush 가 ifc_spec 을 물은 요소 수
         inputs = _Inputs(self)
         self.g = Graph(inputs)
+        self.g.on_mark = self._spec_mark
         inputs.graph = self.g   # 일괄로 읽은 입력을 이 그래프에 심는다(_Inputs.warm_rows)
+
+    def _spec_mark(self, node) -> None:
+        """그래프 훅(Graph.on_mark): ifc_spec 노드가 "확인 필요"가 되면 그 요소를 다음 flush 가 볼 요소로 적는다.
+        노드 값이 바뀌려면 먼저 이 표시를 거친다(CLEAN -> 확인 필요, 또는 치워진 노드를 읽던 노드가 NEW): 표시 없이 changed 가 오르는 길이 없다."""
+        k = node.key
+        if k[0] is Q.ifc_spec:
+            self._spec_dirty.add(k[1])
+
+    def _unstamp(self, eid: str) -> None:
+        """투영 스탬프를 지우고 다음 flush 가 이 요소를 다시 보게 한다(스탬프가 없으면 명세가 그대로여도 투영한다)."""
+        self._proj_stamp.pop(eid, None)
+        self._spec_todo.add(eid)
 
     # ------------------------------------------------------------ 외래 형상 저장 캐시(ADR-0017)
     def fmesh_prepare(self, *, wait: bool = False) -> str:
@@ -1002,6 +1024,7 @@ class Engine:
             if (new is not None and new["kind"] == "wall") or (old is not None and old["kind"] == "wall"):
                 self._wc_dirty.add(eid)   # 벽 행·신원이 바뀌었다: 다음 flush 가 그 벽이 낀 조인 쌍의 IFC 연결을 다시 본다(W2 아흔네 번째 PR)
             self.st.apply_el(eid, old, new)
+            self._spec_todo.add(eid)   # 만들어지거나 지워지거나 행(종류·출처 포함)이 바뀐 요소는 명세가 그대로여도 투영 여부를 다시 본다(W2 아흔다섯 번째 PR)
             if new is None and old is not None and old["kind"] == "view":
                 self._dead_views.add(eid)
             try:   # IFC 쪽이 실패하면 메모리 상태도 되돌리고, IFC 는 어떤 상태인지 모르니 오염으로 표시한다
@@ -1012,8 +1035,8 @@ class Engine:
                     self._restamp_parent(new)
                 elif new is None:
                     for d in self.ifc.remove_identity(eid):   # 벽과 함께 개구부를 잃은 문은 다시 투영해야 한다
-                        self._proj_stamp.pop(d, None)
-                    self._proj_stamp.pop(eid, None)
+                        self._unstamp(d)
+                    self._unstamp(eid)
                     self._restamp_parent(old)
             except BaseException as ex:
                 self.st.apply_el(eid, new, old)
@@ -1262,7 +1285,7 @@ class Engine:
             for key in ("bsys", "truss"):   # 보 시스템·트러스(W2 스물다섯 번째 PR)의 자식
                 par = row["params"].get(key)
                 if par is not None:
-                    self._proj_stamp.pop(par, None)
+                    self._unstamp(par)
 
     def _rollback(self, applied: list) -> None:
         """적용한 효과를 거꾸로 되돌린다. 도중에 실패하면 오염으로 표시하고 예외를 올린다."""
@@ -1280,10 +1303,28 @@ class Engine:
         self.sync()
         self._touch_pending()
         n = 0
-        for kind in PROJECTED_KINDS:   # 투영 순서는 kinds.py 가 정한다(타입이 인스턴스보다 먼저: 인스턴스가 타입의 표현 지도를 가리킨다)
-            for eid in sorted(self.st.by_kind.get(kind, ())):
+        # 어떤 요소를 볼 것인가(W2 아흔다섯 번째 PR, baseline.md 154절). 예전에는 투영 대상 요소 전부(5만 요소 모델에서 편집 1개 뒤에도 약 5만 2천 번)에
+        # ifc_spec 을 물어 스탬프를 견줬다. 명세 값이 달라지려면 그 노드가 먼저 "확인 필요"로 표시돼야 하므로(Graph.on_mark -> _spec_dirty),
+        # 마지막 flush 뒤 표시된 요소(_spec_dirty)와 효과가 건드렸거나 스탬프를 지운 요소(_spec_todo)만 보면 전체를 훑은 것과 같다.
+        # 전체로 떨어지는 경우: 열기·복구 뒤 첫 flush(_spec_full), 그래프 훅이 바뀐 경우(다른 곳이 on_mark 를 가져갔다 = 표시를 믿을 수 없다)
+        full = self._spec_full or self.g.on_mark != self._spec_mark
+        cand = None if full else self._spec_dirty | self._spec_todo
+        if full:
+            plan = ((kind, sorted(self.st.by_kind.get(kind, ()))) for kind in PROJECTED_KINDS)
+        else:
+            by_kind: dict[str, list] = {}
+            for eid in cand:
+                row = self.st.el.get(eid)
+                if row is not None:   # 지워진 요소는 볼 것이 없다(지울 때 신원·스탬프는 이미 치웠다)
+                    by_kind.setdefault(row["kind"], []).append(eid)
+            plan = ((kind, sorted(by_kind.get(kind, ()))) for kind in PROJECTED_KINDS)
+        self._spec_mode = "full" if full else "delta"
+        seen = 0
+        for kind, eids in plan:   # 투영 순서는 kinds.py 가 정한다(타입이 인스턴스보다 먼저: 인스턴스가 타입의 표현 지도를 가리킨다)
+            for eid in eids:
                 if self.st.el[eid]["origin"] != "authored":
                     continue   # 외래·분리 요소의 형상은 IFC 가 정본이다: 투영하지 않는다(동결)
+                seen += 1
                 spec = self.g.q(Q.ifc_spec, eid)
                 stamp = self.g.nodes[(Q.ifc_spec, eid)].changed
                 if self._proj_stamp.get(eid) != stamp:
@@ -1305,6 +1346,14 @@ class Engine:
                         raise
                     self._proj_stamp[eid] = stamp
                     n += 1
+        self._spec_seen = seen
+        if full:   # 전체를 훑었으니 장부는 비운다(훑는 동안 쌓인 표시는 없다: 표시는 touch 에서만 생기고 touch 는 flush 맨 앞에서 끝났다)
+            self._spec_dirty.clear()
+            self._spec_todo.clear()
+            self._spec_full = False
+        else:   # 본 요소만 장부에서 뺀다(중간에 실패했으면 여기까지 오지 않아 전부 남는다: 다음 flush 가 다시 본다)
+            self._spec_dirty -= cand
+            self._spec_todo -= cand
         self._flush_defs()
         return n
 
