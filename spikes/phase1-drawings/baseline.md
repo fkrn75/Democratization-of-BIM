@@ -9896,3 +9896,154 @@ IFC 출력이 조인이 있는 모델에서 의도적으로 바뀌므로(관계 
 
 ### 154.14 참고한 외부 자료
 - 없다(새 외부 의존성·외부 자료 없음. IFC 출력은 바뀌지 않았다).
+
+## 155. W2 아흔여섯 번째 PR: `family.set_type` 뒤 라이브 엔진과 새로 연 엔진의 IFC 불일치 수정(154.8 ③) (2026-12-19, 브랜치 phase2/w2-set-type-fresh-parity)
+
+154.8 ③ 은 "`family.set_type`(`type_values`) 뒤 같은 엔진의 IFC 의미 해시가 파일을 새로 연 엔진의 해시와 다르다(main 에서도 같다)"를 남겼다. 라이브와 새로 열기는 언제나 같아야 하므로(저장 후 다시 열면 모델이 바뀌는 셈) 원인을 찾아 고친다. **새 명령·새 인자·응답 키·오류 코드는 없다**(레지스트리 448 유지). 시험은 `tests/test_w2_set_type_fresh_parity.py`(합성 데이터만)와 `tests/test_w2_flush_spec_incremental.py` 의 무작위 열(`family.set_type` 복귀).
+
+### 155.1 이미 해결된 것 / 확인한 현재 동작 (코드 확인)
+- 154절(#170)이 증분 flush 를 만들면서 무작위 열에서 `family.set_type` 을 뺐다(154.8 ③). `w2cq/bisect_fresh.py` 가 첫 갈라짐을 `family.set_type` 으로 짚었다. 이번에 그 원인을 올린다. 153.9 의 ③·⑤·⑦·⑨ 와 154.8 ①·② 는 그대로 남는다.
+- 현재 코드: `family.set_type`(`commands_family.py`)은 인스턴스 행의 `params.type` 을 바꾸고 `of_type` 관계를 옛 유형에서 새 유형으로 옮긴다(`ctx.rel("of_type", id, old, False)` -> `ctx.rel(..., tid, True)`). `type_values` 로 주면 값이 같은 유형이 없을 때 새 `ftype` 행을 만든다(내용 주소 id). 그래프 쪽은 이미 맞다: 인스턴스 명세는 `finst_type`(= `of_type`)과 유형 행을 읽으므로 의존이 이어져 있고, 증분 flush(154)도 이 인스턴스를 다시 투영한다(시험이 쌍둥이와 대조한다). 문제는 **투영(IFC 쪽)**이었다.
+
+### 155.2 원인 확인 (최소 재현·엔티티 단위 비교)
+`repro1.py`(원본 `repro-main.txt`·`repro-w2cr.txt`): 기준 프로젝트에 창 하나(`window.fixed`, 호스트 벽)를 놓고 **flush 로 투영한 뒤** `family.set_type {type_values: {width: 1000}}` 하고 flush. 라이브 엔진과 같은 파일을 새로 연 엔진(`Engine(path)`)의 IFC 를 엔티티(클래스·속성, 번호·GlobalId 뺀 다중집합)로 견줬다.
+
+| 항목 | main(5cdeb20) 라이브 | 새로 연 엔진 |
+|---|---|---|
+| IFC 의미 해시 | `b1bfb5bae5d7` | `6d01e2060946` (다르다) |
+| 라이브에만 있는 엔티티 | `IfcRelDefinesByType`(RelatedObjects=(IfcWindow), RelatingType=IfcWindowType) 1개 | — |
+| 새로 연 쪽에만 있는 엔티티 | — | 0개 |
+| IFC4 express 검증(`IsTypedBy : SET [0:1] OF IfcRelDefinesByType`) | **위반 1건**(창이 타입 관계 둘에 들어 있다) | 0건 |
+| 기둥(`column.section`, 값 `width` 변경) | 같은 모양(IfcRelDefinesByType 1개 더, 위반 1건) | 0건 |
+
+(인스턴스를 한 번도 투영하지 않은 채 `set_type` 하면 갈라지지 않는다: 첫 투영이 새 유형으로 이루어지기 때문이다. 그래서 flush 없이 만든 최소 재현은 통과하고, 무작위 열처럼 편집마다 flush 하는 경우에만 드러났다.)
+
+**어느 쪽이 맞는가**: 새로 연 엔진이 맞다. 근거 ① IFC4 스키마(`IfcObject.IsTypedBy : SET [0:1] OF IfcRelDefinesByType`)가 제품의 타입 지정 관계를 하나로 제한하고 `ifcopenshell.validate`(express 규칙)가 라이브 쪽만 위반으로 잡는다. ② `family.set_type` 의 의도(요약: "인스턴스의 타입을 바꾼다")와 상태(`of_type` 관계가 옛 유형에서 빠진다)가 한 타입만 가리킨다. ③ 기존 시험이 고정하는 투영 불변식(`family/ifcproj.py` 주석: "type_of[인스턴스] == 타입 id 이면 그 인스턴스는 타입의 관계에 들어 있다 … 빼는 곳은 _untype 뿐")과도 맞는 쪽이 새로 열기다.
+
+**원인**: `family/ifcproj.py::project_inst` 가 끝에서 `_type_rel(model, 새 타입, 인스턴스)` 를 부르는데, `_type_rel` 은 새 타입의 관계에 인스턴스를 **더하기만** 하고 `model.type_of[인스턴스]`(옛 타입)의 관계에서 빼지 않았다(빼는 곳은 `unproject_inst` 의 `_untype` 뿐이라 인스턴스 삭제·투영 해제 때만 빠졌다). 이미 투영된 인스턴스의 타입이 바뀌면 인스턴스가 옛 타입 관계와 새 타입 관계 양쪽에 들어갔다.
+
+### 155.3 같은 부류 명령 훑기 (`survey.py`, 원본 `survey-*.txt`)
+합성 모델(여러 요소 종류가 섞인 `build_all` + 패밀리 인스턴스: 창 둘(같은 유형)·기둥·문 둘(같은 유형))을 투영해 둔 뒤 시나리오마다 명령을 하나씩 넣고 flush 할 때마다, 이어 실행 취소를 전부·다시 하기를 전부 할 때마다 **라이브 IFC 의미 해시 = 파일을 새로 연 엔진**인지, 라이브 IFC 의 IFC4 express 위반 수를 셌다. 새 프로젝트 24 시나리오 + 가져온 프로젝트(IFC 를 내보내 다시 가져온 기반 모드) 24 시나리오.
+
+| 시나리오(명령) | main 새 프로젝트 | main 가져온 | 이번 PR 후 새 / 가져온 |
+|---|---|---|---|
+| `family.set_type`(`type_values`: 창·기둥·문·타입을 같이 쓰는 두 인스턴스 중 하나) | 갈라짐 | 갈라짐 | 같음 / 같음 |
+| `family.set_type`(`type`: 다른 인스턴스가 쓰는 유형으로·원래 유형으로 돌아가기·세 번 연속) | 갈라짐 | 갈라짐 | 같음 / 같음 |
+| `family.type.rename`(유형 이름만 바꿈) | **갈라짐(IFC4 위반 4건)** | 갈라짐 | 같음 / 같음 |
+| `family.type.duplicate` 뒤 `family.set_type` | 갈라짐 | 갈라짐 | 같음 / 같음 |
+| `family.type.delete`(`replace_with`)·`set_type` 뒤 옛 유형 삭제(되돌리기에서 갈라짐) | 갈라짐 | 갈라짐 | 같음 / 같음 |
+| `set_type` 뒤 인스턴스 삭제·호스트 벽 삭제(되돌리기에서 갈라짐) | 갈라짐 | 갈라짐 | 같음 / 인스턴스 삭제는 같음, 호스트 벽 삭제 되돌리기는 갈라짐(`set_type` 없이도 같다: 155.8 ①) |
+| `family.type.set`(값 편집)·`family.set`·`family.place`(같은 값 유형 재사용)·`family.register`·`family.place_corner` | 같음 | 같음 | 같음 / 같음 |
+| `walltype.*`·`wall.type.set`·`rooftype.*`·`roof.type.set`·`railtype.*`·`railing.type.set`·`beamtype.*`·`beam.type.set`·`fndtype.*`·`curtain.type.set`(유형 지도 기반) | 같음 | 같음 | 같음 / 같음 |
+
+- 이 부류에서 **두 번째 원인**이 나왔다: `family.type.rename`. 유형 이름만 바꾸면 유형 명세(`ftype_spec` 의 `name`)만 달라지고 인스턴스 명세(`finst_spec`)는 그대로라(유형 행을 읽지만 값이 같으면 조기 차단) 인스턴스는 다시 투영되지 않는다. 그런데 `project_type` 은 유형을 투영할 때마다 표현 지도(`IfcRepresentationMap`)를 **지우고 다시 만들어** 인스턴스의 `IfcMappedItem.MappingSource` 가 지워진 지도를 가리키게 됐다(IFC4 express 위반 4건, 새로 연 엔진은 지도를 한 번만 만든다). 154 의 증분 flush 와 무관한 오래된 문제다(전체 순회도 같은 결과).
+- 유형 값 편집(`family.type.set`)·`family.set` 등은 인스턴스 명세가 같이 달라져 인스턴스가 다시 투영되므로 이미 같았다.
+- 지도 기반 유형(`walltype` 등)은 flush 마다 지도 전체를 현재 상태에 다시 맞추므로 같았다.
+
+### 155.4 설계 선택지와 선택
+**타입 관계(원인 ①)**
+- (a) **타입이 바뀔 때 옛 관계에서 먼저 뺀다(선택)**: `_type_rel` 이 `model.type_of[인스턴스]`(마지막으로 투영한 타입)와 새 타입이 다르면 `_untype` 으로 옛 관계에서 빼고(관계가 비면 지운다) 새 관계에 넣는다. 인스턴스를 투영할 때마다 이미 `type_of` 를 읽으므로 추가 비용은 사전 조회 한 번뿐이고(타입이 같으면 아무 일도 안 한다), "type_of[인스턴스] == 타입 id 이면 그 인스턴스는 타입의 관계에 들어 있다"는 기존 불변식을 그대로 지킨다.
+- (b) 투영 때마다 인스턴스의 `IsTypedBy` 를 훑어 새 타입이 아닌 관계에서 뺀다: 같은 타입 인스턴스가 N개여도 인스턴스마다 역참조를 읽어 가져오기·열기에서 비용이 는다. 기각(불변식을 이미 가지고 있다).
+- (c) 매 flush 마다 타입 관계 전체를 상태에서 다시 만든다: 땜질이고 O(인스턴스). 기각.
+- 가져온 프로젝트에서 옛 타입이 이미 지워졌으면(`prune`: 가져온 뒤 지워진 타입은 파일을 열 때 관계와 함께 치워진다) 장부(`typerels`)에 남은 낡은 관계로 `f.remove` 가 "Instance not found" 를 던졌다(고치는 중 가져온 프로젝트의 열기 경로에서 드러났다). `_untype` 이 이미 사라진 관계는 장부만 버리게 했다.
+
+**표현 지도(원인 ②)**
+- (a) **표현이 같으면 지도를 다시 만들지 않는다(선택)**: `project_type` 이 몸체·평면 표현(`body`·`plan`)의 해시를 지도의 키(`IfcModel.type_maps[타입 id]`)로 기억하고, 같으면 지도를 그대로 둔다. 표현이 달라지면 인스턴스 명세(`body`·`same_body`)도 같이 달라져 같은 flush 에서 다시 투영되므로 인스턴스의 매핑 항목은 어차피 새로 만들어진다. 이름·속성만 바뀐 타입(`family.type.rename`)은 지도 엔티티가 그대로라 인스턴스를 건드릴 필요가 없다. 열기 직후·가져온 타입은 키를 몰라(`True`) 예전처럼 한 번 다시 만든다.
+- 다시 만들 때도(키를 모르거나 표현이 바뀔 때) **옛 지도를 가리키던 매핑 항목을 같은 식별자(Body·FootPrint)의 새 지도로 옮겨 건다**: 가져온 프로젝트에서 유형 이름을 바꾸면 키를 몰라 지도를 다시 만들게 되는데 인스턴스는 다시 투영되지 않으므로 끊어진 채 남는다(옮겨 걸면 새로 연 엔진과 같은 구조). 식별자가 새 지도에 없으면(표현이 없어졌다) 그 인스턴스 명세는 어차피 달라져 다시 투영된다.
+- (b) 인스턴스 명세에 유형 이름을 넣어 이름이 바뀌면 인스턴스가 다시 투영되게 한다: 인스턴스 명세는 `import_spec`(가져온 프로젝트의 "이미 투영" 건너뛰기 해시)에 저장돼 있어 모양을 바꾸면 가져온 프로젝트의 호환이 깨지고, 이름만 바뀐 유형마다 모든 인스턴스를 다시 투영하는 비용이 생긴다. 기각.
+
+### 155.5 구현 (변경 파일: `family/ifcproj.py`·`ifc_model.py`(주석·타입 한 줄)와 시험)
+- `ifcproj._type_rel`: 인스턴스의 지난 타입이 새 타입과 다르면 `_untype` 으로 옛 관계에서 먼저 뺀다.
+- `ifcproj._untype`: 관계가 이미 사라졌으면(`RuntimeError`) 장부(`typerels`)만 버린다.
+- `ifcproj.project_type`: 표현 해시(`family.evaluate.digest([body, plan])`)가 지난 투영과 같고 지도가 붙어 있으면 지도를 다시 만들지 않는다. 다시 만들 때는 옛 지도를 가리키던 `IfcMappedItem` 의 `MappingSource` 를 같은 식별자의 새 지도로 옮긴다. `IfcModel.type_maps` 의 값은 `True` 에서 키(해시, 가져온 타입은 `True`)로 넓어졌다.
+- 새 상태·저장 형식·그래프 의존·flush 순서의 변화는 없다(메모리의 투영 장부만).
+
+### 155.6 시험이 고정하는 것
+`tests/test_w2_set_type_fresh_parity.py`(main 에서 실패, `main-fail.txt`):
+1. **최소 재현**(창·기둥·문): 투영한 인스턴스의 `family.set_type` 뒤 인스턴스가 타입 관계 하나에만 들어 있고(새 타입), 라이브 IFC 해시 = 새로 연 엔진, IFC4 express 위반 없음. 타입 이름만 바꾸면 모든 `IfcMappedItem` 이 어느 타입의 표현 지도를 가리킨다. 표현이 같은 타입은 지도 엔티티가 그대로고 값이 바뀐 타입은 새 지도가 붙는다.
+2. **같은 부류 명령 시나리오 19개**(기준 프로젝트 + 패밀리 인스턴스 다섯): `set_type`(`type_values`: 창·기둥·문·공유 타입 중 하나, `type`: 쓰는 유형으로·원래 유형으로 돌아가기·flush 없이 세 번), `family.type.set`·`rename`·`duplicate`+옮기기·`delete`(`replace_with`)·`set_type` 뒤 옛 유형 삭제, `family.set`, 인스턴스·호스트 벽 삭제, `family.place`(같은 값 유형 재사용)·`register`·`catalog.load`(옮기고 덮어쓰기)·`place_corner`. 명령 하나마다·실행 취소 전부·다시 하기 전부 뒤에 flush 해서 라이브 = 새로 연 엔진 + 라이브 IFC4 위반 없음. 지도로 투영하는 유형(벽·지붕·난간·보·기초 유형·커튼월 유형) 명령 열도 같다.
+3. **무작위 편집 열**(8시드 x 편집 70개 + 편집마다 타입 변경 1~2개): #170 의 열(`test_w2_flush_spec_incremental.gen_ops`)에 `family.set_type`·`family.type.set`·`rename`·`duplicate`·`delete`(`replace_with`)·`family.place`·`family.set` 을 섞어 증분 flush = 전체 순회 쌍둥이 = 새로 연 엔진(몇 편집마다), 받아들여진 편집 30개 이상·타입 변경 6개 이상.
+4. **가져온 프로젝트(기반 모드)**: IFC 를 내보냈다 가져온 프로젝트에서 `set_type`·`rename`·`type.set`·되돌리기 뒤에도 라이브 = 새로 연 엔진.
+5. **내보낸 IFC**: 타입을 바꾼 프로젝트의 IFC4·IFC2X3 내보내기가 express 규칙 검증을 통과하고 다시 열어도 같은 해시.
+- `tests/test_w2_flush_spec_incremental.py` 의 `gen_ops` 에 `family.set_type`(`type_values`)을 다시 넣었다(154.5 가 뺀 자리). 이 열의 5시드 x 3 비교(증분 = 쌍둥이 = 새로 연 엔진)가 그대로 통과한다.
+
+### 155.7 의도한 변화·하위호환
+- **의도한 변화는 라이브 엔진의 IFC 가 새로 연 엔진과 같아진 것이다.** 투영한 인스턴스의 타입을 바꾼 뒤(그리고 타입 이름을 바꾼 뒤)의 라이브 IFC 에서 이전에는 있던 잘못된 `IfcRelDefinesByType` 한 줄(IFC4 `IsTypedBy [0:1]` 위반)·끊어진 `IfcMappedItem.MappingSource` 가 없어진다. **새 파일을 새로 연 엔진의 IFC 는 그대로다**(`cmp-fresh`: 24 시나리오 x 단계별 새로 연 엔진의 IFC 의미 해시·엔티티 다중집합 해시·IFC4 위반 수가 main 과 전부 같다). 새 명령·새 인자·응답 키·오류 코드 없음(레지스트리 448).
+- **가져온(외래 기반) 프로젝트를 새로 열 때의 IFC 는 바뀐다(이것도 의도한 정정이다)**: main 에서는 가져온 프로젝트에서 `family.set_type` 한 뒤 파일을 새로 열어도 인스턴스가 옛 타입의 관계(파일에서 이어받았다)와 새 타입의 관계에 모두 들어 있었다(IFC4 위반 1~2건, `cmp-fresh-main-imported.txt` 의 해당 단계 위반 수). 이제 옛 관계에서 빠진다. 24 시나리오 x 104 단계 중 바뀐 단계 24개는 **모두** main 쪽 위반 수가 1 이상(이번 PR 후 0)이고 나머지 80단계는 같다(`chk_imp_diff.py`).
+- **하위호환 증거**: (1) `cmp-compat.py` 98줄 + `cmp-spec.py`(무작위 편집 60개 열 x 3시드: 단계별 IFC 의미 해시 연쇄·내보낸 파일 바이트·GlobalId 와 시각을 가린 파일 해시)가 main 과 **같다**(`cmp-main.txt` = `cmp-w2cr.txt`) (2) 기준 도면 183 파일 main 과 바이트 같음 (3) 기존 시험·parity·C-4 코퍼스·s10 고정값 **수정 0**(사전에 관련 시험 201개 파일을 먼저 돌려 모두 통과) (4) bench 의 5만 합성·외래 혼합 IFC 파일 바이트 수·의미 해시가 main 과 같다(155.12).
+- 참고: 새로 연 엔진이 쓰는 IFC 의 일부 목록(층 담기·단위 지정)의 **순서**는 파이썬 메모리 배치에 따라 코드 버전마다 달라질 수 있다(같은 파일을 같은 코드로 열면 같고, 의미 해시는 순서에 무관하다). 그래서 `cmp-fresh` 는 순서를 무시한 엔티티 다중집합으로 견준다.
+
+### 155.8 한계 (이번에 하지 않았다)
+1. **가져온 프로젝트에서 호스트 벽을 지웠다가 되돌리면 라이브 IFC 에 빈 `IfcRelCoversBldgElements`(`RelatedCoverings` 가 비었다)가 남는다**: `family.set_type` 과 무관하다(타입을 건드리지 않은 `element.delete` + `history.undo` 만으로, main 에서도 같다. `dbg_imp2-run.sh`·`dbg_imp3.py`). 외래 부속 복원(`restore_attachments`)이 덮개 관계를 되살릴 때 대상이 빈 관계를 만드는 것으로 보인다. 새 프로젝트(저작 모델)에서는 일어나지 않는다. 별도 PR 거리다.
+2. 표현 지도를 다시 만들 때 옮겨 거는 것은 `IfcMappedItem.MappingSource` 뿐이다(식별자 Body·FootPrint). 가져온 파일의 타입이 이 두 식별자 말고 다른 식별자의 지도를 갖고 있으면 그 지도의 매핑 항목은 다시 만들어지는 인스턴스 투영에 맡긴다(타입 표현이 달라지면 인스턴스 명세도 달라지므로 같은 flush 에서 다시 투영된다).
+3. 154.8 의 ①(전역 입력이 바뀌면 표시된 노드를 한 번 훑는 비용)·②(첫 flush 350초·IFC 의미 해시 55초·두 번째 내보내기 28초)와 153.9 의 ③ 접합 방식·⑤ 124.5 본문·⑦ 외래 관계 승격·⑨ 기본 규칙의 id 의존은 그대로 남는다.
+
+### 155.9 다음 PR 제안(단계)
+(새) 가져온 프로젝트의 호스트 벽 삭제 되돌리기 뒤 빈 `IfcRelCoversBldgElements`(155.8 ①) · ③ 접합 방식(벽 윤곽 일반화가 선행) · ⑤ 124.5 본문 · ⑦ 외래 관계의 승격 · ⑨ 기본 규칙의 id 의존 · 첫 flush(요소 전체 투영 350초)·IFC 의미 해시(55초) 단축.
+
+### 155.10 고친 기존 시험·기준값과 근거
+- **기준값(IFC 해시 골든·C-4 코퍼스·s10 `expected.json`·parity 예시)은 한 글자도 바꾸지 않았다.** 사전에 관련 시험 201개 파일을 먼저 돌렸고(`pre-tests.txt`: exit 0) 통과 그대로 run-all 을 돌렸다.
+- 시험 코드 하나를 고쳤다: `tests/test_w2_flush_spec_incremental.py::gen_ops`(#170 의 무작위 편집 열)의 `fam` 갈래에서 `family.set_type`(type_values)을 뺀 자리에 다시 넣었다. 근거: 154.5 가 "main 에서도 라이브와 새로 연 엔진의 IFC 가 갈라진다"는 이유로 뺀 것이고(기준값이 아니라 그 불일치를 피하려는 시험 입력), 이번 PR 이 그 불일치를 고쳤다. 줄 단위: `+ if rng.random() < 0.5: ops.append(("family.set_type", {...}))` 한 갈래(주석 한 줄 교체). 이 열의 5시드 비교(증분 = 쌍둥이 = 새로 연 엔진)는 그대로 통과한다.
+
+### 155.11 검증(run-all: 코드 커밋 `82b54ad`)
+| 항목 | 결과 |
+|---|---|
+| 전체 시험(`slow` 제외) | `tests exit 0` |
+| `tests/test_slow.py` | `slow exit 0` |
+| `tools/parity.py` | `parity exit 0`, `"mismatches": []`, `"pass": true`(레지스트리 448 그대로) |
+| `tools/parity_g.py` | `parity_g exit 0` |
+| 기준 도면 183 파일 비교 | `diff exit 0`, `files: 183`(main 과 바이트 같음) |
+| 로컬 Revit 표본·외래 도면(`foreign-local`) | `foreign-local exit 0` |
+| s10 헤드리스 | `s10 exit 0` |
+
+- run-all 은 코드 커밋 `82b54ad`(2026-12-19 07:23)에서 07:23 에 시작해 11:22 `ALLDONE` 으로 끝났다(1회, 재시도·무효 실행 없음). 로그 mtime 은 모두 코드 커밋 이후이고 도는 동안 작업 트리를 고치지 않았다. origin/main 은 `5cdeb20` 그대로다(병합 커밋 불필요).
+- 사전(코드 커밋 전): 관련 시험 201개 파일 `exit 0`(`pre-tests.txt`; 신규 시험·`tests/test_data_w1e.py`·`test_review3.py`·레지스트리 개수 시험·T0·열기·실·면적 평면·모델 선·위상·옵션·VG·IFC 내보내기 시험 포함, `flush_ifc`·`ifc_hash`·`ftype`·`finst`·`DefinesByType`·`RepresentationMap`·`MappedItem`·`catalog`·`family.` 등을 쓰는 시험을 grep 으로 넓게 찾아 포함), `cmp-compat` 98줄·`cmp-spec` 3시드 main 과 같음(`pre-cmp.txt`), `cmp-fresh`(155.7), `tools/parity.py`(`"mismatches": []`, `"pass": true`)·기준 도면 183 파일(`diff exit 0`, `files: 183`). 새 시험은 main 에서 실패한다(`main-fail.txt`: 최소 재현 5건·시나리오·무작위 8시드·가져온 프로젝트·내보내기).
+- IFC4·IFC2X3 외부 검증(`ifcopenshell.validate` express 규칙) 오류 0·왕복 해시는 새 시험 5번이 타입을 바꾼 프로젝트로 고정하고, 라이브 IFC 의 IFC4 express 위반 0 은 시험 1·2·3·4 가 매 단계 확인한다.
+
+### 155.12 bench
+**도면 경로 파일(`drawing.py`·`annot.py`·`scene.py`·`queries.py`·`kinds.py`)·`commands.py`·`engine.py`·`graph.py` 를 바꾸지 않아 도면 6뷰·외래 혼합 도면·`model.check` bench 는 생략한다**(`bench-skip-names.txt`; 기준 도면 183 파일이 main 과 바이트 같다). **대신 이 PR 이 바꾼 경로(패밀리 투영)와 #170 의 5만 합성·외래 혼합 IFC bench 를 쟀다**: main `5cdeb20`(`base/`)과 브랜치를 번갈아 각 3회·새 프로세스, 쌍의 순서는 회차마다 맞바뀌었고(`bench/order-family.txt`·`order-ifc.txt`: 1·3회차 main 먼저, 2회차 브랜치 먼저; 시작 전 `order-plan-*.txt` 로 확인), main `base/` 와 작업 트리를 둘 다 `compileall` 한 뒤(`compileall.log`) 시작 전 DoBIM python 0개(`python-before-bench.txt`; 그 밖의 python 20개는 이 기계에 상주하는 도구 서버로 시작 전부터 있었고 DoBIM·pytest·parity 가 아니다)에서 쟀다. 원본 `bench/raw-family.txt`·`raw-ifc.txt`, 요약 `results-family.txt`·`results-ifc.txt`(끝 `DONE`).
+
+**패밀리 투영**(`bench_family.py`, 합성: 벽 300·창 1,200(타입 8)·기둥 1,200(타입 10), 타입 18·인스턴스 2,400):
+| 항목(초) | main 중앙값 | 브랜치 중앙값 | 회차별 main / 브랜치 |
+|---|---|---|---|
+| 프로젝트 열기 | 0.258 | 0.255 (-1.2%) | 0.259·0.258·0.257 / 0.255·0.264·0.251 |
+| 첫 flush(요소 전체 투영) | 13.98 | 13.86 (-0.9%) | 14.06·13.98·13.98 / 13.78·13.86·14.11 |
+| 창 하나 `set_type` 뒤 flush | 0.0081 | 0.0091 (+12.3%, +1.0 ms) | 0.0081·0.0081·0.0082 / 0.0091·0.0090·0.0096 |
+| 유형 이름 변경(인스턴스 151개가 쓰는 유형) 뒤 flush | 0.0326 | 0.0316 (-3.1%) | 0.0326·0.0332·0.0325 / 0.0302·0.0316·0.0320 |
+| 유형 값 편집(`family.type.set`, 인스턴스 151개 다시 투영) 뒤 flush | 0.7244 | 0.7352 (+1.5%) | 0.7244·0.7191·0.7300 / 0.7274·0.7407·0.7352 |
+| 인스턴스 하나 `family.place` 뒤 flush | 0.0098 | 0.0095 (-3.1%) | 0.0098·0.0099·0.0094 / 0.0095·0.0097·0.0095 |
+| IFC 의미 해시 | 2.926 | 2.918 (-0.3%) | |
+| 마지막 라이브 해시 = 새로 연 엔진 해시 | **세 회차 모두 False** | **세 회차 모두 True** | |
+- **`set_type` 뒤 flush 의 +1.0 ms 는 고친 일이 비용을 가진 것이다**: main 은 옛 타입의 관계에서 인스턴스를 빼지 않았으므로(그 일을 안 해서 틀렸다) 하지 않던 일 — 옛 타입 관계의 대상 목록(인스턴스 약 150개)을 다시 쓰는 — 을 이제 한다. 절댓값은 8 -> 9 ms 이고 편집 한 번당 한 번이다. 회차 편차는 main 1.2%·브랜치 6.6% 로 튄 값이 없어 재측정하지 않았다. 나머지 항목은 ±3% 이내(유형 이름 변경은 지도를 다시 만들지 않아 -3.1%, 값 편집은 인스턴스 151개 투영이 대부분이라 +1.5%).
+- 처음 시도(`raw-family-invalid.txt`)는 측정 스크립트가 유형 값 편집에 이미 있는 값을 줘 CONSTRAINT 로 멈춘 무효 실행이라 보존만 하고(`results-family-invalid.txt`) 스크립트를 고쳐 처음부터 다시 쟀다. 두 번째 시도(`raw-family-v1-tie.txt`, 보관)는 가장 큰 유형을 동수일 때 프로세스마다 다르게 골라 해시 비교가 흔들려 `sorted` 로 고정하고 다시 쟀다. 결과 표는 세 번째(고친 스크립트) 실행이다. 시간 값은 첫 두 실행과 같은 크기였다(`results-family-v1-tie.txt`).
+
+**5만 합성·외래 혼합 IFC**(`bench_ifc.py`, #170 과 같은 방법):
+| 5만 합성(초) | main 중앙값 | 브랜치 중앙값 | 회차별 main / 브랜치 |
+|---|---|---|---|
+| 프로젝트 열기 | 1.396 | 1.433 (+2.7%) | 1.396·1.420·1.387 / 1.407·1.433·1.544 |
+| `ifc.export` 첫 호출(투영 전체 + 쓰기) | 349.96 | 347.64 (-0.7%) | 341.5·365.3·350.0 / 342.1·379.5·347.6 |
+| `ifc.export` 두 번째(쓰기만) | 27.50 | 27.74 (+0.9%) | 27.5·28.5·27.0 / 27.7·27.9·26.8 |
+| IFC 의미 해시 | 56.01 | 54.36 (-3.0%) | 53.6·56.0·63.8 / 54.4·54.6·52.9 |
+| 벽 하나 고친 뒤 flush | 0.0014 | 0.0015 (+7.1%, 0.1 ms 단위) | 0.0014·0.0014·0.0023 / 0.0014·0.0015·0.0015 |
+| 조인 벽 하나 이동 뒤 flush / 문 편집 뒤 flush | 0.0016 / 0.0020 | 0.0016 / 0.0020 (0%) | |
+| 조인 벽 200개 이동 뒤 flush | 0.634 | 0.643 (+1.5%) | 0.627·0.634·0.873 / 0.639·0.643·0.659 |
+| IFC 파일 크기(바이트)·관계 줄 | 98,067,166·10,240 | 같다 | |
+| IFC 의미 해시 값 | `fc6df95e...` | `fc6df95e...`(같다) | |
+
+| 외래 혼합(초) | main 중앙값 | 브랜치 중앙값 |
+|---|---|---|
+| 프로젝트 열기 | 8.232 | 7.917 (-3.8%) |
+| `ifc.export` 첫 호출 / 두 번째 | 29.09 / 26.94 | 29.23 (+0.5%) / 26.99 (+0.2%) |
+| IFC 의미 해시 | 51.38 | 51.40 (+0.0%) |
+| 벽 하나 고친 뒤 flush / 조인 벽 이동 / 문 편집 / 벽 200개 이동 | 0.0014 / 0.0016 / 0.0019 / 0.632 | 0.0014 / 0.0015 / 0.0019 / 0.632 |
+| IFC 파일 크기·관계 줄·의미 해시 | 96,200,037·2,560·`33d77f5d...` | 같다 |
+- **다른 항목은 +10% 이내**이고 출력(파일 바이트 수·관계 줄 수·의미 해시 값)은 main 과 같다. 5만 요소 IFC 내보내기는 main 도 30초를 넘는 작업이라 상대 비교다. "벽 하나 고친 뒤 flush +7.1%" 는 0.0014 -> 0.0015 초(시계 단위 0.1 ms)이고 같은 열의 main 에 0.0023 의 튄 값이 있다(main 의 3회차 편차 64%): 절대 0.1 ms 라 노이즈다. 1차 결과를 그대로 썼다(재측정 없음).
+
+### 155.13 수동 확인
+- 변이 시험은 하지 않았다(코드 커밋 뒤 코드를 바꾸지 않는다). 대신 새 시험 파일을 main(`base/`)에 복사해 돌렸을 때 위 시험이 실패함(`main-fail.txt`)이 "수정을 되돌리면 실패한다"는 증거다.
+- `chk_imp_diff.py`: `cmp-fresh` 가져온 프로젝트 24 시나리오 x 104 단계 중 main 과 브랜치의 새로 연 엔진 출력이 다른 단계는 24개이고 **모두** main 쪽 IFC4 위반 수가 1 이상·브랜치 0 이다(나머지 80단계는 같다). 새 프로젝트 104단계는 전부 같고 main 쪽 위반도 0 이다.
+- 수동 도구(모두 산출 폴더): `repro1.py`(최소 재현 + 엔티티 비교, `repro-main.txt`·`repro-w2cr.txt`), `survey.py`(같은 부류 명령 훑기, `survey-main*.txt`·`survey-w2cr*.txt`), `cmp-fresh.py`(새로 연 엔진 출력 비교), `bisect2.py`(무작위 열의 첫 갈라짐), `dbg_imp*.py`(가져온 프로젝트 조사), `bench_family*.py`.
+- 가져온 프로젝트에서의 첫 수정은 가져온 뒤 지워진 타입의 낡은 관계 때문에 열기 경로에서 `RuntimeError: Instance not found` 를 냈다(`survey-w2cr-imported` 첫 시도): `_untype` 가 이미 사라진 관계를 견디게 고쳤다(155.4).
+
+### 155.14 참고한 외부 자료
+- IFC4 스키마의 `IfcObject.IsTypedBy : SET [0:1] OF IfcRelDefinesByType`(ifcopenshell 에 들어 있는 스키마 정의를 `ifcopenshell.validate` 가 읽는다). 새 외부 의존성 없음.

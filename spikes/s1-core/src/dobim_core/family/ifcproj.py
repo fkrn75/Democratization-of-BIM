@@ -23,6 +23,7 @@ import ifcopenshell.api.root as api_root
 import ifcopenshell.util.element as ue
 
 from dobim_core.family import spec as FS
+from dobim_core.family.evaluate import digest as ev_digest
 
 _ZERO = [0.0, 0.0, 0.0]
 
@@ -252,17 +253,30 @@ def project_type(model, eid: str, spec: dict) -> None:
     if has_attr(t, "PredefinedType"):
         t.PredefinedType = spec["predefined"]
     _apply_attrs(t, spec["attrs"])
-    # 표현 지도는 통째로 다시 만든다. 타입 내용이 바뀌면 인스턴스 스펙도 같이 바뀌어(타입 행에 의존) 같은 flush 에서 다시 투영된다
-    _clear_type_maps(model, t)
-    body = body_representation(model, spec["body"])
-    plan = plan_representation(model, spec["plan"])
-    maps = []
-    for rep in (body, plan):
-        if rep is not None:
-            origin = f.createIfcAxis2Placement3D(f.createIfcCartesianPoint(list(_ZERO)), None, None)
-            maps.append(f.createIfcRepresentationMap(origin, rep))
-    t.RepresentationMaps = maps or None
-    model.type_maps[eid] = True
+    # 표현 지도: 몸체·평면 표현이 지난 투영과 같으면 그대로 둔다. 이름·속성만 바뀐 타입(family.type.rename)의 인스턴스 명세는 그대로라 다시 투영되지 않는데
+    # (타입 행을 읽지만 값이 같으면 조기 차단), 지도를 다시 만들면 인스턴스의 매핑 항목이 지워진 지도를 가리키게 된다(파일을 새로 열면 안 생기는 불일치).
+    # 표현이 달라지면 인스턴스 명세(body·same_body)도 같이 달라져 같은 flush 에서 다시 투영된다. 열기 직후·가져온 타입(키를 모름)은 지도를 다시 만들되,
+    # 옛 지도를 가리키던 인스턴스의 매핑 항목은 같은 식별자(Body·FootPrint)의 새 지도로 옮겨 건다(인스턴스가 다시 투영되지 않아도 끊기지 않는다)
+    key = ev_digest([spec["body"], spec["plan"]])
+    if model.type_maps.get(eid) != key or not t.RepresentationMaps and (spec["body"] or spec["plan"]):
+        users = []   # (옛 지도를 가리키는 매핑 항목, 표현 식별자)
+        for m in t.RepresentationMaps or ():
+            ident = m.MappedRepresentation.RepresentationIdentifier
+            users += [(it, ident) for it in f.get_inverse(m) if it.is_a("IfcMappedItem") and it.MappingSource == m]
+        _clear_type_maps(model, t)
+        body = body_representation(model, spec["body"])
+        plan = plan_representation(model, spec["plan"])
+        maps = []
+        for rep in (body, plan):
+            if rep is not None:
+                origin = f.createIfcAxis2Placement3D(f.createIfcCartesianPoint(list(_ZERO)), None, None)
+                maps.append(f.createIfcRepresentationMap(origin, rep))
+        t.RepresentationMaps = maps or None
+        model.type_maps[eid] = key
+        by_ident = {m.MappedRepresentation.RepresentationIdentifier: m for m in maps}
+        for it, ident in users:
+            if ident in by_ident:
+                it.MappingSource = by_ident[ident]
     _project_panels(model, eid, t, spec.get("panels") or ())
     gc_plan_context(model)
 
@@ -308,6 +322,11 @@ def _type_rel(model, type_eid: str, inst_eid: str):
     f = model.f
     t = model.ents[type_eid]
     e = model.ents[inst_eid]
+    prev = model.type_of.get(inst_eid)
+    if prev is not None and prev != type_eid:
+        # 타입을 바꾼 인스턴스(family.set_type·family.type.delete 의 바꿔 끼우기): 옛 타입의 관계에서 먼저 뺀다. 안 빼면 한 제품이 IfcRelDefinesByType 두 개에 들어
+        # (제품의 타입은 하나다) 파일을 새로 열 때 만들어지는 IFC 와 갈라진다. 옛 타입의 관계가 비면 지운다(_untype)
+        _untype(model, inst_eid)
     rel = model.typerels.get(type_eid)
     if rel is None:
         # GlobalId 는 이미 정해진 값(가져온 파일의 것)을 유지하고, 없으면 타입 id 에서 결정적으로 파생한다(무작위면 같은 프로젝트를 다른 세션에서
@@ -336,12 +355,15 @@ def _untype(model, inst_eid: str) -> None:
     e = model.ents[inst_eid]
     if rel is None:
         return
-    rest = [x for x in rel.RelatedObjects if x != e]
-    if rest:
-        rel.RelatedObjects = rest
-    else:
+    try:
+        rest = [x for x in rel.RelatedObjects if x != e]
+        if rest:
+            rel.RelatedObjects = rest
+            return
         model.f.remove(rel)
-        model.typerels.pop(tid, None)
+    except RuntimeError:
+        pass   # 관계가 이미 없어졌다: 가져온 뒤 지워진 타입은 파일을 열 때 관계와 함께 치워진다(prune). 장부의 낡은 관계만 버린다
+    model.typerels.pop(tid, None)
 
 
 def unproject_inst(model, eid: str) -> None:

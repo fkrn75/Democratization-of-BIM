@@ -725,7 +725,7 @@ class IfcModel:
         self.defer_rels = False
         self._pend_contain: dict[str, list] = {}   # 층 id -> 담을 요소들
         self._pend_type: dict[str, list] = {}      # 타입 id -> 타입 관계에 더할 인스턴스들
-        self.type_maps: dict[str, bool] = {}
+        self.type_maps: dict[str, Any] = {}   # 타입 id -> 지금 붙은 표현 지도의 키(몸체·평면 표현의 해시. 가져온 타입은 True = 키를 모른다). 같은 키면 지도를 다시 만들지 않는다
         self.plan_ctx: Any = None
         self._axis: Any = None                  # 'Axis' 하위 문맥(곡선 벽 W2 ARC-04 이 처음 쓸 때 찾거나 만든다)
         # 복원까지 실패해 IFC 쪽이 로그와 어긋났을 수 있으면 그 이유가 들어간다. 엔진이 이 표시를 보고 로그에서
