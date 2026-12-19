@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import hashlib
 import json
 import math
@@ -574,6 +575,58 @@ def _is_core_rel(r) -> bool:
     return False
 
 
+@functools.lru_cache(maxsize=None)
+def _attr_optional(schema: str, cls: str, name: str) -> bool:
+    """IFC 스키마에서 클래스의 속성이 선택 속성인가(모르면 선택으로 본다: 관계를 지우지 않는다)."""
+    try:
+        for a in ifcopenshell.ifcopenshell_wrapper.schema_by_name(schema).declaration_by_name(cls).as_entity().all_attributes():
+            if a.name() == name:
+                return bool(a.optional())
+    except Exception:   # noqa: BLE001  (스키마에 없는 클래스 등)
+        pass
+    return True
+
+
+@functools.lru_cache(maxsize=None)
+def _single_attrs(schema: str, cls: str) -> tuple:
+    """클래스의 집합이 아닌 속성 이름들(관계의 Relating* 같은 단일 참조 속성이 여기 든다)."""
+    try:
+        return tuple(a.name() for a in ifcopenshell.ifcopenshell_wrapper.schema_by_name(schema).declaration_by_name(cls).as_entity().all_attributes()
+                     if not isinstance(a.type_of_attribute(), ifcopenshell.ifcopenshell_wrapper.aggregation_type))
+    except Exception:   # noqa: BLE001  (스키마에 없는 클래스 등)
+        return ()
+
+
+def _named_profiles(e) -> list:
+    """제품 몸체의 돌출·스윕 솔리드가 쓰는 이름 있는 프로필 정의(IfcProfileDef.ProfileName 이 있는 것)의 엔티티 번호들(불리언 결과는 피연산자를 따라간다).
+    ifcopenshell 의 remove_representation 은 이름 있는 프로필을 '프로필 라이브러리'로 보고 지우지 않는다(should_keep_named_profiles). 보의 몸체 프로필은
+    단면 표기를 이름으로 가진다(예: R-400x700): 보를 지우면 아무도 안 쓰는 프로필과 그 배치(엔티티 4개)가 고아로 남는다."""
+    rep = getattr(e, "Representation", None)
+    if rep is None:
+        return []
+    out: list = []
+    stack = [it for r in (rep.Representations or ()) for it in (r.Items or ())]
+    while stack:
+        it = stack.pop()
+        if it.is_a("IfcSweptAreaSolid"):
+            pr = it.SweptArea
+            if pr is not None and pr.ProfileName:
+                out.append(pr.id())
+        elif it.is_a("IfcBooleanResult"):
+            stack.extend(x for x in (it.FirstOperand, it.SecondOperand) if x is not None)
+    return out
+
+
+def _part_rel(r, own_parts: set) -> bool:
+    """호스트 요소와 투영 소유 부속(own_parts: IFC 엔티티 번호들)을 잇는 관계인가: 벽 스윕(IfcCovering)을 벽에 다는 IfcRelCoversBldgElements.
+    이런 관계는 투영이 소유한다(부속·관계 모두 요소의 명세에서 다시 만든다, GlobalId = part_guid). 외래 부속으로 떠 두면 요소를 지울 때 부속이 먼저 사라져
+    되돌릴 때 대상이 없는 빈 관계(RelatedCoverings 가 비어 IFC 규칙 위반)가 되살아나고, 투영이 같은 GlobalId 의 관계를 하나 더 만든다."""
+    if not own_parts or not r.is_a("IfcRelCoversBldgElements"):
+        return False
+    cov = r.RelatedCoverings or ()
+    return bool(cov) and all(c.id() in own_parts for c in cov)
+
+
 def _tree(f, v, me, top=False):
     """속성 값을 JSON 트리로. me = 지우는 요소({"self"}), 다른 제품은 {"p": GlobalId}, 다른 요소도 쓰는 루트 객체는 {"g": GlobalId} 참조,
     다른 곳에서 쓰는 비루트 객체는 "s" 표시를 단 채 펼친다(복원 때 같은 내용의 기존 객체를 쓴다). top=True 는 이 객체를 반드시 펼친다."""
@@ -861,18 +914,45 @@ class IfcModel:
             t = self._types_by_gid.pop(g, None)
             if t is not None:
                 self._remove_product(t)
+        # 인스턴스를 모두 지워 대상이 빈 타입 관계는 위에서 파일에서도 지워졌다: 장부(typerels)에서도 뺀다. 안 빼면 이 타입의 새 인스턴스가 사라진 관계에 이어져
+        # 인스턴스의 역참조가 지워진 엔티티를 가리키는 IFC 가 된다(GlobalId 는 _typerel_gid 에 남아 새 관계가 같은 값을 쓴다)
+        for tid, rel in list(self.typerels.items()):
+            try:
+                self.f.by_id(rel.id())
+            except RuntimeError:
+                self.typerels.pop(tid, None)
 
     def _remove_product(self, e) -> None:
-        """제품을 지우고, 그 때문에 대상이 비게 된 외래 관계(분류·문서·그룹 등)도 지운다(빈 관계는 IFC 로 유효하지 않다)."""
+        """제품을 지우고, 그 때문에 대상이 비게 된 외래 관계(분류·문서·그룹 등)도 지운다(빈 관계는 IFC 로 유효하지 않다).
+        제품이 관계의 필수 단일 속성(예: IfcRelCoversBldgElements.RelatingBuildingElement)이었다면 관계도 쓸모없어지므로 지운다:
+        ifcopenshell 의 remove_product 는 덮개 관계처럼 모르는 관계에는 그 속성을 비운 채(IFC4 `Attribute not optional` 위반) 남긴다.
+        지우는 요소의 관계는 지우기 전 스냅숏(capture_attachments)이 떠 두므로 되돌리면 그대로 되살아난다."""
         f = self.f
-        rels = [r.id() for r in f.get_inverse(e) if r.is_a("IfcRelationship") and not _is_core_rel(r)] if self.base_mode else []
+        rels = []   # (관계 엔티티 번호, 지우는 제품을 가리키던 단일 속성 이름들)
+        if self.base_mode:
+            for r in f.get_inverse(e):
+                if r.is_a("IfcRelationship") and not _is_core_rel(r):
+                    rels.append((r.id(), [k for k in _single_attrs(f.schema_identifier, r.is_a()) if getattr(r, k) == e]))   # 집합 속성은 읽지 않는다(대상이 수만 개인 관계도 있다)
+        named = _named_profiles(e)
         api_root.remove_product(f, product=e)
-        for i in rels:
+        for i in named:   # 이름 있는 프로필은 ifcopenshell 이 프로필 라이브러리로 보고 남긴다: 이 요소만 쓰던 것이면 고아로 남지 않게 치운다(새로 연 엔진에는 없다)
+            try:
+                pr = f.by_id(i)
+            except RuntimeError:
+                continue
+            if not f.get_inverse(pr):
+                pos = getattr(pr, "Position", None)
+                f.remove(pr)
+                if pos is not None and not f.get_inverse(pos):
+                    ue.remove_deep2(f, pos)
+        for i, held in rels:
             try:
                 r = f.by_id(i)
             except RuntimeError:
                 continue
-            if any(isinstance(v, tuple) and not v and k.startswith("Related") for k, v in r.get_info(recursive=False).items()):
+            info = r.get_info(recursive=False)
+            if (any(isinstance(v, tuple) and not v and k.startswith("Related") for k, v in info.items())
+                    or any(info.get(k) is None and not _attr_optional(f.schema_identifier, r.is_a(), k) for k in held)):
                 ue.remove_deep2(f, r)
 
     # ------------------------------------------------------------ 저수준 도우미
@@ -1104,8 +1184,10 @@ class IfcModel:
         kind = self.kinds.get(eid)
         # 패밀리 인스턴스의 타입 지정 관계와 패밀리 타입 자신의 지정 관계(인스턴스를 모은 것)는 투영 소유다
         own_type_rel = self.typerels.get(self.type_of.get(eid)) if kind == "finst" else self.typerels.get(eid) if kind == "ftype" else None
+        own_parts = {p.id() for p in (self.parts.get(eid) or {}).values()}   # 투영 소유 부속(벽 스윕 덮개 등): 요소를 지울 때 부속과 그 관계가 먼저 사라지고 되돌리면 투영이 다시 만든다
         rels = [_tree(f, r, e, top=True) for r in f.get_inverse(e)
-                if r.is_a("IfcRelationship") and not _is_core_rel(r) and (own_type_rel is None or r.id() != own_type_rel.id())]
+                if r.is_a("IfcRelationship") and not _is_core_rel(r) and (own_type_rel is None or r.id() != own_type_rel.id())
+                and not _part_rel(r, own_parts)]
         out: dict = {}
         if rels:
             out["rels"] = sorted(rels, key=lambda t: json.dumps(t, sort_keys=True))
@@ -1118,8 +1200,11 @@ class IfcModel:
         if styles:
             out["styles"] = styles
         op = self.openings.get(eid)
-        if op is not None and op.GlobalId != opening_guid(eid):
-            out["opening_gid"] = op.GlobalId
+        # 되돌리기로 막 되살아나 아직 투영하지 않은 문·창은 개구부 엔티티가 없고 이어받을 GlobalId(_opening_gid)만 있다: 그것을 다시 떠 둔다
+        # (안 그러면 투영 전에 다시 지우고 되돌릴 때 파일에 있던 개구부 GlobalId 를 잃어 새로 열기와 갈라진다)
+        gid = op.GlobalId if op is not None else self._opening_gid.get(eid)
+        if gid is not None and gid != opening_guid(eid):
+            out["opening_gid"] = gid
         return out or None
 
     def restore_attachments(self, eid: str, blob: dict) -> None:
@@ -3035,9 +3120,13 @@ class IfcModel:
         if part.is_a("IfcOpeningElement"):
             api_feature.remove_feature(self.f, feature=part)
         else:
-            if part.is_a("IfcCovering"):   # 벽 스윕(W2 서른한 번째 PR): 호스트에 잇는 관계를 먼저 지운다(빈 관계가 남지 않게)
+            if part.is_a("IfcCovering"):   # 벽 스윕(W2 서른한 번째 PR): 호스트에 잇는 관계에서 먼저 뺀다(빈 관계가 남지 않게). 다른 도구가 같은 관계에 더한 마감재가 있으면 관계는 그것만 이어 둔다
                 for r in list(getattr(part, "CoversElements", None) or ()):
-                    self.f.remove(r)
+                    rest = [c for c in (r.RelatedCoverings or ()) if c != part]
+                    if rest:
+                        r.RelatedCoverings = rest
+                    else:
+                        self.f.remove(r)
             self._remove_product(part)
 
     def _sync_parts(self, eid: str, wanted: dict) -> None:
@@ -3066,7 +3155,15 @@ class IfcModel:
                 if w["rel"] == "void":
                     api_feature.add_feature(f, feature=part, element=have[w["on"]] if "on" in w else host)
                 elif w["rel"] == "cover":   # 벽 스윕(W2 서른한 번째 PR): 마감재(IfcCovering)를 호스트 벽에 IfcRelCoversBldgElements 로 잇는다(GlobalId = part_guid(벽, 이름표 + ":rel"))
-                    f.create_entity("IfcRelCoversBldgElements", GlobalId=part_guid(eid, label + ":rel"), RelatingBuildingElement=host, RelatedCoverings=[part])
+                    rid = part_guid(eid, label + ":rel")
+                    try:   # 같은 GlobalId 의 관계가 이미 있으면(다른 도구가 같은 관계에 마감재를 더해 두었다가 되살아난 것) 거기에 잇는다: GlobalId 가 겹치지 않게
+                        rel = f.by_guid(rid)
+                    except RuntimeError:
+                        rel = None
+                    if rel is not None and rel.is_a("IfcRelCoversBldgElements") and rel.RelatingBuildingElement == host:
+                        rel.RelatedCoverings = list(rel.RelatedCoverings or ()) + [part]
+                    else:
+                        f.create_entity("IfcRelCoversBldgElements", GlobalId=rid, RelatingBuildingElement=host, RelatedCoverings=[part])
                 else:
                     api_aggregate.assign_object(f, products=[part], relating_object=host)
             part.Name = w["name"]
