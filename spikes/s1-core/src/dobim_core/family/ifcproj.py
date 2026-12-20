@@ -196,9 +196,13 @@ def plan_representation(model, prims: list[dict]):
 
 # ---------------------------------------------------------------- 정리
 def _drop_rep_deep(model, rep) -> None:
-    """표현 하나를 지운다. 매핑 항목은 표현 지도(타입 소유)를 건드리지 않고 항목과 변환만 지운다."""
+    """표현 하나를 지운다. 매핑 항목은 표현 지도(타입 소유)를 건드리지 않고 항목과 변환만 지운다.
+    표현을 먼저 지운 뒤 항목을 치운다: remove_deep2 는 시작 요소에 역참조가 있으면(표현이 아직 항목을 가리키면) 아무것도 지우지 않으므로,
+    항목을 먼저 치우려 하면 개별 형상(몸체 솔리드·평면 기호 곡선 묶음과 그 하위)이 고아로 남는다(새로 연 엔진에는 없다)."""
     f = model.f
-    for item in list(rep.Items or []):
+    items = list(rep.Items or [])
+    f.remove(rep)
+    for item in items:
         if item.is_a("IfcMappedItem"):
             tgt = item.MappingTarget
             f.remove(item)
@@ -206,7 +210,6 @@ def _drop_rep_deep(model, rep) -> None:
                 ue.remove_deep2(f, tgt)
         else:
             ue.remove_deep2(f, item)
-    f.remove(rep)
 
 
 def _drop_product_rep(model, e) -> None:
@@ -300,9 +303,12 @@ def _clear_type_maps(model, t) -> None:
     f = model.f
     for m in list(t.RepresentationMaps or []):
         rep = m.MappedRepresentation
+        origin = m.MappingOrigin   # 표현 지도가 소유한 원점 배치: 지도만 지우면 고아로 남는다
         t.RepresentationMaps = [x for x in t.RepresentationMaps if x != m] or None
         f.remove(m)
         _drop_rep_deep(model, rep)
+        if origin is not None:
+            ue.remove_deep2(f, origin)
 
 
 def unproject_type(model, eid: str) -> None:

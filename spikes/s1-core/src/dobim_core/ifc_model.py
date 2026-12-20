@@ -781,6 +781,7 @@ class IfcModel:
         self.type_maps: dict[str, Any] = {}   # 타입 id -> 지금 붙은 표현 지도의 키(몸체·평면 표현의 해시. 가져온 타입은 True = 키를 모른다). 같은 키면 지도를 다시 만들지 않는다
         self.plan_ctx: Any = None
         self._axis: Any = None                  # 'Axis' 하위 문맥(곡선 벽 W2 ARC-04 이 처음 쓸 때 찾거나 만든다)
+        self._axis_own = False                  # 위 문맥을 이 쪽이 만들었는가(만든 것만 쓰는 표현이 없어지면 지운다)
         # 복원까지 실패해 IFC 쪽이 로그와 어긋났을 수 있으면 그 이유가 들어간다. 엔진이 이 표시를 보고 로그에서
         # 투영을 다시 만든다(만들지 못하면 쓰기를 거부한다). 예외를 삼키고 넘어가는 일은 없어야 한다.
         self.tainted: str | None = None
@@ -892,6 +893,12 @@ class IfcModel:
             if e.is_a("IfcOpeningElement"):
                 api_feature.remove_feature(self.f, feature=e)
             else:
+                for rel in list(getattr(e, "HasOpenings", None) or ()):   # 지워진 호스트 벽에 뚫렸던 개구부는 remove_product 가 함께 지운다: 아직 있는 문·창이 쥔 개구부(self.openings)에서
+                    op = rel.RelatedOpeningElement.id()                    # 먼저 뺀다(remove_identity 와 같다). 안 빼면 분할로 다른 벽에 옮겨진 문을 투영할 때 이미 없는 개구부를 또 지우려다 터진다
+                    for d, o in list(self.openings.items()):
+                        if o.id() == op:
+                            self._unproject_door(d)
+                            self.base_ents.discard(d)
                 m = ue.get_material(e, should_inherit=False)
                 if our_usage(m):
                     lsets.append(usage_set(m))
@@ -973,10 +980,15 @@ class IfcModel:
             e.ObjectPlacement = f.createIfcLocalPlacement(rel_to, axis)
             return
         old = pl.RelativePlacement
+        prev = pl.PlacementRelTo
         pl.PlacementRelTo = rel_to
         pl.RelativePlacement = axis
         if old is not None:
             ue.remove_deep2(f, old)
+        if prev is not None and prev != rel_to and not f.get_total_inverses(prev):
+            # 호스트를 옮겨 탄 요소(분할로 다른 벽에 옮겨진 문 등): 옛 호스트가 이미 지워졌다면(remove_product 는 다른 배치가 가리키는 배치를 남긴다)
+            # 그 배치를 이제 아무도 가리키지 않으니 치운다. 안 치우면 라이브에만 고아 배치가 남는다(새로 연 엔진에는 없다)
+            ue.remove_deep2(f, prev)
 
     def _solid(self, pts, depth, z0=0.0):
         f = self.f
@@ -1159,6 +1171,8 @@ class IfcModel:
         cur_mat = ue.get_material(e, should_inherit=False)
         lset = usage_set(cur_mat) if our_usage(cur_mat) else None
         self._remove_product(e)   # 실패하면 ents 가 그대로라 상태가 설명 가능하다(순서: 지운 뒤에 목록에서 뺀다)
+        if self._axis is not None:   # 마지막 곡선 벽을 지웠으면 그 축 문맥도 치운다
+            self._gc_axis_ctx()
         if self._wc_idx:   # 벽 조인 연결(W2 아흔두 번째 PR)은 remove_product 가 함께 지웠다: 상태에서도 뺀다(되돌려 벽이 돌아오면 다음 투영이 다시 만든다)
             self._wc_forget(eid)
         if lset is not None:   # 요소와 함께 사라진 코어 층 구성(고아)을 치운다: 재료 목록이 상태의 함수여야 한다
@@ -2694,6 +2708,13 @@ class IfcModel:
             self._sweep_mats[eid] = {k: v for k, v in want.items() if k in have}
         else:
             self._sweep_mats.pop(eid, None)
+        # 스윕 덮개를 지우면(wall.sweep.delete·벽 삭제) 덮개와 함께 재료 지정 관계도 이미 사라져 위 반복이 그 재료를 못 본다: 장부에 있던 재료 이름으로 찾아 치운다
+        # (쓰는 곳이 남아 있으면 _gc_material 이 둔다). 안 치우면 라이브에만 아무도 안 쓰는 IfcMaterial 이 남아 의미 해시가 새로 연 엔진과 달라진다
+        kept = set(self._sweep_mats.get(eid, {}).values())
+        for nm in sorted(set(old.values()) - kept):
+            m = self._mats.get(nm)
+            if m is not None:
+                old_mats.append(m)
         for om in old_mats:
             if om is not None:
                 try:
@@ -2778,11 +2799,21 @@ class IfcModel:
             for c in self.f.by_type("IfcGeometricRepresentationSubContext"):
                 if c.ContextIdentifier == "Axis" and c.ContextType == "Model" and c.TargetView == "GRAPH_VIEW":
                     self._axis = c
+                    self._axis_own = False   # 가져온 파일의 문맥: 이 쪽이 만든 것이 아니라 쓰는 표현이 없어져도 지우지 않는다
                     break
             else:
                 self._axis = api_context.add_context(self.f, context_type="Model", context_identifier="Axis", target_view="GRAPH_VIEW",
                                                      parent=self.body.ParentContext)
+                self._axis_own = True
         return self._axis
+
+    def _gc_axis_ctx(self) -> None:
+        """투영이 만든 'Axis' 하위 문맥은 쓰는 표현(곡선 벽의 축)이 모두 없어지면 지운다(plan_context 와 같다): 곡선 벽을 지운 모델은 처음부터 곡선 벽이 없던
+        모델과 같은 IFC 여야 한다(새로 연 엔진에는 그 문맥이 없다). 가져온 파일에 이미 있던 문맥은 건드리지 않는다."""
+        ctx = self._axis
+        if ctx is not None and self._axis_own and not self.f.get_total_inverses(ctx):
+            self.f.remove(ctx)
+            self._axis, self._axis_own = None, False
 
     def _set_axis(self, product, curve):
         """벽의 축 표현(Axis, Curve2D)을 바꾼다. 몸체 표현은 늘 첫 번째다(_set_body)."""
@@ -2792,10 +2823,11 @@ class IfcModel:
         old = [r for r in reps[1:] if r.RepresentationIdentifier == "Axis"]
         rep = f.createIfcShapeRepresentation(self._axis_ctx(), "Axis", "Curve2D", [curve])
         shape.Representations = [reps[0]] + [r for r in reps[1:] if r not in old] + [rep]
-        for r in old:
-            for it in list(r.Items):
-                ue.remove_deep2(f, it)
+        for r in old:   # 표현을 먼저 지운 뒤 항목을 치운다(항목을 가리키는 표현이 남아 있으면 remove_deep2 는 아무것도 지우지 않아 축 곡선이 고아로 남는다)
+            items = list(r.Items)
             f.remove(r)
+            for it in items:
+                ue.remove_deep2(f, it)
 
     def _cut_body(self, e, cuts, rng):
         """벽 몸체(이미 투영된 돌출 하나)에서 상자들을 뺀다(23단계). 벽 면과 같은 평면에 놓인 상자 면은 FACE_PAD 만큼 벽 밖으로 내밀어
@@ -3659,6 +3691,11 @@ class IfcModel:
                     have[label] = k
         if have:
             self.parts[eid] = have
+            pls = [k.ObjectPlacement for k in have.values()]
+            if all(p is not None and p.is_a("IfcLocalPlacement") and p.RelativePlacement is not None for p in pls):
+                axes = {p.RelativePlacement.id() for p in pls}
+                if len(axes) == 1:   # 투영이 만든 모양: 부속이 배치 축 하나를 함께 쓴다. 새 부속도 그 축을 써야 부속이 더 늘어도 라이브(축 하나)와 새로 연 엔진이 같다
+                    self._cw_axis[eid] = pls[0].RelativePlacement
 
     def _cw_rels(self, eid: str, parts: dict, cat: dict) -> None:
         """집합 관계와 종류별 재료 지정을 parts({이름표: 엔티티})·cat({이름표: 종류})에 맞춘다(대상은 이름표 순서)."""
