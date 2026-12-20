@@ -18,7 +18,6 @@ from typing import Any
 import ifcopenshell
 import ifcopenshell.guid
 import ifcopenshell.api.context as api_context
-import ifcopenshell.api.feature as api_feature
 import ifcopenshell.api.root as api_root
 import ifcopenshell.util.element as ue
 
@@ -441,12 +440,12 @@ def project_inst(model, eid: str, spec: dict) -> None:
         model._opening_gid[eid] = op.GlobalId
         op.Name = spec["name"] + "-opening"
         if at is not None:
-            model._place(op, wall.ObjectPlacement, (at[0], at[1], spec["elevation"]), (at[2], at[3], 0.0))
+            o_org, o_dir = (at[0], at[1], spec["elevation"]), (at[2], at[3], 0.0)
         else:
-            model._place(op, wall.ObjectPlacement, (spec["offset"], 0.0, spec["elevation"]), (1.0, 0.0, 0.0))
+            o_org, o_dir = (spec["offset"], 0.0, spec["elevation"]), (1.0, 0.0, 0.0)
+        model._place(op, wall.ObjectPlacement, o_org, o_dir)
         op.Representation = f.createIfcProductDefinitionShape(None, None, [
             f.createIfcShapeRepresentation(model.body, "Body", "SweptSolid", [_extrude_item(f, item)])])
-        api_feature.add_feature(f, feature=op, element=wall)
-        api_feature.add_filling(f, opening=op, element=e)
+        model.attach_opening(op, wall, e, o_org, o_dir)   # 관계를 잇고 배치 값을 입력 그대로 다시 쓴다(add_feature 의 행렬 왕복 잡음 제거)
         model.openings[eid] = op
     gc_plan_context(model)

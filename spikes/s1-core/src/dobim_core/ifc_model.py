@@ -990,6 +990,26 @@ class IfcModel:
             # 그 배치를 이제 아무도 가리키지 않으니 치운다. 안 치우면 라이브에만 고아 배치가 남는다(새로 연 엔진에는 없다)
             ue.remove_deep2(f, prev)
 
+    def attach_opening(self, op, wall, filled, origin, xdir) -> None:
+        """이미 `_place` 로 배치를 놓은 새 개구부 `op` 를 호스트 `wall` 에 잇고(IfcRelVoidsElement) `filled`(문·창)로 채운 뒤, 배치 값을 입력(origin·xdir)으로 되돌려 놓는다.
+
+        ifcopenshell 의 `feature.add_feature` 는 개구부에 이미 배치가 있으면 그 배치를 4x4 행렬로 왕복 재계산해
+        (`edit_object_placement(matrix=get_local_placement(…))`: 단위 변환·역행렬·방향 재정규화) 새 `IfcLocalPlacement` 로 갈아 끼운다. 이 왕복이 점 좌표·방향
+        비율의 마지막 자리에 잡음(1e-13 안팎)을 넣어, 같은 값을 `_place` 로 제자리 수정한 라이브 엔진과 파일에서 새로 투영한 엔진의 개구부 배치가 비트까지
+        달랐다(호스트 벽이 대각선·곡선·소수 좌표이거나 옮겨진 경우, baseline.md 158절). 그래서 관계를 이은 뒤 갈아 끼워진 배치의 점·방향 값을 입력 값 그대로 다시 쓴다.
+        엔티티를 새로 만들거나 지우지 않고 값만 쓰므로 STEP 번호 배정은 그대로(잡음이 없던 파일의 바이트는 변하지 않는다)이고, 라이브러리가 배치를 갈아 끼우든
+        말든(행렬 왕복을 하든 건너뛰든) 결과 값이 같다. 문 본체(`_place` 만 한다)·제자리 수정과 같은 값이 된다."""
+        f = self.f
+        assert op.ObjectPlacement is not None, "attach_opening 은 `_place` 로 배치를 놓은 개구부에 쓴다"
+        api_feature.add_feature(f, feature=op, element=wall)
+        api_feature.add_filling(f, opening=op, element=filled)
+        pl = op.ObjectPlacement
+        if pl.PlacementRelTo != wall.ObjectPlacement:   # 라이브러리가 상위 배치를 다르게 잡았다면 `_place` 와 같게 바로잡는다
+            pl.PlacementRelTo = wall.ObjectPlacement
+        ax = pl.RelativePlacement
+        ax.Location.Coordinates = tuple(float(v) for v in origin)
+        ax.Axis.DirectionRatios = (0.0, 0.0, 1.0)
+        ax.RefDirection.DirectionRatios = tuple(float(v) for v in xdir)
     def _solid(self, pts, depth, z0=0.0):
         f = self.f
         pl = f.createIfcPolyline([f.createIfcCartesianPoint([float(x), float(y)]) for x, y in list(pts) + [pts[0]]])
@@ -3977,8 +3997,7 @@ class IfcModel:
         self._place(op, wall.ObjectPlacement, origin, xdir)
         op.Representation = f.createIfcProductDefinitionShape(None, None, [
             f.createIfcShapeRepresentation(self.body, "Body", "SweptSolid", [self._solid(rect, spec["height"])])])
-        api_feature.add_feature(f, feature=op, element=wall)
-        api_feature.add_filling(f, opening=op, element=e)
+        self.attach_opening(op, wall, e, origin, xdir)
         self.openings[eid] = op
         self._opening_gid[eid] = op.GlobalId
 
