@@ -18,7 +18,6 @@ from typing import Any
 import ifcopenshell
 import ifcopenshell.guid
 import ifcopenshell.api.context as api_context
-import ifcopenshell.api.feature as api_feature
 import ifcopenshell.api.root as api_root
 import ifcopenshell.util.element as ue
 
@@ -440,13 +439,12 @@ def project_inst(model, eid: str, spec: dict) -> None:
         op.GlobalId = model._opening_gid.get(eid) or model.derived_guid_for(f"opening:{eid}")
         model._opening_gid[eid] = op.GlobalId
         op.Name = spec["name"] + "-opening"
-        if at is not None:
-            model._place(op, wall.ObjectPlacement, (at[0], at[1], spec["elevation"]), (at[2], at[3], 0.0))
-        else:
-            model._place(op, wall.ObjectPlacement, (spec["offset"], 0.0, spec["elevation"]), (1.0, 0.0, 0.0))
         op.Representation = f.createIfcProductDefinitionShape(None, None, [
             f.createIfcShapeRepresentation(model.body, "Body", "SweptSolid", [_extrude_item(f, item)])])
-        api_feature.add_feature(f, feature=op, element=wall)
-        api_feature.add_filling(f, opening=op, element=e)
+        # 배치는 관계를 이은 뒤에 놓는다(attach_opening: add_feature 가 이미 놓인 배치를 행렬 왕복으로 흐리지 않게)
+        if at is not None:
+            model.attach_opening(op, wall, e, (at[0], at[1], spec["elevation"]), (at[2], at[3], 0.0))
+        else:
+            model.attach_opening(op, wall, e, (spec["offset"], 0.0, spec["elevation"]), (1.0, 0.0, 0.0))
         model.openings[eid] = op
     gc_plan_context(model)

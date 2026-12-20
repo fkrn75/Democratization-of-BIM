@@ -990,6 +990,20 @@ class IfcModel:
             # 그 배치를 이제 아무도 가리키지 않으니 치운다. 안 치우면 라이브에만 고아 배치가 남는다(새로 연 엔진에는 없다)
             ue.remove_deep2(f, prev)
 
+    def attach_opening(self, op, wall, filled, origin, xdir) -> None:
+        """새 개구부 `op` 를 호스트 `wall` 에 잇고(IfcRelVoidsElement) `filled`(문·창)로 채우고(IfcRelFillsElement) 호스트 틀 안의 배치를 놓는다.
+
+        배치는 반드시 관계를 이은 **뒤에** 놓는다. ifcopenshell 의 `feature.add_feature` 는 개구부에 이미 배치가 있으면 그 배치를 4x4 행렬로 왕복 재계산해
+        (`edit_object_placement(matrix=get_local_placement(…))`: 단위 변환·역행렬·방향 재정규화) 새 배치로 갈아 끼운다. 이 왕복이 점 좌표·방향 비율의 마지막 자리에
+        잡음(1e-13 안팎)을 넣어, 같은 값을 `_place` 로 제자리 수정한 라이브 엔진과 파일에서 새로 투영한 엔진의 개구부 배치가 비트까지 달랐다
+        (호스트 벽이 대각선·곡선·소수 좌표이거나 옮겨진 경우, baseline.md 158절). 개구부에 배치가 아직 없으면 `add_feature` 는 재계산을 건너뛰므로,
+        관계를 먼저 잇고 `_place` 로 정확한 입력 값(origin·xdir)을 그대로 쓴다. 문 본체(`_place` 만 한다)·제자리 수정과 같은 값이 된다."""
+        f = self.f
+        assert op.ObjectPlacement is None, "개구부에 배치를 먼저 놓으면 add_feature 가 행렬 왕복으로 값을 흐린다"
+        api_feature.add_feature(f, feature=op, element=wall)
+        api_feature.add_filling(f, opening=op, element=filled)
+        self._place(op, wall.ObjectPlacement, origin, xdir)
+
     def _solid(self, pts, depth, z0=0.0):
         f = self.f
         pl = f.createIfcPolyline([f.createIfcCartesianPoint([float(x), float(y)]) for x, y in list(pts) + [pts[0]]])
@@ -3974,11 +3988,9 @@ class IfcModel:
         op = api_root.create_entity(f, ifc_class="IfcOpeningElement")
         op.GlobalId = self._opening_gid.get(eid) or opening_guid(eid)
         op.Name = spec["name"] + "-opening"
-        self._place(op, wall.ObjectPlacement, origin, xdir)
         op.Representation = f.createIfcProductDefinitionShape(None, None, [
             f.createIfcShapeRepresentation(self.body, "Body", "SweptSolid", [self._solid(rect, spec["height"])])])
-        api_feature.add_feature(f, feature=op, element=wall)
-        api_feature.add_filling(f, opening=op, element=e)
+        self.attach_opening(op, wall, e, origin, xdir)
         self.openings[eid] = op
         self._opening_gid[eid] = op.GlobalId
 
