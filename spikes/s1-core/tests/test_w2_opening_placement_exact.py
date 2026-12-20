@@ -5,9 +5,9 @@
 이 시험은 반올림 없이(실수 repr = 비트, 그리고 IFC 에 적히는 문자열) 견준다.
 원인(최소 재현으로 확인): 새 개구부(IfcOpeningElement)를 만들 때 배치를 `_place` 로 놓은 **뒤** `feature.add_feature` 를 부르면 ifcopenshell 이 이미 놓인 배치를
 4x4 행렬로 왕복 재계산(단위 변환·역행렬·방향 재정규화)해 점·방향 비율의 마지막 자리에 잡음을 넣는다. 라이브 엔진이 개구부를 제자리에서 고치면 `_place` 값 그대로라
-정확하고, 파일을 새로 열면 새로 만들어 잡음이 낀다(호스트 벽이 대각선·곡선·소수 좌표이거나 옮겨진 경우). 수정: 관계를 이은 뒤에 배치를 놓는다(`IfcModel.attach_opening`).
+정확하고, 파일을 새로 열면 새로 만들어 잡음이 낀다(호스트 벽이 대각선·곡선·소수 좌표이거나 옮겨진 경우). 수정: 관계를 이은 뒤 갈아 끼워진 배치의 점·방향 값을 입력 그대로 다시 쓴다(`IfcModel.attach_opening`, 엔티티·STEP 번호 배정은 그대로).
 1. 최소 재현: 곡선 벽 위 문·창, 대각선 벽, 소수 좌표 벽, 벽 이동·회전·대칭 뒤 라이브 = 새로 연 엔진(반올림 없는 엔티티 다중집합·STEP 줄·의미 해시)
-2. 개구부 배치 = `_place` 입력의 정확한 비트(문·창 본체와 같은 값), 그리고 이 수정이 기대는 ifcopenshell 동작(배치가 없는 개구부에 add_feature 는 배치를 만들지 않는다)
+2. 개구부 배치 = `_place` 입력의 정확한 비트(문·창 본체와 같은 값; add_feature 가 행렬 왕복으로 값을 흐려도 다시 쓴다)
 3. 같은 부류 훑기: 요소 종류별 시나리오(새·가져온 프로젝트)
 4. 무작위 편집 열(삭제·되돌리기·다시 하기 포함): 여러 시드·새·가져온 프로젝트
 5. 내보낸 IFC4·IFC2X3 의 개구부 값이 정확하고 스키마 검증을 통과하며 왕복한다
@@ -17,7 +17,6 @@ import re
 from collections import Counter
 
 import ifcopenshell
-import ifcopenshell.api.feature as api_feature
 import ifcopenshell.api.root as api_root
 import pytest
 
@@ -183,7 +182,7 @@ def test_1_재현_호스트_문_창이_달린_벽을_회전_대칭_삭제_되돌
 @pytest.mark.parametrize("mode", MODES)
 def test_2_문과_창의_개구부_배치는_문_창_본체와_같은_정확한_값이다(tmp_path, exported, mode):
     """개구부와 그것이 채워진 문·창은 같은 호스트 틀의 같은 점·같은 방향에 놓인다(`_place` 입력). 새로 만든 개구부든 제자리에서 고친 개구부든 비트까지 같다.
-    이 수정은 ifcopenshell `add_feature` 가 배치 없는 개구부에는 배치를 만들지 않는다는 동작에 기댄다: 그 동작이 바뀌면 이 시험이 바로 실패한다."""
+    ifcopenshell `add_feature` 의 배치 처리가 바뀌어도(행렬 왕복을 하든 건너뛰든) 이 시험은 입력 비트를 요구한다."""
     s = open_session(tmp_path, exported, mode)
     try:
         place_hosts(s)
@@ -205,40 +204,32 @@ def test_2_문과_창의_개구부_배치는_문_창_본체와_같은_정확한_
         s.close()
 
 
-def test_2_ifcopenshell_add_feature_는_배치가_없는_개구부에_배치를_만들지_않는다():
-    """`IfcModel.attach_opening` 이 기대는 라이브러리 동작: 개구부에 배치가 없으면 add_feature 는 배치 재계산을 건너뛴다(배치가 있으면 행렬 왕복으로 갈아 끼운다).
-    이 동작이 바뀌면 개구부 배치의 마지막 자리 일치가 깨지므로 여기서 바로 알린다."""
-    f = ifcopenshell.file(schema="IFC4")
-    wall = api_root.create_entity(f, ifc_class="IfcWall")
-    op = api_root.create_entity(f, ifc_class="IfcOpeningElement")
-    assert op.ObjectPlacement is None
-    api_feature.add_feature(f, feature=op, element=wall)
-    assert op.ObjectPlacement is None   # 건너뛴다
-    assert op.VoidsElements[0].RelatingBuildingElement == wall
-
-
-def test_2_attach_opening_은_정확한_origin_xdir_을_그대로_놓는다(tmp_path):
-    """호스트 틀·값이 자명하지 않아도(방향이 길이 1 에서 한 자리 어긋난 값, 큰 좌표) 입력 비트가 그대로 나온다."""
+def test_2_attach_opening_은_add_feature_뒤에도_정확한_origin_xdir_을_그대로_놓는다(tmp_path):
+    """호스트 틀·값이 자명하지 않아도(큰 좌표·한 자리 어긋난 단위 방향·0.1+0.2) 입력 비트가 그대로 나온다. `_place` 만 한 개구부에 add_feature 가 행렬 왕복으로 값을 흐려도
+    다시 쓰므로, 라이브러리가 배치를 갈아 끼우든 건너뛰든 결과가 같다. 다시 쓰기는 새 엔티티를 만들지 않는다."""
     s = authored(tmp_path)
     try:
         m = s.eng.ifc
-        wall = m.ents[F.W2]
-        door = m.ents[F.D1]
-        f = m.f
+        wall, door, f = m.ents[F.W2], m.ents[F.D1], m.f
+        # 호스트 배치를 자명하지 않게 만들어 add_feature 의 행렬 왕복이 실제로 값을 흐리게 한다
+        m._place(wall, wall.ObjectPlacement.PlacementRelTo, (123.456, -789.01, 0.0), (0.7554427447362916, 0.6552146666744405, 0.0))
         op = api_root.create_entity(f, ifc_class="IfcOpeningElement")
         origin = (870.5523333080682, 1205.1889203929477, 0.1 + 0.2)
         xdir = (0.7554427447362916, 0.6552146666744405, 0.0)
+        m._place(op, wall.ObjectPlacement, origin, xdir)
+        n = len(list(f))
         m.attach_opening(op, wall, door, origin, xdir)
         c, z, x = _axis(op.ObjectPlacement)
         assert c == origin and x == xdir and z == (0.0, 0.0, 1.0)
         assert op.ObjectPlacement.PlacementRelTo == wall.ObjectPlacement
         assert [r.RelatedBuildingElement for r in op.HasFillings] == [door]
         assert [r.RelatingBuildingElement for r in op.VoidsElements] == [wall]
-        with pytest.raises(AssertionError):   # 배치를 먼저 놓은 개구부는 거절(add_feature 가 값을 흐린다)
-            m.attach_opening(op, wall, door, origin, xdir)
+        assert len(list(f)) <= n + 3   # 관계 둘 안팎뿐: 다시 쓰기는 엔티티를 만들지 않는다(배치는 갈아 끼워졌을 뿐)
+        op2 = api_root.create_entity(f, ifc_class="IfcOpeningElement")
+        with pytest.raises(AssertionError):   # 배치가 없는 개구부는 거절
+            m.attach_opening(op2, wall, door, origin, xdir)
     finally:
         s.close()
-
 
 # ---------------------------------------------------------------- 3. 같은 부류 훑기: 요소 종류별 시나리오
 def ty(s, inst):

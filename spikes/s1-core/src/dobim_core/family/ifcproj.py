@@ -439,12 +439,13 @@ def project_inst(model, eid: str, spec: dict) -> None:
         op.GlobalId = model._opening_gid.get(eid) or model.derived_guid_for(f"opening:{eid}")
         model._opening_gid[eid] = op.GlobalId
         op.Name = spec["name"] + "-opening"
+        if at is not None:
+            o_org, o_dir = (at[0], at[1], spec["elevation"]), (at[2], at[3], 0.0)
+        else:
+            o_org, o_dir = (spec["offset"], 0.0, spec["elevation"]), (1.0, 0.0, 0.0)
+        model._place(op, wall.ObjectPlacement, o_org, o_dir)
         op.Representation = f.createIfcProductDefinitionShape(None, None, [
             f.createIfcShapeRepresentation(model.body, "Body", "SweptSolid", [_extrude_item(f, item)])])
-        # 배치는 관계를 이은 뒤에 놓는다(attach_opening: add_feature 가 이미 놓인 배치를 행렬 왕복으로 흐리지 않게)
-        if at is not None:
-            model.attach_opening(op, wall, e, (at[0], at[1], spec["elevation"]), (at[2], at[3], 0.0))
-        else:
-            model.attach_opening(op, wall, e, (spec["offset"], 0.0, spec["elevation"]), (1.0, 0.0, 0.0))
+        model.attach_opening(op, wall, e, o_org, o_dir)   # 관계를 잇고 배치 값을 입력 그대로 다시 쓴다(add_feature 의 행렬 왕복 잡음 제거)
         model.openings[eid] = op
     gc_plan_context(model)
