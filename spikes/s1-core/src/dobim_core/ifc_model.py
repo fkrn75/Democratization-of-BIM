@@ -13,9 +13,11 @@ from __future__ import annotations
 import base64
 import binascii
 import functools
+import gc
 import hashlib
 import json
 import math
+import operator
 import os
 import tempfile
 import uuid
@@ -439,39 +441,126 @@ def detect_skeleton(f):
 CLOSURE_FORMAT = "15"
 
 
-def make_norm():
-    """STEP 번호·소유 이력을 뺀 정규화 함수 (val, ent). 의미 해시(semantic_dump)와 요소 클로저가 같은 규칙을 쓴다."""
+def _info_slow(e):
+    return e.get_info(include_identifier=False, recursive=False)
+
+
+_info_slow.fast = False
+
+
+def _info_quick(e):
+    return ifcopenshell.ifcopenshell_wrapper.get_info_cpp(e, False, False)
+
+
+_info_quick.fast = True
+_INFO_FAST: bool | None = None   # None: 아직 확인하지 않았다, True: C++ 경로를 쓴다, False: 예전 경로
+_ENCODE_SORTED = json.JSONEncoder(sort_keys=True).encode   # json.dumps(x, sort_keys=True) 와 같은 글자(구분자 포함)
+# json.dumps(x, sort_keys=True, separators=(",", ":")) 와 같은 글자. 순환 검사(check_circular)만 끈다: 덤프는 사전·목록·글자·숫자로 된 비순환 트리다
+# (엔티티 순환은 덤프를 만드는 재귀가 먼저 막는다). 검사는 컨테이너마다 id 를 장부에 올렸다 내리는 일이라 최종 글 만들기의 약 20%였다
+_ENCODE_COMPACT = json.JSONEncoder(sort_keys=True, separators=(",", ":"), check_circular=False).encode
+
+
+def _verify_info_fast(f) -> bool | None:
+    """C++ 경로(`get_info_cpp(e, False, False)`)가 이 ifcopenshell 에서 예전 경로와 같은 항목·값을 주는지 이 파일의 엔티티 몇십 개로 확인한다
+    (True/False, 볼 엔티티가 없으면 None). 새 엔티티를 만들지 않고 읽기만 한다: ifcopenshell 의 엔티티 해시는 프로세스 전체의
+    인스턴스 생성 순번에서 나오므로(159.4) 확인하느라 인스턴스를 만들면 그 뒤 요소의 관계 목록 순서(= 파일 바이트)가 main 과 달라진다."""
+    if getattr(ifcopenshell.ifcopenshell_wrapper, "get_info_cpp", None) is None:
+        return False
+    sample = []
+    for i in range(1, 600):
+        try:
+            sample.append(f.by_id(i))
+        except Exception:   # noqa: BLE001  (번호가 비었다)
+            continue
+        if len(sample) >= 40:
+            break
+    if not sample:
+        return None
+    try:
+        for e in sample:
+            a = _info_slow(e)
+            for v in list(a.values()):   # 값 래퍼(IfcLabel 등: 파일 번호가 없는 인스턴스)도 본다
+                if isinstance(v, ifcopenshell.entity_instance) and v.id() == 0:
+                    sample.append(v)
+            b = _info_quick(e)
+            if set(a) != set(b) or any(a[k] != b[k] for k in a):
+                return False
+    except Exception:   # noqa: BLE001  (쓸 수 없는 빌드: 예전 경로)
+        return False
+    return True
+
+
+def _info_fn(f=None):
+    """엔티티의 속성 사전(+"type")을 돌려주는 가장 빠른 함수.
+    `entity_instance.get_info(recursive=False)` 는 ifcopenshell 에서 순수 파이썬 경로(속성마다 이름 목록·길이·인덱스 검사를 되풀이)라
+    제품·관계 수십만 개를 훑는 의미 해시의 큰 몫이었다. 같은 항목(키 순서만 다르다: type 이 끝)을 C++ 가 만드는 `get_info_cpp(e, False, False)`
+    를 쓰고, 파일 `f` 의 엔티티로 확인해 다르거나 쓸 수 없으면 예전 경로로 물러선다. f 를 주지 않으면 확인할 수 없어 예전 경로다."""
+    global _INFO_FAST
+    if _INFO_FAST is None and f is not None:
+        _INFO_FAST = _verify_info_fast(f)
+    return _info_quick if _INFO_FAST else _info_slow
+
+
+def make_norm(f=None):
+    """STEP 번호·소유 이력을 뺀 정규화 함수 (val, ent). 의미 해시(semantic_dump)와 요소 클로저가 같은 규칙을 쓴다.
+    한 번 만든 (val, ent) 는 한 파일 `f` 에만 쓴다(클래스별 판정을 그 파일의 스키마로 캐시한다).
+    결과는 예전 구현(엔티티마다 is_a 두 번·GlobalId 속성 접근·순수 파이썬 get_info)과 같은 값이다: 엔티티 하나의 방문 비용만 줄였다
+    (클래스마다 제품·타입 여부와 GlobalId 인덱스를 한 번만 묻고, 속성 사전은 C++ 경로로 받고, 값 종류는 정확한 타입으로 가른다)."""
     memo: dict[int, Any] = {}
+    info_of = _info_fn(f)
+    cpp = ifcopenshell.ifcopenshell_wrapper.get_info_cpp if info_of is _info_quick else None   # 빠른 경로면 파이썬 래퍼 호출 한 겹을 건너뛴다
+    entity_cls = ifcopenshell.entity_instance
+    ref_idx: dict[str, int] = {}   # 클래스 이름 -> GlobalId 인덱스(IfcProduct·IfcTypeObject 만), 아니면 -1
+    enc = _ENCODE_SORTED
+    ref_key = operator.itemgetter("ref")
+
+    def seq(v):
+        out = [round(x, 6) + 0.0 if type(x) is float else val(x) for x in v]
+        # 관계의 대상 목록은 집합이다. 삽입 순서가 해시에 새면 안 된다.
+        if out and isinstance(out[0], dict) and all(isinstance(x, dict) and set(x) == {"ref"} for x in out):
+            out.sort(key=ref_key)
+        return out
 
     def val(v):
-        if isinstance(v, ifcopenshell.entity_instance):
+        t = type(v)
+        if t is str or v is None or t is int or t is bool:
+            return v
+        if t is float:
+            return round(v, 6) + 0.0
+        if t is entity_cls:
+            return ent(v)
+        if t is tuple or t is list:
+            return seq(v)
+        # 그 밖의 타입(하위 클래스 등)은 예전 판정 순서 그대로
+        if isinstance(v, entity_cls):
             return ent(v)
         if isinstance(v, (tuple, list)):
-            out = [val(x) for x in v]
-            # 관계의 대상 목록은 집합이다. 삽입 순서가 해시에 새면 안 된다.
-            if out and all(isinstance(x, dict) and set(x) == {"ref"} for x in out):
-                out.sort(key=lambda x: x["ref"])
-            return out
+            return seq(v)
         if isinstance(v, float):
-            r = round(v, 6) + 0.0
-            return r
+            return round(v, 6) + 0.0
         return v
 
     def ent(e):
-        if e.is_a("IfcProduct") or e.is_a("IfcTypeObject"):
-            return {"ref": e.GlobalId}
+        ty = e.is_a()
+        gi = ref_idx.get(ty)
+        if gi is None:
+            gi = ref_idx[ty] = e.get_argument_index("GlobalId") if (e.is_a("IfcProduct") or e.is_a("IfcTypeObject")) else -1
+        if gi >= 0:
+            return {"ref": e.get_argument(gi)}
         k = e.id()   # 0 이면 파일에 독립 번호가 없는 값 래퍼(IfcLabel 등)다. 캐시하면 값이 섞인다
-        if k and k in memo:
-            return memo[k]
-        info = e.get_info(include_identifier=False, recursive=False)
+        if k:
+            o = memo.get(k)
+            if o is not None:
+                return o
+        info = cpp(e, False, False) if cpp is not None else info_of(e)
         out = {"t": info.pop("type")}
         for name, v in info.items():
-            if name in ("GlobalId", "OwnerHistory"):
+            if name == "GlobalId" or name == "OwnerHistory":
                 continue
             out[name] = val(v)
         for setattr_ in ("HasProperties", "Units"):  # IFC 에서 집합인 속성: 순서는 부산물이다
             if setattr_ in out:
-                out[setattr_].sort(key=lambda x: json.dumps(x, sort_keys=True))
+                out[setattr_].sort(key=enc)
         if k:
             memo[k] = out
         return out
@@ -488,7 +577,7 @@ class Closure:
     def __init__(self, f, infra: set[str]):
         self.f = f
         self.infra = infra
-        self.val, _ = make_norm()
+        self.val, _ = make_norm(f)
         self._owners: dict[int, list] = {}   # 배치 번호 -> 그 배치를 쓰는 제품들(닫힌 파일 전용: 같은 층 배치를 N개 요소가 공유하면 요소마다 훑는 것이 이차 시간이다)
 
     def ref(self, x):
@@ -4258,12 +4347,14 @@ class IfcModel:
     # ------------------------------------------------------------ 의미 해시·검증·내보내기
     def semantic_dump(self) -> list:
         """STEP 번호와 무작위 GlobalId 를 뺀 정규화 덤프. OS·실행 순서와 무관해야 한다 (S0 발견 7)."""
-        val, ent = make_norm()
+        val, ent = make_norm(self.f)
+        info_of = _info_fn(self.f)
+        dumps = _ENCODE_COMPACT   # json.dumps(x, sort_keys=True, separators=(",", ":")) 와 같다(인코더를 호출마다 새로 만들지 않는다)
 
         f = self.f
         prods = []
         for e in list(f.by_type("IfcProduct")) + list(f.by_type("IfcTypeObject")):
-            info = e.get_info(include_identifier=False, recursive=False)
+            info = info_of(e)
             d = {"t": info.pop("type")}
             for name, v in info.items():
                 if name == "OwnerHistory":
@@ -4271,33 +4362,42 @@ class IfcModel:
                 d[name] = val(v)
             prods.append(d)
         prods.sort(key=lambda d: d["GlobalId"])
-        rels = [json.dumps(ent(r), sort_keys=True, separators=(",", ":")) for r in f.by_type("IfcRelationship")]
+        rels = [dumps(ent(r)) for r in f.by_type("IfcRelationship")]
         rels.sort()
-        others = [json.dumps(ent(e), sort_keys=True, separators=(",", ":"))
-                  for t in ("IfcProject", "IfcMaterial") for e in f.by_type(t)]
+        others = [dumps(ent(e)) for t in ("IfcProject", "IfcMaterial") for e in f.by_type(t)]
         # S2: 몸체에 입힌 스타일(요소별), 어느 요소에도 속하지 않은 스타일, 타입 객체, 수량 세트. 비어 있으면 아무것도 더하지 않는다
         # (코어가 직접 만든 모델의 해시는 그대로다)
         reached: set[int] = set()
-        for e in f.by_type("IfcProduct"):
-            if e.Representation is None:
-                continue
-            for shape in e.Representation.Representations or ():
-                for it in shape.Items or ():
-                    for st in it.StyledByItem or ():
-                        reached.add(st.id())
-                        others.append(json.dumps({"styled": e.GlobalId, "name": st.Name, "styles": val(st.Styles)},
-                                                 sort_keys=True, separators=(",", ":")))
-        for st in f.by_type("IfcStyledItem"):
-            if st.id() not in reached:
-                others.append(json.dumps({"styled_other": {"name": st.Name, "styles": val(st.Styles)}}, sort_keys=True, separators=(",", ":")))
+        styled = f.by_type("IfcStyledItem")
+        if styled:   # 스타일 항목이 하나도 없으면 어느 표현 항목의 StyledByItem 도 비어 있다: 제품마다 표현 트리를 훑을 필요가 없다
+            for e in f.by_type("IfcProduct"):
+                if e.Representation is None:
+                    continue
+                for shape in e.Representation.Representations or ():
+                    for it in shape.Items or ():
+                        for st in it.StyledByItem or ():
+                            reached.add(st.id())
+                            others.append(dumps({"styled": e.GlobalId, "name": st.Name, "styles": val(st.Styles)}))
+            for st in styled:
+                if st.id() not in reached:
+                    others.append(dumps({"styled_other": {"name": st.Name, "styles": val(st.Styles)}}))
         for t in ("IfcTypeObject", "IfcElementQuantity", "IfcMapConversion", "IfcProjectedCRS"):   # 공유 좌표(W2 마흔다섯 번째 PR): 없으면 아무것도 더하지 않는다(해시 그대로)
-            others.extend(json.dumps(ent(e), sort_keys=True, separators=(",", ":")) for e in f.by_type(t))
+            others.extend(dumps(ent(e)) for e in f.by_type(t))
         others.sort()
         return [prods, rels, others]
 
     def semantic_hash(self) -> str:
-        blob = json.dumps(self.semantic_dump(), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+        """덤프를 JSON 으로 적은 글의 sha256. 덤프는 파이썬 사전·목록 수백만 개를 한꺼번에 만들었다 버리는 일이라(5만 요소: 제품·관계 덤프)
+        그동안 순환 쓰레기 수집기가 새 객체를 계속 훑는다. 이 계산 동안만 멈추고, 덤프가 모두 풀린 뒤에 원래 상태로 되돌린다
+        (끝날 때 살아 있는 새 객체가 없어 켜진 뒤에 밀린 수집이 몰려오지 않는다). 값·순서는 그대로다."""
+        gc_on = gc.isenabled()
+        gc.disable()
+        try:
+            blob = _ENCODE_COMPACT(self.semantic_dump())
+            return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+        finally:
+            if gc_on:
+                gc.enable()
 
     # ------------------------------------------------------------ 뷰·주석 정의 (ADR-0015)
     def _defs_pset(self, create: bool):
