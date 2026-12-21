@@ -249,9 +249,11 @@ class _RelBulk:
     def __init__(self, rel, attr: str):
         self.rel, self.attr, self.pend = rel, attr, []
         self.emap: dict = {}
-        self.base = [_ord_key(x, self.emap) for x in getattr(rel, attr)]
+        self.base = None   # 모으기 전 목록의 열쇠: 둘째 요소가 올 때 만든다. 편집 하나 뒤 flush 처럼 새 요소가 하나뿐이면 목록 전체를 읽는 O(N) 을 치르지 않는다
 
     def add(self, e) -> None:
+        if self.base is None:   # 첫 모으기 직전까지 이 관계의 목록은 아무도 고치지 않았다(고치는 길은 먼저 장부에서 뺀다): 지금 읽어도 모으기 시작할 때의 목록이다
+            self.base = [_ord_key(x, self.emap) for x in getattr(self.rel, self.attr)]
         self.pend.append(_ord_key(e, self.emap))
 
     def write(self) -> None:

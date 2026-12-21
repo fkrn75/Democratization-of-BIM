@@ -322,6 +322,31 @@ def test_4_첫_flush_의_목록_쓰기_호출은_관계_수만큼이다_요소_�
     assert c1["rel_write"] == c2["rel_write"] >= 1   # 관계마다 한 번씩 쓴다
 
 
+def test_4_편집_하나_뒤_flush_는_층의_관계_목록을_읽지_않는다(tmp_path, monkeypatch):
+    """새 요소가 하나뿐인 flush(문 하나 놓기)에서 모으기 시작할 때의 목록(층 요소 수만큼)을 열쇠로 만들면 5만 요소 모델에서 한 번에 십수 ms 가 더 든다(bench 의 family place +38%)."""
+    s = _sess(tmp_path, "one.dobim", 30)
+    try:
+        s.eng.flush_ifc()
+        calls = {"n": 0}
+        orig = IM._ord_key
+
+        def spy(e, emap):
+            calls["n"] += 1
+            return orig(e, emap)
+        monkeypatch.setattr(IM, "_ord_key", spy)
+        w = kit.mkid("1", 500)
+        assert s.run("door.place", {"id": kit.mkid("2", 900), "host": w, "offset": 300, "width": 600, "height": 2000})["ok"]
+        s.eng.flush_ifc()
+        assert calls["n"] == 0, f"새 요소 하나인데 열쇠를 {calls['n']}개 만들었다"
+        assert s.run("door.place", {"id": kit.mkid("2", 901), "host": w, "offset": 1700, "width": 600, "height": 2000})["ok"]
+        assert s.run("door.place", {"id": kit.mkid("2", 902), "host": w, "offset": 2300, "width": 500, "height": 2000})["ok"]
+        s.eng.flush_ifc()
+        assert 0 < calls["n"] <= 200   # 새 요소가 둘 이상이면 그 층의 목록을 한 번 읽는다(요소마다가 아니다)
+        contain_ok(s.eng)
+    finally:
+        s.close()
+
+
 def test_4_재현_묶음_쓰기를_끄면_호출이_요소_수만큼이다(tmp_path, api_counts, monkeypatch):
     monkeypatch.setattr(IM.IfcModel, "begin_bulk", lambda self: False)
     c1, n1 = _first_flush_counts(tmp_path, 10, api_counts, bulk=False)
