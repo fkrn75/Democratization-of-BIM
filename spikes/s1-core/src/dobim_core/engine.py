@@ -1299,7 +1299,20 @@ class Engine:
 
     # ------------------------------------------------------------ IFC 투영 (T1 이후, 요청 시)
     def flush_ifc(self) -> int:
-        """바뀐 요소만 IFC 로 다시 투영한다. 스펙 노드의 변경 스탬프가 같으면 건너뛴다(조기 차단)."""
+        """바뀐 요소만 IFC 로 다시 투영한다. 스펙 노드의 변경 스탬프가 같으면 건너뛴다(조기 차단).
+
+        투영하는 동안 파이썬 순환 쓰레기 수집(gc)을 멈추고 끝나면 원래대로 되돌린다(W2 백 번째 PR, baseline.md 159절). 5만 요소 모델은 살아 있는 파이썬 객체가
+        수백만 개라 전체 수집(gen2) 한 번이 0.5~4초이고 투영은 그 객체를 쉼 없이 만들어 flush 하나에 여러 번 불린다. 언제 불리는지는 그때까지의 할당 이력에 달려 있어
+        0.7초짜리 편집 flush 에 4초 정지가 얹히기도 했다(bench: 벽 200개를 옮긴 뒤 flush). flush 안에서는 멈춰 두면 정지가 flush 시간에 끼지 않는다."""
+        gc_on = gc.isenabled()
+        gc.disable()
+        try:
+            return self._flush_ifc()
+        finally:
+            if gc_on:
+                gc.enable()
+
+    def _flush_ifc(self) -> int:
         self.sync()
         self._touch_pending()
         n = 0

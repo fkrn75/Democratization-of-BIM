@@ -483,6 +483,44 @@ def test_5_배치를_놓다_실패해도_담긴_요소가_장부와_IFC_에서_�
         s.close()
 
 
+# ---------------------------------------------------------------- 5-2. flush 동안 gc 를 멈추고 되돌린다
+def test_5_flush_동안_gc_가_멈추고_끝나면_원래_상태로_돌아온다(tmp_path, monkeypatch):
+    """5만 요소 모델에서 gc 전체 수집 한 번이 0.5~4초라 편집 flush 에 정지가 얹혔다(bench). flush 안에서는 멈추고, 부르기 전 상태(켜짐·꺼짐)를 되돌린다(예외 포함)."""
+    import gc
+    s = _sess(tmp_path, "gc.dobim", 4)
+    try:
+        seen = []
+        orig = IM.IfcModel.project
+
+        def spy(self, eid, spec):
+            seen.append(gc.isenabled())
+            return orig(self, eid, spec)
+        monkeypatch.setattr(IM.IfcModel, "project", spy)
+        assert gc.isenabled()
+        s.eng.flush_ifc()
+        assert seen and not any(seen), "투영하는 동안 gc 가 켜져 있었다"
+        assert gc.isenabled(), "flush 뒤 gc 가 되돌아오지 않았다"
+        gc.disable()   # 부르기 전에 꺼 둔 쪽(호출자의 선택)은 그대로 꺼져 있어야 한다
+        try:
+            s.eng.flush_ifc()
+            assert not gc.isenabled()
+        finally:
+            gc.enable()
+
+        def boom(self, eid, spec):
+            raise DobimError("USAGE", "주입한 실패")
+        s2 = _sess(tmp_path, "gc2.dobim", 3)
+        try:
+            monkeypatch.setattr(IM.IfcModel, "project", boom)
+            with pytest.raises(DobimError):
+                s2.eng.flush_ifc()
+            assert gc.isenabled(), "실패한 flush 뒤 gc 가 되돌아오지 않았다"
+        finally:
+            s2.close()
+    finally:
+        s.close()
+
+
 # ---------------------------------------------------------------- 6. 라이브 = 새로 열기, 검증
 @pytest.mark.parametrize("mode", MODES)
 def test_6_첫_flush_뒤와_무작위_편집_뒤의_라이브_IFC_가_새로_연_엔진과_반올림_없이_같다(tmp_path, exported, mode):
