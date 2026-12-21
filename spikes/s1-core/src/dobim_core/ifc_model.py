@@ -78,7 +78,7 @@ def check_value(value) -> None:
         bad = "NaN/inf 는 저장할 수 없다"
     elif isinstance(value, int) and not isinstance(value, bool) and not -2**63 <= value < 2**63:
         bad = "정수는 int64 범위여야 한다"
-    elif isinstance(value, str) and ("\x00" in value or any(0xD800 <= ord(c) <= 0xDFFF for c in value)):
+    elif isinstance(value, str) and ("\x00" in value or (not value.isascii() and any(0xD800 <= ord(c) <= 0xDFFF for c in value))):   # 홑서로게이트는 ASCII 가 아니다: 글자마다 훑지 않아도 된다(요소마다 의도 JSON 을 검사한다)
         bad = "문자열에 NUL 이나 홑서로게이트를 넣을 수 없다"
     if bad:
         raise DobimError("CONSTRAINT", bad, path="/value")
@@ -108,7 +108,7 @@ class PsetWriter:
 
     _GUID_BLOCK = 2048   # 한 번에 만들어 두는 GlobalId 수
 
-    def __init__(self, model: "IfcModel"):
+    def __init__(self, model: "IfcModel", scan: bool | None = None):
         f = model.f
         self.f = f
         self.ents = model.ents
@@ -119,7 +119,9 @@ class PsetWriter:
         # 같은 이름의 속성셋이 이미 걸려 있는지 요소마다 IsDefinedBy 를 훑어 확인해야 하는 파일인가. 외래 기반(가져온 파일의 속성셋이 이미 있다)이거나
         # 속성 관계가 하나라도 있으면 훑는다(예전과 같다). 처음부터 속성 관계가 없는 파일이면 이 쓰기기가 만든 속성셋뿐이라 만든 (요소, 이름) 만 기억해
         # 같은 결과를 낸다(요소마다 훑는 비용 약 12µs x 3만 번을 던다). `model.base_mode` 가 없으면(시험의 가짜 모델) 훑는다.
-        self.scan = (not self.ok) or bool(getattr(model, "base_mode", True)) or bool(f.by_type("IfcRelDefinesByProperties"))
+        # scan 을 직접 주면(IfcModel.project 의 의도 속성셋: 속성 관계가 하나도 없는 요소에만 쓴다) 판정을 건너뛴다: 판정의 by_type 은 속성 관계 전부의 래퍼를 만드는 O(N) 이라
+        # 편집 하나 뒤 flush 마다 부르면 5만 요소 모델에서 약 25ms 다
+        self.scan = scan if scan is not None else ((not self.ok) or bool(getattr(model, "base_mode", True)) or bool(f.by_type("IfcRelDefinesByProperties")))
         self.made: set[tuple[str, str]] = set()   # 이 쓰기기가 속성셋을 만든 (요소 id, 속성셋 이름)
         self._pool: list[str] = []   # 미리 만들어 둔 GlobalId(뒤에서부터 쓴다)
 
@@ -188,6 +190,75 @@ class PsetWriter:
             props.append(p)
         ps.set_attribute_value_py(4, props)
         return True
+
+
+_RAW_SET = hasattr(ifcopenshell.entity_instance, "set_attribute_value_py")   # 속성 값을 래퍼 없이 바로 쓰는 호출(IfcModel._mk·PsetWriter 가 쓴다)
+
+
+class _OrdKey:
+    """엔티티와 같은 해시를 내는 열쇠(파이썬 `__hash__`, 대체용). ifcopenshell 의 assign_container·assign_object 가 관계의 대상 목록을 `list(set(기존) | {새 요소})` 로
+    정하므로 목록 순서는 엔티티 해시가 정하는 집합 반복 순서다. 같은 해시의 열쇠로 같은 연산을 하면 같은 순서가 나온다(해시와 삽입 순서만 반복 순서를 정한다).
+    엔티티를 직접 쓰면 해시 한 번이 SWIG 호출이라 약 0.6µs 다. 같은 엔티티엔 열쇠를 하나만 만든다(같음은 객체 동일성)."""
+    __slots__ = ("h",)
+
+    def __init__(self, h: int):
+        self.h = h
+
+    def __hash__(self):
+        return self.h
+
+
+_M64 = (1 << 64) - 1
+_IMAG = 1000003   # CPython complex 의 해시 = hash(실수부) + 1000003 * hash(허수부) (mod 2^64)
+
+
+def _ord_key(e, emap: dict):
+    """엔티티 e 의 열쇠를 만들어 emap(열쇠 -> 엔티티)에 올린다. 열쇠는 해시가 e 의 해시와 같은 `complex` 다: 실수부 r = H mod 1000003, 허수부 y = (H - r) / 1000003 이면
+    정수 값인 두 실수의 해시가 그 값 자체라 r + 1000003 * y = H (mod 2^64) 가 된다. C 로 해시되어 파이썬 `__hash__` 열쇠보다 빠르다(약 1.4배).
+    해시가 같지 않거나(다른 파이썬·구현) 이미 같은 열쇠가 있으면(다른 엔티티가 같은 해시) `_OrdKey` 로 대신한다: 어느 쪽이든 해시 값은 e 의 것이다."""
+    h = hash(e)
+    hu = h & _M64
+    r = hu % _IMAG
+    k = complex(float(r), float((hu - r) // _IMAG))
+    if hash(k) != h:
+        k = _OrdKey(h)
+    else:
+        have = emap.get(k)
+        if have is not None:
+            if have.id() == e.id():
+                return k   # 같은 엔티티가 목록에 두 번 있다(깨진 파일): 집합이 하나로 합치듯 같은 열쇠를 쓴다
+            k = _OrdKey(h)
+    emap[k] = e
+    return k
+
+
+def _seq_union(base: list, adds: list) -> list:
+    """base(관계의 현재 대상 목록을 담은 열쇠들, 목록 순서)에 adds 를 하나씩 `list(set(L) | {p})` 로 더한 결과. ifcopenshell 이 요소를 하나씩 담을 때 하는 일과 같다.
+    하나씩 더하면 매번 집합으로 다시 만들어지므로 결과 순서가 이력에 달려 있다(한 번에 만든 집합의 순서와 다르다): 같은 이력을 되풀이해야 같은 순서가 나온다."""
+    cur = base
+    for p in adds:
+        cur = list(set(cur) | {p})
+    return cur
+
+
+class _RelBulk:
+    """한 관계(담기: IfcRelContainedInSpatialStructure.RelatedElements, 집합: IfcRelAggregates.RelatedObjects)에 모아 둔 새 요소들(`pend`)과 모으기 시작할 때의 목록(`base`).
+    열쇠(_ord_key)는 `emap` 으로 엔티티에 되돌린다."""
+    __slots__ = ("rel", "attr", "base", "pend", "emap")
+
+    def __init__(self, rel, attr: str):
+        self.rel, self.attr, self.pend = rel, attr, []
+        self.emap: dict = {}
+        self.base = [_ord_key(x, self.emap) for x in getattr(rel, attr)]
+
+    def add(self, e) -> None:
+        self.pend.append(_ord_key(e, self.emap))
+
+    def write(self) -> None:
+        """모아 둔 요소를 하나씩 더한 것과 같은 순서로 관계의 대상 목록을 한 번에 쓴다."""
+        emap = self.emap
+        setattr(self.rel, self.attr, [emap[k] for k in _seq_union(self.base, self.pend)])
+        self.pend = []
 
 
 INTENT_PSET = "DoBIM_Intent"   # 투영이 소유하는 예약 속성셋. 정본(의도 저장소)에서 매번 다시 쓴다
@@ -776,6 +847,9 @@ class IfcModel:
         # 대상 목록에 하나를 더할 때마다 목록 전체를 다시 쓰므로(O(N)) 같은 층·타입에 N개를 하나씩 넣으면 이차 시간이다.
         # 켜 두면 관계를 읽기 전에 flush_rels 를 불러야 한다.
         self.defer_rels = False
+        self._bulk: dict | None = None   # 묶음 쓰기 장부(begin_bulk ~ end_bulk 사이): (태그, 층 id) -> _RelBulk. 꺼져 있으면 None
+        self._pw: PsetWriter | None | bool = None   # 묶음 쓰기 중 의도 속성셋을 만드는 일괄 쓰기기(처음 필요할 때 만든다. 못 쓰는 파일이면 False)
+        self._isobj: dict[str, bool] = {}   # IFC 클래스 -> IfcObject 인가(IsDefinedBy 가 있는가)
         self._pend_contain: dict[str, list] = {}   # 층 id -> 담을 요소들
         self._pend_type: dict[str, list] = {}      # 타입 id -> 타입 관계에 더할 인스턴스들
         self.type_maps: dict[str, Any] = {}   # 타입 id -> 지금 붙은 표현 지도의 키(몸체·평면 표현의 해시. 가져온 타입은 True = 키를 모른다). 같은 키면 지도를 다시 만들지 않는다
@@ -935,6 +1009,9 @@ class IfcModel:
         ifcopenshell 의 remove_product 는 덮개 관계처럼 모르는 관계에는 그 속성을 비운 채(IFC4 `Attribute not optional` 위반) 남긴다.
         지우는 요소의 관계는 지우기 전 스냅숏(capture_attachments)이 떠 두므로 되돌리면 그대로 되살아난다."""
         f = self.f
+        self._bulk_sync_all()   # 묶음 쓰기 중이면 모아 둔 관계 목록 갱신을 먼저 쓴다(지우기가 목록을 읽고 고친다)
+        if self._pend_type or self._pend_contain:
+            self.flush_rels()
         rels = []   # (관계 엔티티 번호, 지우는 제품을 가리키던 단일 속성 이름들)
         if self.base_mode:
             for r in f.get_inverse(e):
@@ -969,15 +1046,43 @@ class IfcModel:
             f.createIfcCartesianPoint([float(v) for v in origin]), f.createIfcDirection([0.0, 0.0, 1.0]),
             f.createIfcDirection([float(v) for v in xdir])))
 
+    def _mk(self, cls: str, *vals):
+        """`f.create_entity(cls, *vals)` 와 같은 엔티티를 더 싸게 만든다(속성 값을 위치 순서로, None 은 건너뛴다: 새 엔티티의 속성은 이미 비어 있다).
+        create_entity 는 호출마다 파이썬 쪽에서 속성 이름 해석·되돌리기 기록 확인·값마다 래퍼 속성 접근을 해 한 번에 약 10µs 인데, 투영은 요소마다 이런 엔티티를
+        수십 개 만든다. 같은 엔티티를 같은 순서로 만들어 STEP 번호·내용이 같다(시험이 파일 바이트로 견준다). 되돌리기 기록 중이거나 이 라이브러리에 빠른 값 쓰기가
+        없으면 예전 경로(create_entity)로 간다."""
+        f = self.f
+        if not _RAW_SET or f.transaction is not None:
+            return f.create_entity(cls, *vals)
+        e = f.create(cls)
+        sv = e.set_attribute_value_py
+        i = 0
+        for v in vals:
+            if v is not None:
+                sv(i, v)
+            i += 1
+        return e
+
+    def _set(self, e, name: str, value) -> None:
+        """`setattr(e, name, value)` 와 같다. 래퍼의 속성 접근(이름 해석·되돌리기 기록 확인에 파일 래퍼를 두 번 만든다, 호출당 약 7µs)을 건너뛰어 더 싸다.
+        되돌리기 기록 중이거나 빠른 쓰기가 없거나 이 클래스에 없는 속성이면 setattr 로 간다(같은 오류가 난다)."""
+        if _RAW_SET and self.f.transaction is None:
+            i = e.get_argument_index(name)
+            if i != 0xFFFFFFFF:
+                e.set_attribute_value_py(i, value)
+                return
+        setattr(e, name, value)
+
     def _place(self, e, rel_to, origin, xdir):
         """배치를 (다시) 지정한다. 배치 엔티티는 유지해 이를 참조하는 다른 요소의 관계가 끊기지 않는다."""
         f = self.f
-        axis = f.createIfcAxis2Placement3D(f.createIfcCartesianPoint([float(v) for v in origin]),
-                                           f.createIfcDirection([0.0, 0.0, 1.0]),
-                                           f.createIfcDirection([float(v) for v in xdir]))
+        mk = self._mk
+        axis = mk("IfcAxis2Placement3D", mk("IfcCartesianPoint", [float(v) for v in origin]),
+                  mk("IfcDirection", [0.0, 0.0, 1.0]),
+                  mk("IfcDirection", [float(v) for v in xdir]))
         pl = e.ObjectPlacement
         if pl is None:
-            e.ObjectPlacement = f.createIfcLocalPlacement(rel_to, axis)
+            self._set(e, "ObjectPlacement", mk("IfcLocalPlacement", rel_to, axis))
             return
         old = pl.RelativePlacement
         prev = pl.PlacementRelTo
@@ -1001,6 +1106,8 @@ class IfcModel:
         말든(행렬 왕복을 하든 건너뛰든) 결과 값이 같다. 문 본체(`_place` 만 한다)·제자리 수정과 같은 값이 된다."""
         f = self.f
         assert op.ObjectPlacement is not None, "attach_opening 은 `_place` 로 배치를 놓은 개구부에 쓴다"
+        if self._bulk is not None and self._attach_fast(op, wall, filled, origin, xdir):
+            return
         api_feature.add_feature(f, feature=op, element=wall)
         api_feature.add_filling(f, opening=op, element=filled)
         pl = op.ObjectPlacement
@@ -1010,12 +1117,50 @@ class IfcModel:
         ax.Location.Coordinates = tuple(float(v) for v in origin)
         ax.Axis.DirectionRatios = (0.0, 0.0, 1.0)
         ax.RefDirection.DirectionRatios = tuple(float(v) for v in xdir)
-    def _solid(self, pts, depth, z0=0.0):
+
+    def _attach_fast(self, op, wall, filled, origin, xdir) -> bool:
+        """`attach_opening` 의 API 경로(add_feature·add_filling 뒤 값 다시 쓰기)와 같은 엔티티를 같은 순서로·같은 값으로 만든다. 묶음 쓰기 중에만 쓴다(소유자 기록이 없는
+        IFC4·되돌리기 기록 없음이 확인된 파일: begin_bulk). 못 하면 False(아무것도 바꾸지 않았다: 호출 쪽이 API 경로로 간다).
+
+        API 경로가 하는 일: (1) IfcRelVoidsElement 를 만든다 (2) 개구부의 배치를 4x4 행렬로 왕복 계산해 새 배치(점·방향 둘·축·IfcLocalPlacement)로 갈아 끼우고 옛 배치를 지운다
+        (3) IfcRelFillsElement 를 만든다 (4) 그 값을 입력으로 되돌려 쓴다. (2)의 행렬 계산(호출당 열 번 안팎의 numpy 연산, 약 1ms)은 (4)가 결과를 덮어써 값에 영향이 없다:
+        그래서 새 배치를 처음부터 입력 값으로 만들고 옛 배치를 같은 방식(remove_deep2)으로 지운다. STEP 번호는 엔티티를 만든 순서·개수가 정하므로(번호는 재사용하지 않는다) 같다.
+        전제가 어긋나면(이미 관계가 있다, 옛 배치를 다른 곳이 참조한다 등) API 가 하는 일이 달라지므로 쓰지 않는다."""
         f = self.f
-        pl = f.createIfcPolyline([f.createIfcCartesianPoint([float(x), float(y)]) for x, y in list(pts) + [pts[0]]])
-        prof = f.createIfcArbitraryClosedProfileDef("AREA", None, pl)
-        pos = f.createIfcAxis2Placement3D(f.createIfcCartesianPoint([0.0, 0.0, float(z0)]), None, None)
-        return f.createIfcExtrudedAreaSolid(prof, pos, f.createIfcDirection([0.0, 0.0, 1.0]), float(depth))
+        old = op.ObjectPlacement
+        rel_to = wall.ObjectPlacement
+        if (rel_to is None or not old.is_a("IfcLocalPlacement") or op.VoidsElements or filled.FillsVoids
+                or f.get_total_inverses(old) != 1 or old.RelativePlacement is None):
+            return False
+        guid_new = ifcopenshell.guid.new
+        mk = self._mk
+        mk("IfcRelVoidsElement", guid_new(), None, None, None, wall, op)
+        point = mk("IfcCartesianPoint", [float(v) for v in origin])
+        axis = mk("IfcAxis2Placement3D", point, mk("IfcDirection", [0.0, 0.0, 1.0]), mk("IfcDirection", [float(v) for v in xdir]))
+        new = mk("IfcLocalPlacement", rel_to, axis)
+        self._set(op, "ObjectPlacement", new)   # 옛 배치는 이제 개구부가 가리키지 않는다(API 경로는 비웠다가 다시 채운다: 결과 같음)
+        self._set(old, "PlacementRelTo", None)
+        # 옛 배치(`_place` 가 만든 점·방향 둘·축·배치)를 remove_deep2 와 같게 지운다. 그 다섯 엔티티가 서로에게만 참조되는 흔한 꼴이면 바로 지우고(remove_deep2 는
+        # 하위 그래프를 훑는 파이썬 함수라 호출당 약 0.3ms), 아니면(다른 곳이 참조하는 하위 엔티티가 있다) remove_deep2 에 맡긴다
+        oax = old.RelativePlacement
+        parts = (oax.Location, oax.Axis, oax.RefDirection) if oax is not None and oax.is_a("IfcAxis2Placement3D") else None
+        if (parts is not None and None not in parts and f.get_total_inverses(oax) == 1 and all(f.get_total_inverses(p) == 1 for p in parts)
+                and len({p.id() for p in parts}) == 3):
+            f.remove(old)
+            f.remove(oax)
+            for p in parts:
+                f.remove(p)
+        else:
+            ue.remove_deep2(f, old)
+        mk("IfcRelFillsElement", guid_new(), None, None, None, op, filled)
+        return True
+
+    def _solid(self, pts, depth, z0=0.0):
+        mk = self._mk
+        pl = mk("IfcPolyline", [mk("IfcCartesianPoint", [float(x), float(y)]) for x, y in list(pts) + [pts[0]]])
+        prof = mk("IfcArbitraryClosedProfileDef", "AREA", None, pl)
+        pos = mk("IfcAxis2Placement3D", mk("IfcCartesianPoint", [0.0, 0.0, float(z0)]), None, None)
+        return mk("IfcExtrudedAreaSolid", prof, pos, mk("IfcDirection", [0.0, 0.0, 1.0]), float(depth))
 
     def _set_body(self, product, solid):
         """기존 표현이 있으면 항목만 교체한다. 표현·배치 엔티티는 유지해 다른 요소의 참조가 끊기지 않는다. solid 는 목록일 수 있다(스타일은 첫 항목에 입힌다)."""
@@ -1024,8 +1169,9 @@ class IfcModel:
         solid = items[0]
         shape = product.Representation
         if shape is None:
-            rep = f.createIfcShapeRepresentation(self.body, "Body", "SweptSolid", items)
-            product.Representation = f.createIfcProductDefinitionShape(None, None, [rep])
+            mk = self._mk
+            rep = mk("IfcShapeRepresentation", self.body, "Body", "SweptSolid", items)
+            self._set(product, "Representation", mk("IfcProductDefinitionShape", None, None, [rep]))
             self._restore_style(product, solid)
             return
         rep = shape.Representations[0]
@@ -1904,6 +2050,23 @@ class IfcModel:
         # 의도를 IFC 에도 복제한다. 정본은 의도 저장소이고 이 속성셋은 매번 덮어쓴다.
         e = self.ents[eid]
         text = json.dumps(spec["intent"], sort_keys=True, separators=(",", ":"))
+        pw = None
+        if self._bulk is not None:
+            cls = e.is_a()
+            isobj = self._isobj.get(cls)
+            if isobj is None:   # 타입 객체에는 IsDefinedBy 가 없다(HasPropertySets): 예전 경로. 클래스마다 한 번만 묻는다
+                isobj = self._isobj[cls] = e.is_a("IfcObject")
+            if isobj and not e.IsDefinedBy:   # 속성 관계가 하나도 없는 요소(처음 투영)
+                pw = self._pw
+                if pw is None:
+                    w = PsetWriter(self, scan=False)   # 속성 관계가 없는 요소에만 쓰므로 같은 이름의 속성셋이 이미 걸린 일이 없다(IsDefinedBy 훑기·판정 생략)
+                    pw = self._pw = w if w.ok else False
+        if pw and pw.add(eid, INTENT_PSET, [("Intent", text)]):   # 묶음 쓰기 중 처음 쓰는 의도 속성셋은 API 를 거치지 않고 같은 엔티티를 같은 순서로 만든다(PsetWriter)
+            # identity 맞추기: ifcopenshell 엔티티의 해시는 프로세스 전체의 인스턴스 생성 순번(identity: id 가 없는 값 래퍼도 센다)에서 나오고, 관계 목록의 순서는 그 해시가
+            # 정한다. API 경로(add_pset·edit_pset)는 값 래퍼를 하나 더(id 없이) 만들어 속성셋 하나가 순번을 2 늘리는데 PsetWriter 는 1 이다. 이 차이가 이후에 만드는 요소의
+            # 해시를 바꿔 층 관계 목록의 순서(= 내보낸 파일의 바이트)가 main 과 달라지므로 같은 수만큼 값 래퍼를 만들어 버린다(시험 3 이 단계별 IFC 텍스트로 확인한다)
+            self.f.create_entity("IfcLabel", text)
+            return
         cur = ue.get_pset(e, INTENT_PSET, should_inherit=False)
         if cur is None or cur.get("Intent") != text:
             self.set_prop(eid, INTENT_PSET, "Intent", text)
@@ -1924,18 +2087,90 @@ class IfcModel:
             self._pend_contain.setdefault(level_id, []).append(e)
             self.container_of[eid] = level_id
             return
+        fresh = eid not in self.container_of
+        if self._bulk is not None:   # 묶음 쓰기(W2 백 번째 PR): 새 요소는 관계의 대상 목록 갱신을 모았다가 flush 끝에 한 번에 쓴다
+            if fresh and self._bulk_add("c", level_id, e):
+                self.container_of[eid] = level_id
+                return
+            if fresh:
+                self._bulk_sync("c", level_id)   # 이 층의 모아 둔 요소가 있으면 먼저 쓴다(예전 경로가 같은 관계의 목록을 고친다)
+            else:
+                self._bulk_sync_all()
         self.flush_rels()
         if eid in self.container_of:
             api_spatial.unassign_container(f, products=[e])
-        api_spatial.assign_container(f, products=[e], relating_structure=self.ents[level_id])
+        rel = api_spatial.assign_container(f, products=[e], relating_structure=self.ents[level_id])
         self.container_of[eid] = level_id
+        if fresh and self._bulk is not None:
+            self._bulk_open("c", level_id, rel)
 
     def _uncontain(self, eid) -> None:
         """요소를 층에서 뺀다(담겨 있을 때만)."""
         if eid in self.container_of:
+            self._bulk_sync_all()
             self.flush_rels()
             api_spatial.unassign_container(self.f, products=[self.ents[eid]])
             self.container_of.pop(eid)
+
+    # ------------------------------------------------------------ 묶음 쓰기(W2 백 번째 PR, baseline.md 159절)
+    def begin_bulk(self) -> bool:
+        """flush 한 번 동안 새 요소를 층에 담는(IfcRelContainedInSpatialStructure) 호출과 공간을 층에 집합하는(IfcRelAggregates) 호출의 관계 목록 갱신을 모았다가
+        `end_bulk` 에서 관계마다 한 번에 쓴다. ifcopenshell 의 assign_container·assign_object 는 요소 하나를 더할 때마다 대상 목록 전체를 읽어
+        `list(set(기존) | {새 요소})` 로 다시 쓰므로(요소마다 O(N)), 같은 층에 N개를 하나씩 담으면 이차 시간이다(열기 뒤 첫 flush 의 대부분).
+
+        결과는 같은 호출을 하나씩 한 것과 STEP 번호·목록 순서까지 같다: 관계 엔티티는 예전 경로로 첫 요소를 담을 때 같은 자리에서 만들고, 그 뒤 요소의 목록 순서는
+        집합 반복 순서(해시로 정해진다)라 같은 `list(set(L) | {p})` 를 가벼운 열쇠(_OrdKey: 엔티티와 같은 해시)로 되풀이해 정한다(`_seq_union`).
+        소유자 기록이 만들어지는 파일(사람·조직과 응용이 있다)·되돌리기 기록 중·IFC4 가 아닌 파일은 쓰지 않는다(False). 이미 켜져 있으면 False(켠 쪽이 끝낸다)."""
+        f = self.f
+        if (self._bulk is not None or f.schema_identifier != "IFC4" or f.transaction is not None
+                or f.by_type("IfcPersonAndOrganization") or f.by_type("IfcApplication")):
+            return False
+        self._bulk = {}
+        self._pw = None   # 의도 속성셋 쓰기기는 처음 필요할 때 만든다(project)
+        return True
+
+    def end_bulk(self) -> None:
+        """모아 둔 관계 목록 갱신을 쓰고 묶음 쓰기를 끈다(켜져 있지 않으면 아무것도 하지 않는다). 쓰다 실패해도 끈다."""
+        if self._bulk is None:
+            return
+        try:
+            self.flush_rels()   # 타입 관계에 모아 둔 인스턴스(덧붙이기)
+            self._bulk_sync_all()
+        finally:
+            self._bulk = None
+            self._pw = None
+
+    def _bulk_add(self, tag: str, key: str, e) -> bool:
+        """새 요소 e 의 관계 갱신을 모은다. 이 관계(tag: "c" 담기·"a" 집합, key: 층 id)를 이미 장부에 올렸고 e 가 새 요소(아무 관계도 배치도 없다)이면 모으고 True.
+        아니면 아무것도 바꾸지 않고 False(호출 쪽이 예전 경로로 간다)."""
+        bk = self._bulk.get((tag, key))
+        if bk is None or self.f.get_total_inverses(e) or e.ObjectPlacement is not None:
+            return False
+        bk.add(e)
+        return True
+
+    def _bulk_open(self, tag: str, key: str, rel) -> None:
+        """예전 경로로 첫 요소를 담은 직후: 그 관계를 장부에 올려 다음 요소부터 모은다(소유자 기록이 붙은 관계는 올리지 않는다)."""
+        if rel is None or rel.OwnerHistory is not None:
+            return
+        self._bulk[(tag, key)] = _RelBulk(rel, "RelatedElements" if tag == "c" else "RelatedObjects")
+
+    def _bulk_sync(self, tag: str, key: str) -> None:
+        """이 관계에 모아 둔 요소가 있으면 지금 쓰고 장부에서 뺀다(다음에 이 관계에 더하는 요소는 예전 경로로 다시 올린다)."""
+        bk = self._bulk.pop((tag, key), None)
+        if bk is not None and bk.pend:
+            bk.write()
+
+    def _bulk_sync_all(self) -> None:
+        """모아 둔 것을 모두 쓰고 장부를 비운다(관계 목록을 다른 경로가 읽거나 고치기 전에 부른다)."""
+        b = self._bulk
+        if not b:
+            return
+        items = list(b.values())
+        b.clear()
+        for bk in items:
+            if bk.pend:
+                bk.write()
 
     # ------------------------------------------------------------ 스택 벽(W2 일곱 번째 PR, ARC-09)
     # 스택 벽 = 형상 없는 IfcWall(층에 담긴다) + 부분 벽 IfcWall 들의 IfcRelAggregates(GlobalId = part_guid(스택 벽, "agg"), 대상은 구간 순서).
@@ -2635,7 +2870,7 @@ class IfcModel:
 
     def _project_wall(self, eid, spec):
         e = self.ents[eid]
-        e.Name = spec["name"]
+        self._set(e, "Name", spec["name"])
         x, y = spec["origin"]
         c, sn = spec["xdir"]
         # 층에 담는 호출이 배치를 건드릴 수 있으므로 담은 뒤에 배치를 확정한다
@@ -3877,16 +4112,28 @@ class IfcModel:
         분류는 ObjectType 에 둔다(비어 있으면 비운다)."""
         f = self.f
         e = self.ents[eid]
-        e.Name = spec["name"]
-        e.ObjectType = spec["category"] or None
-        e.PredefinedType = "INTERNAL"
+        st = self._set
+        st(e, "Name", spec["name"])
+        st(e, "ObjectType", spec["category"] or None)
+        st(e, "PredefinedType", "INTERNAL")
         lv = spec["level"]
         if self.container_of.get(eid) != lv:
-            self.flush_rels()
-            if eid in self.container_of:
-                api_aggregate.unassign_object(f, products=[e])
-            api_aggregate.assign_object(f, products=[e], relating_object=self.ents[lv])
-            self.container_of[eid] = lv
+            fresh = eid not in self.container_of
+            if self._bulk is not None and fresh and self._bulk_add("a", lv, e):   # 묶음 쓰기(W2 백 번째 PR): 새 공간은 층의 집합 목록 갱신을 모은다
+                self.container_of[eid] = lv
+            else:
+                if self._bulk is not None:
+                    if fresh:
+                        self._bulk_sync("a", lv)
+                    else:
+                        self._bulk_sync_all()
+                self.flush_rels()
+                if eid in self.container_of:
+                    api_aggregate.unassign_object(f, products=[e])
+                rel = api_aggregate.assign_object(f, products=[e], relating_object=self.ents[lv])
+                self.container_of[eid] = lv
+                if fresh and self._bulk is not None:
+                    self._bulk_open("a", lv, rel)
         self._place(e, self.ents[lv].ObjectPlacement, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0))
         if spec.get("holes"):   # 섬 구멍(방 안의 기둥·닫힌 벽 고리): 구멍 있는 프로필을 압출한다
             self._set_body(e, self._voided_solid(spec["boundary"], spec["holes"], spec["height"], 0.0))
@@ -3964,9 +4211,10 @@ class IfcModel:
         f = self.f
         e = self.ents[eid]
         wall = self.ents[spec["host"]]
-        e.Name = spec["name"]
-        e.OverallWidth = float(spec["width"])
-        e.OverallHeight = float(spec["height"])
+        st = self._set
+        st(e, "Name", spec["name"])
+        st(e, "OverallWidth", float(spec["width"]))
+        st(e, "OverallHeight", float(spec["height"]))
         origin = (float(spec["offset"]), 0.0, float(spec["sill"]))
         xdir = (1.0, 0.0, 0.0)
         at = spec.get("at")
@@ -3991,12 +4239,16 @@ class IfcModel:
             self._set_body(op, self._solid(rect, spec["height"]))
             return
         self._unproject_door(eid)
-        op = api_root.create_entity(f, ifc_class="IfcOpeningElement")
-        op.GlobalId = self._opening_gid.get(eid) or opening_guid(eid)
-        op.Name = spec["name"] + "-opening"
+        if self._bulk is not None:   # 소유자 기록이 없는 IFC4(begin_bulk 가 확인했다): api_root.create_entity 가 하는 일은 GlobalId 를 채우는 것뿐이다(개구부는 기본값을 더 채우는 클래스가 아니다)
+            op = self._mk("IfcOpeningElement", self._opening_gid.get(eid) or opening_guid(eid))
+        else:
+            op = api_root.create_entity(f, ifc_class="IfcOpeningElement")
+            op.GlobalId = self._opening_gid.get(eid) or opening_guid(eid)
+        st(op, "Name", spec["name"] + "-opening")
         self._place(op, wall.ObjectPlacement, origin, xdir)
-        op.Representation = f.createIfcProductDefinitionShape(None, None, [
-            f.createIfcShapeRepresentation(self.body, "Body", "SweptSolid", [self._solid(rect, spec["height"])])])
+        mk = self._mk
+        st(op, "Representation", mk("IfcProductDefinitionShape", None, None, [
+            mk("IfcShapeRepresentation", self.body, "Body", "SweptSolid", [self._solid(rect, spec["height"])])]))
         self.attach_opening(op, wall, e, origin, xdir)
         self.openings[eid] = op
         self._opening_gid[eid] = op.GlobalId

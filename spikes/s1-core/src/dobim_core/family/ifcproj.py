@@ -344,7 +344,7 @@ def _type_rel(model, type_eid: str, inst_eid: str):
         # 불변식: type_of[인스턴스] == 타입 id 이면 그 인스턴스는 타입의 관계에 들어 있다(가져올 때 이어받거나 이 함수가 넣은 것이고,
         # 빼는 곳은 _untype 뿐이다). 관계의 대상 목록 전체를 훑는 `e not in rel.RelatedObjects` 는 같은 타입 인스턴스가 N개면
         # 인스턴스마다 O(N) 이라 가져오기가 이차 시간이 되므로 쓰지 않는다.
-        if model.defer_rels:
+        if model.defer_rels or model._bulk is not None:   # 묶음 쓰기(W2 백 번째 PR): 같은 타입 인스턴스 N개를 하나씩 더하면 목록을 매번 다시 쓴다(O(N^2)). 덧붙이기라 모아 한 번에 써도 같다(IfcModel.end_bulk 가 쓴다)
             model._pend_type.setdefault(type_eid, []).append(e)
         else:
             rel.RelatedObjects = list(rel.RelatedObjects) + [e]
