@@ -1299,7 +1299,20 @@ class Engine:
 
     # ------------------------------------------------------------ IFC 투영 (T1 이후, 요청 시)
     def flush_ifc(self) -> int:
-        """바뀐 요소만 IFC 로 다시 투영한다. 스펙 노드의 변경 스탬프가 같으면 건너뛴다(조기 차단)."""
+        """바뀐 요소만 IFC 로 다시 투영한다. 스펙 노드의 변경 스탬프가 같으면 건너뛴다(조기 차단).
+
+        투영하는 동안 파이썬 순환 쓰레기 수집(gc)을 멈추고 끝나면 원래대로 되돌린다(W2 백 번째 PR, baseline.md 159절). 5만 요소 모델은 살아 있는 파이썬 객체가
+        수백만 개라 전체 수집(gen2) 한 번이 0.5~4초이고 투영은 그 객체를 쉼 없이 만들어 flush 하나에 여러 번 불린다. 언제 불리는지는 그때까지의 할당 이력에 달려 있어
+        0.7초짜리 편집 flush 에 4초 정지가 얹히기도 했다(bench: 벽 200개를 옮긴 뒤 flush). flush 안에서는 멈춰 두면 정지가 flush 시간에 끼지 않는다."""
+        gc_on = gc.isenabled()
+        gc.disable()
+        try:
+            return self._flush_ifc()
+        finally:
+            if gc_on:
+                gc.enable()
+
+    def _flush_ifc(self) -> int:
         self.sync()
         self._touch_pending()
         n = 0
@@ -1320,32 +1333,39 @@ class Engine:
             plan = ((kind, sorted(by_kind.get(kind, ()))) for kind in PROJECTED_KINDS)
         self._spec_mode = "full" if full else "delta"
         seen = 0
-        for kind, eids in plan:   # 투영 순서는 kinds.py 가 정한다(타입이 인스턴스보다 먼저: 인스턴스가 타입의 표현 지도를 가리킨다)
-            for eid in eids:
-                if self.st.el[eid]["origin"] != "authored":
-                    continue   # 외래·분리 요소의 형상은 IFC 가 정본이다: 투영하지 않는다(동결)
-                seen += 1
-                spec = self.g.q(Q.ifc_spec, eid)
-                stamp = self.g.nodes[(Q.ifc_spec, eid)].changed
-                if self._proj_stamp.get(eid) != stamp:
-                    # 가져온 뒤 이 세션에서 한 번도 투영하지 않았고 명세가 가져올 때와 같으면, 들어온 엔티티가 이미 그 투영이다(가져오기가
-                    # 클로저 해시로 확인했다). 다시 투영하면 외부 도구가 붙인 스타일·개구부 신원처럼 의도 밖의 부분이 사라지므로 그대로 둔다.
-                    if (self.ifc.base_mode and eid not in self._proj_stamp and eid in self.ifc.base_ents
-                            and self._import_spec.get(eid) == digest(spec)):
-                        self._proj_stamp[eid] = stamp
-                        continue
-                    try:
-                        self.ifc.project(eid, spec)
-                    except BaseException as ex:
-                        # 투영이 중간에 멈추면 고아 개구부·반쯤 놓인 배치가 남을 수 있다: 오염으로 표시하고 다시 만든다
-                        self._taint(f"투영 {eid}", ex)
+        # 묶음 쓰기(W2 백 번째 PR, baseline.md 159절): 이 flush 가 새로 투영하는 요소의 층 담기·집합 관계 목록 갱신을 모았다가 투영이 끝나면(실패해도) 한 번에 쓴다.
+        # 하나씩 더하면 요소마다 관계의 대상 목록 전체를 다시 쓰기 때문이다. 쓰는 순서·목록 순서는 하나씩 한 것과 같다(IfcModel.begin_bulk)
+        bulk = self.ifc.begin_bulk()
+        try:
+            for kind, eids in plan:   # 투영 순서는 kinds.py 가 정한다(타입이 인스턴스보다 먼저: 인스턴스가 타입의 표현 지도를 가리킨다)
+                for eid in eids:
+                    if self.st.el[eid]["origin"] != "authored":
+                        continue   # 외래·분리 요소의 형상은 IFC 가 정본이다: 투영하지 않는다(동결)
+                    seen += 1
+                    spec = self.g.q(Q.ifc_spec, eid)
+                    stamp = self.g.nodes[(Q.ifc_spec, eid)].changed
+                    if self._proj_stamp.get(eid) != stamp:
+                        # 가져온 뒤 이 세션에서 한 번도 투영하지 않았고 명세가 가져올 때와 같으면, 들어온 엔티티가 이미 그 투영이다(가져오기가
+                        # 클로저 해시로 확인했다). 다시 투영하면 외부 도구가 붙인 스타일·개구부 신원처럼 의도 밖의 부분이 사라지므로 그대로 둔다.
+                        if (self.ifc.base_mode and eid not in self._proj_stamp and eid in self.ifc.base_ents
+                                and self._import_spec.get(eid) == digest(spec)):
+                            self._proj_stamp[eid] = stamp
+                            continue
                         try:
-                            self._heal()
-                        except DobimError as healing_failed:
-                            raise healing_failed from ex
-                        raise
-                    self._proj_stamp[eid] = stamp
-                    n += 1
+                            self.ifc.project(eid, spec)
+                        except BaseException as ex:
+                            # 투영이 중간에 멈추면 고아 개구부·반쯤 놓인 배치가 남을 수 있다: 오염으로 표시하고 다시 만든다
+                            self._taint(f"투영 {eid}", ex)
+                            try:
+                                self._heal()
+                            except DobimError as healing_failed:
+                                raise healing_failed from ex
+                            raise
+                        self._proj_stamp[eid] = stamp
+                        n += 1
+        finally:
+            if bulk:
+                self._end_bulk()
         self._spec_seen = seen
         if full:   # 전체를 훑었으니 장부는 비운다(훑는 동안 쌓인 표시는 없다: 표시는 touch 에서만 생기고 touch 는 flush 맨 앞에서 끝났다)
             self._spec_dirty.clear()
@@ -1356,6 +1376,19 @@ class Engine:
             self._spec_todo -= cand
         self._flush_defs()
         return n
+
+    def _end_bulk(self) -> None:
+        """묶음 쓰기를 끝내며 모아 둔 관계 목록 갱신을 쓴다. 쓰다 실패하면 IFC 가 로그와 어긋났을 수 있으므로 오염으로 표시하고 다시 만든다
+        (투영 중 실패로 이미 다시 만들었다면 self.ifc 는 새 모델이라 할 일이 없다)."""
+        try:
+            self.ifc.end_bulk()
+        except BaseException as ex:
+            self._taint("묶음 쓰기", ex)
+            try:
+                self._heal()
+            except DobimError as healing_failed:
+                raise healing_failed from ex
+            raise
 
     def appearance_map(self) -> dict:
         """재료 외관 정의 행(matdef) -> {재료 이름: (r, g, b, 투명도, 광택)}. 정의가 없으면 빈 표(IFC 는 18단계 그대로)."""
