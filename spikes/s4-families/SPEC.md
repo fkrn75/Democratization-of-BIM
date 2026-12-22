@@ -275,7 +275,8 @@
 
 - `error.path`/`error.message`/`error.hint` 는 **첫 번째** 문제다. `details.total` 은 전체 문제 수, `details.issues` 는 앞의 5개(각 항목: `level`, `code`, `path`(JSON 포인터), `message`, `hint`).
 - `family.validate` 는 오류 대신 `result` 에 `{ok, checks, total_errors, errors[], warnings[]}` 로 돌려준다(응답 크기 때문에 오류 20개·경고 10개까지).
-- 호스트 치수(`wall.set`)를 바꾸다 호스팅된 인스턴스의 제약이 깨지면 `CONSTRAINT`(`details.instance`, `details.issue`)로 거절된다. 이미 깨진 값이 로그에 있는 프로젝트(구버전)도 열리고, 그 인스턴스는 형상이 비는 오류 상태로 `model.validate` 에 `errors` 로 보고된다. 벽 값을 고치면 정상으로 돌아온다.
+- 호스트 문맥(`host_thickness`·`host_height`)을 읽는 제약은 배치·투영(`family.place`·`set`·`set_type`·`wall.set` 등)에서 깨져도 **거절하지 않고 경고**한다(벽이 얇아도 문을 놓는다). 그렇게 벗어난 인스턴스는 `model.validate` 가 `warnings` 로 다시 보고한다(인스턴스 id·호스트 id·제약 메시지). 검증(`family.validate`·`register`)은 이 제약도 엄격히 본다.
+- 그 밖의 평가 실패(형상 퇴화, 호스트를 읽지 않는 제약 위반)나 개구부가 벽 밖으로 나가는 변경은 `CONSTRAINT`(`details.instance`, 평가 실패면 `details.issue`)로 거절된다. 이미 깨진 값이 로그에 있는 프로젝트(구버전)도 열리고, 그 인스턴스는 형상이 비는 오류 상태로 `model.validate` 에 `errors` 로 보고된다. 값을 고치면 정상으로 돌아온다.
 
 ## 13. 흔한 실수
 
@@ -285,7 +286,7 @@
 4. 열거 매개변수는 문자열이다: `swing == 'L'`. 따옴표를 빼면 정의되지 않은 이름 오류.
 5. 정수 매개변수가 필요한 반복 횟수는 `type: "int"` 와 `min`/`max` 로 막는다(`repeat.count` 는 0..50 정수여야 한다).
 6. 구멍(공극)을 뚫는 형상은 대상보다 두께 방향으로 넉넉히 길게(`range` 를 크게) 잡는다.
-7. 문처럼 벽에 들어가는 패밀리의 두께는 `host_thickness` 를 쓴다. 벽이 얇은 경우 제약 `host_thickness >= ...` 로 막는다.
+7. 문처럼 벽에 들어가는 패밀리의 두께는 `host_thickness` 를 쓴다. 벽이 얇은 경우는 제약 `host_thickness >= ...` 로 적는다(배치를 막지 않고 경고한다).
 8. `Pset_` 접두사는 표준 전용이다. 자기 속성은 `DoBIM_` 같은 접두사로.
 9. `USERDEFINED` 를 쓰면 `ElementType`(타입)과 `ObjectType`(인스턴스)를 같이 쓴다.
 10. 평면 기호의 호 `start`/`end` 는 도(deg)이고 `end` 가 더 커야 한다. 반시계 방향.

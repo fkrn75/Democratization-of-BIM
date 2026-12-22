@@ -201,6 +201,9 @@ def build() -> ids.Ids:
 def write(path: Path) -> None:
     doc = build()
     doc.to_xml(str(path))
+    # to_xml 은 Windows 에서 CRLF 로 쓴다. 커밋한 IDS 와 코어 패키지 데이터는 LF(.gitattributes eol=lf)이고 바이트 단위로 비교하므로 LF 로 맞춘다
+    path = Path(path)
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
 
 
 if __name__ == "__main__":

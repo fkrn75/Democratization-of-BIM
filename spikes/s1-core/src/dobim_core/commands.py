@@ -27,6 +27,8 @@ from dobim_core import queries as Q
 from dobim_core import registry
 from dobim_core import spacesep as SS
 from dobim_core.errors import DobimError
+from dobim_core.family import spec as FS
+from dobim_core.family.evaluate import host_constraint
 from dobim_core import kinds as K
 from dobim_core import wallcut as WC
 from dobim_core import walltop as WT
@@ -4689,8 +4691,66 @@ def model_validate(ctx, a: Validate):
     # 파라미터 안의 id 참조와 관계가 같은 뜻을 담는 곳(치수·태그의 view ↔ annot_of, 인스턴스의 type ↔ of_type)이 어긋나면 오류다:
     # 한쪽만 옮겨진 병합 결과 등이 둘이 다른 대상을 가리키게 한다
     skew = _param_rel_skew(ctx)
-    return {"errors": v["errors"] + len(dangling) + len(bad) + len(skew), "warnings": v["warnings"],
-            "violations": (bad + skew + v["samples"] + samples)[:8]}
+    # 호스트 벽이 레시피 권장을 벗어난 패밀리 인스턴스(W2 열세 번째 PR 로 거절에서 경고로 낮춘 상태)는 오류가 아니라 경고로 다시 보고한다:
+    # 바꾸는 명령의 응답 경고를 놓쳐도 여기서 찾을 수 있다. 벗어난 것이 없으면 응답은 이전과 글자까지 같다
+    advice = _hosted_advice(ctx)
+    result = {"errors": v["errors"] + len(dangling) + len(bad) + len(skew), "warnings": v["warnings"] + len(advice),
+              "violations": (bad + skew + v["samples"] + samples)[:8]}
+    for line in _fit_advice(advice, result):
+        ctx.warn(line)
+    return result
+
+
+ADVICE_ENVELOPE = (500, 300)   # 응답 봉투에서 result·warnings 밖의 몫(바이트, 추정 토큰)과 끝줄 자리
+
+
+def _fit_advice(advice: list, result: dict) -> list:
+    """권장 벗어남 문장을 응답 크기 상한(limits) 안에 들어가는 만큼만 남긴다(한 줄 길이는 변경 응답의 경고 상한과 같다).
+    다 못 담으면 끝줄에 남은 개수를 적는다. 개수 전체는 result 의 warnings 에 센다. 첫 줄은 언제나 싣는다."""
+    used_b = limits.jsize(result) + ADVICE_ENVELOPE[0]
+    used_t = limits.est_tokens(result) + ADVICE_ENVELOPE[1]
+    out = []
+    for line in advice:
+        if len(line) > limits.MAX_WARNING_CHARS:
+            line = line[:limits.MAX_WARNING_CHARS - 1] + "…"
+        b, t = limits.jsize(line), limits.est_tokens(line) + limits.W_LIST_ENTRY
+        if out and (used_b + b > limits.RESPONSE_CAP_BYTES or used_t + t > limits.RESPONSE_CAP_TOKENS):
+            out.append(f"호스트 권장을 벗어난 패밀리 인스턴스가 {len(advice) - len(out)}개 더 있다(모두 {len(advice)}개). "
+                       "위의 벽 값을 고친 뒤 다시 실행하면 나머지가 보인다")
+            break
+        used_b += b
+        used_t += t
+        out.append(line)
+    return out
+
+
+def _hosted_advice(ctx) -> list:
+    """호스트 문맥(벽 두께·높이) 제약이 깨진 호스팅 패밀리 인스턴스마다 한 문장(인스턴스 id·호스트 id·레시피 메시지).
+    평가는 투영이 이미 채운 평가 캐시(family.spec)를 읽고, 같은 타입·인스턴스 값·호스트 치수는 한 번만 본다.
+    호스트 제약이 없는 레시피(창 등)는 평가하지 않는다. 평가할 수 없는 인스턴스는 위에서 오류로 이미 보고한다."""
+    st = ctx.st
+    reads_host: dict = {}   # 타입 id -> 레시피에 호스트 문맥을 읽는 제약이 있는가
+    seen: dict = {}
+    out = []
+    for eid in sorted(st.by_kind.get("finst", ())):
+        spec = ctx.eng.g.q(Q.ifc_spec, eid)
+        host, tid = spec.get("host"), spec.get("type")
+        if not host or spec.get("error"):
+            continue
+        tp = st.el[tid]["params"]
+        if tid not in reads_host:
+            reads_host[tid] = any(host_constraint(c["expr"]) for c in tp["recipe"].get("constraints", ()))
+        if not reads_host[tid]:
+            continue
+        wp, values = st.el[host]["params"], st.el[eid]["params"]["values"]
+        key = (tid, repr(values), wp["thickness"], wp["height"])
+        msgs = seen.get(key)
+        if msgs is None:
+            ev = FS.finst_eval(tp, {"values": values}, {"host_thickness": wp["thickness"], "host_height": wp["height"]})
+            msgs = seen[key] = "; ".join(ev.get("host_warnings", ()))
+        if msgs:
+            out.append(f"패밀리 인스턴스 {eid} 가 호스트 벽 {host}(두께 {wp['thickness']:g}mm·높이 {wp['height']:g}mm)의 레시피 권장을 벗어난다: {msgs}")
+    return out
 
 
 def _param_rel_skew(ctx) -> list:

@@ -25,18 +25,40 @@ def reopen(sess):
 
 
 # ---------------------------------------------------------------- 1. 호스트 형상 변경과 호스팅된 인스턴스 제약
-def test_wall_set_두께가_인스턴스_제약을_깨면_거절하고_상태를_안_바꾼다(sess):
+# 호스트 문맥(벽 두께·높이)을 읽는 레시피 제약은 거절이 아니라 경고다(W2 열세 번째 PR, ARC-23, baseline 71.1절: 얇은 벽의 문).
+# 형상이 퇴화하거나 개구부가 벽 밖으로 나가는 것은 여전히 CONSTRAINT 이고 상태를 바꾸지 않는다.
+def check_advice(sess, ids, host=F.W3):
+    """model.validate: 오류는 0, 권장을 벗어난 인스턴스(ids)만 호스트·레시피 메시지와 함께 경고한다."""
+    r = sess.run("model.validate", {})
+    v = ok(r)
+    assert v["errors"] == 0 and v["violations"] == [] and v["warnings"] == len(ids), r
+    assert len(r["warnings"]) == len(ids), r
+    for d, line in zip(sorted(ids), r["warnings"]):
+        assert d in line and host in line and "벽이 문짝 두께보다 20mm 이상 두꺼워야 한다" in line, line
+
+
+def test_wall_set_두께가_인스턴스_권장을_벗어나면_경고하고_바꾼다(sess):
     d = ok(sess.run("family.place", {"family": "door.single", "host": F.W3, "offset": 1500}))["id"]
-    rev, h = sess.eng.rev, sess.eng.hashes()
+    check_advice(sess, [])
+    rev = sess.eng.rev
     r = sess.run("wall.set", {"id": F.W3, "thickness": 50})
-    assert not r["ok"] and r["error"]["code"] == "CONSTRAINT" and r["error"]["path"] == "/thickness"
-    assert d in r["error"]["message"] and r["error"]["details"]["issue"]["code"] == "E_CONSTRAINT"
+    ok(r)
+    assert sess.eng.rev == rev + 1 and any(d in w and "20mm" in w for w in r["warnings"]), r
+    check_advice(sess, [d])
+    # 그 상태에서도 개구부가 벽 밖으로 나가는 변경은 거절하고 상태·해시를 안 바꾼다
+    rev, h = sess.eng.rev, sess.eng.hashes()
+    r = sess.run("wall.set", {"id": F.W3, "height": 2000})
+    assert not r["ok"] and r["error"]["code"] == "CONSTRAINT" and r["error"]["path"] == "/height" and d in r["error"]["message"]
     assert sess.eng.rev == rev and sess.eng.hashes() == {**h, "rev": rev}
-    # 경계: 문짝 두께 + 20 이상이면 허용
-    ok(sess.run("wall.set", {"id": F.W3, "thickness": 120}))
-    assert ok(sess.run("model.validate", {}))["errors"] == 0
     reopen(sess)
-    assert ok(sess.run("model.validate", {}))["errors"] == 0
+    check_advice(sess, [d])
+    # 경계: 문짝 두께(40) + 20 = 60 이상이면 경고가 없다
+    ok(sess.run("wall.set", {"id": F.W3, "thickness": 59}))
+    check_advice(sess, [d])
+    r = sess.run("wall.set", {"id": F.W3, "thickness": 60})
+    ok(r)
+    assert not any(d in w for w in r["warnings"]), r
+    check_advice(sess, [])
 
 
 def test_wall_set_높이가_개구부보다_낮아지면_거절(sess):
@@ -54,32 +76,59 @@ def test_wall_set_축선이_창_개구부를_벗어나면_거절하고_안전하
     assert sess.eng.derived_hash() == sess.eng.derived_hash(reference=True)
 
 
-def test_wall_set_이_여러_호스팅_인스턴스_중_하나만_깨도_거절(sess):
-    ok(sess.run("family.place", {"family": "window.fixed", "host": F.W3, "offset": 4500}))
-    ok(sess.run("family.place", {"family": "door.single", "host": F.W3, "offset": 1500}))
-    assert sess.run("wall.set", {"id": F.W3, "thickness": 50})["error"]["code"] == "CONSTRAINT"
-
-
-def test_이미_제약을_깬_프로젝트도_열리고_보고하고_고치면_복구된다(sess):
-    """구버전이 만든 프로젝트(로그에 이미 깨진 벽 두께가 있음)를 시뮬레이션한다: 열려야 하고, model.validate 가 오류로 보고하며,
-    값을 고치면 정상으로 돌아온다. 이전에는 Engine(path) 자체가 FamilyError 로 실패해 프로젝트를 영구히 못 열었다."""
+def test_wall_set_이_여러_호스팅_인스턴스_중_벗어난_것만_경고하고_넘치면_거절(sess):
+    w = ok(sess.run("family.place", {"family": "window.fixed", "host": F.W3, "offset": 4500}))["id"]
     d = ok(sess.run("family.place", {"family": "door.single", "host": F.W3, "offset": 1500}))["id"]
+    r = sess.run("wall.set", {"id": F.W3, "thickness": 50})
+    ok(r)
+    assert any(d in x for x in r["warnings"]) and not any(w in x for x in r["warnings"]), r   # 창 레시피에는 호스트 제약이 없다
+    check_advice(sess, [d])
+    # 둘 중 문만 새 높이를 넘어도 거절하고 상태를 안 바꾼다
+    rev, h = sess.eng.rev, sess.eng.hashes()
+    r = sess.run("wall.set", {"id": F.W3, "height": 2000})
+    assert r["error"]["code"] == "CONSTRAINT" and d in r["error"]["message"], r
+    assert sess.eng.rev == rev and sess.eng.hashes() == {**h, "rev": rev}
+
+
+def _edit_row(sess, eid, change):
+    """엔진을 닫고 저장된 요소 params 를 직접 고친 뒤 다시 연다(구버전·손상 로그 시뮬레이션)."""
     sess.eng.close()
     con = sqlite3.connect(sess.path)
-    row = con.execute("SELECT params FROM element WHERE id=?", (F.W3,)).fetchone()
-    p = json.loads(row[0])
-    p["thickness"] = 50.0
-    con.execute("UPDATE element SET params=? WHERE id=?", (json.dumps(p), F.W3))
+    p = json.loads(con.execute("SELECT params FROM element WHERE id=?", (eid,)).fetchone()[0])
+    change(p)
+    con.execute("UPDATE element SET params=? WHERE id=?", (json.dumps(p), eid))
     con.commit()
     con.close()
     sess.eng = Engine(sess.path, "t")          # 예전에는 여기서 예외
     sess.env.adopt(sess.path, sess.eng)
+
+
+def test_이미_권장을_벗어난_프로젝트도_열리고_경고하고_고치면_사라진다(sess):
+    """로그에 이미 얇은 벽 두께가 있는 프로젝트: 열려야 하고 model.validate 가 경고로 보고하며, 값을 고치면 경고가 없어진다."""
+    d = ok(sess.run("family.place", {"family": "door.single", "host": F.W3, "offset": 1500}))["id"]
+    _edit_row(sess, F.W3, lambda p: p.update(thickness=50.0))
     sess.eng.hashes()                           # 해시·flush 도 예외 없이
-    v = ok(sess.run("model.validate", {}))
-    assert v["errors"] >= 1 and any(d in x and "E_CONSTRAINT" in x for x in v["violations"])
+    check_advice(sess, [d])
     ok(sess.run("element.query", {"limit": 5}))
-    ok(sess.run("wall.set", {"id": F.W3, "thickness": 250}))    # 고치면 복구
-    assert ok(sess.run("model.validate", {}))["errors"] == 0
+    ok(sess.run("wall.set", {"id": F.W3, "thickness": 250}))
+    check_advice(sess, [])
+    assert sess.eng.intent_consistency() == []
+    assert sess.eng.derived_hash() == sess.eng.derived_hash(reference=True)
+
+
+def test_이미_제약을_깬_프로젝트도_열리고_보고하고_고치면_복구된다(sess):
+    """구버전·손상 로그에 평가할 수 없는 값(열거에 없는 swing)이 이미 있는 프로젝트: 열려야 하고, model.validate 가 오류로 보고하며,
+    값을 고치면 정상으로 돌아온다. 이전에는 Engine(path) 자체가 FamilyError 로 실패해 프로젝트를 영구히 못 열었다."""
+    d = ok(sess.run("family.place", {"family": "door.single", "host": F.W3, "offset": 1500}))["id"]
+    _edit_row(sess, d, lambda p: p["values"].update(swing="X"))
+    sess.eng.hashes()                           # 해시·flush 도 예외 없이
+    r = sess.run("model.validate", {})
+    v = ok(r)
+    assert v["errors"] == 1 and len(v["violations"]) == 1 and d in v["violations"][0] and "E_PARAM" in v["violations"][0], r
+    assert v["warnings"] == 0 and r["warnings"] == []      # 평가할 수 없는 인스턴스는 오류로만 센다
+    ok(sess.run("element.query", {"limit": 5}))
+    ok(sess.run("family.set", {"id": d, "values": {"swing": "L"}}))    # 고치면 복구
+    check_advice(sess, [])
     assert sess.eng.intent_consistency() == []
     assert sess.eng.derived_hash() == sess.eng.derived_hash(reference=True)
 
