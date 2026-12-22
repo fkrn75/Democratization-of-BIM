@@ -821,10 +821,12 @@ def _wall_height(ctx, host_id: str) -> float:
 def check_hosted_fit(ctx, wall_id: str, old_wp: dict, new_wp: dict) -> None:
     """벽 치수(두께·높이·축선)가 바뀔 때 호스팅된 패밀리 인스턴스를 새 값으로 미리 재평가한다.
 
-    레시피 제약(예: host_thickness >= leaf_t + 20)이 깨지거나 개구부가 새 벽 밖으로 나가면 CONSTRAINT 로 거절해
+    평가가 실패하거나(형상 퇴화, 호스트를 읽지 않는 제약 위반 등) 개구부가 새 벽 밖으로 나가면 CONSTRAINT 로 거절해
     커밋 전에 막는다. (이전에는 wall.set 이 ok 로 로그에 남고 flush 때 FamilyError → INTERNAL, 재오픈 실패였다.)
+    호스트 문맥을 읽는 레시피 제약(예: host_thickness >= leaf_t + 20)만 깨지면 거절하지 않고 경고한다(W2 열세 번째 PR, ARC-23).
+    그렇게 벗어난 인스턴스는 model.validate 가 경고로 다시 보고한다.
     개구부 크기가 호스트 높이에 따라 달라지는 레시피면 저장된 width/height(파생값)도 새 값으로 맞춘다.
-    호스트 형상을 바꾸는 커맨드는 wall.set 뿐이다(wall.move 는 평행이동이라 두께·높이·길이가 그대로고, join 은 파생 트림만 바꾼다).
+    wall.set·곡선 벽 호 편집·벽 유형 적용이 부른다(wall.move 는 평행이동이라 두께·높이·길이가 그대로고, join 은 파생 트림만 바꾼다).
     """
     changed = next((k for k in ("thickness", "height", "axis") if old_wp[k] != new_wp[k]), None)
     if changed is None and WT.base(old_wp) != WT.base(new_wp):   # 바닥 오프셋(22단계)만 바뀌어도 높이 범위를 다시 본다
