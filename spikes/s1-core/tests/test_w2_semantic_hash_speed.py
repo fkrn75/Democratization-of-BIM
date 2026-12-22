@@ -13,6 +13,7 @@ IFC 의미 해시(`IfcModel.semantic_hash`, 명령 `model.hash` 의 `ifc`)는 Gl
    + main 에서 구한 골든
 6. C++ 경로를 못 쓰는 빌드로의 물러섬
 합성 데이터만 쓴다."""
+import gc
 import hashlib
 import json
 import os
@@ -659,6 +660,26 @@ def test_3_스타일이_있으면_예전처럼_훑고_같은_값이다(tmp_path,
         same(f, "style")
     finally:
         s.close()
+
+
+def test_3_해시가_만든_사전은_수집기_없이_풀린다(tmp_path):
+    """메모가 재귀 클로저의 순환에 붙어 남으면, gc 를 멈춘 동안 만든 사전 전부(요소 수에 비례)의 수집이 해시 직후의 작업에 몰린다.
+    해시 뒤에 남는 순환 쓰레기는 모델 크기와 무관하게 몇 개뿐이어야 한다(시간이 아니라 객체 수)."""
+    left = []
+    for n in (10, 40):
+        s = _plain_model(tmp_path, n)
+        try:
+            s.eng.ifc.semantic_hash()   # 첫 호출의 일회성(C++ 경로 확인 등)을 뺀다
+            gc.collect()
+            gc.disable()   # 도중의 자동 수집이 세는 값을 가리지 않게
+            try:
+                s.eng.ifc.semantic_hash()
+                left.append(gc.collect())   # 꺼 둔 상태에서도 직접 부르면 수거하고 개수를 돌려준다
+            finally:
+                gc.enable()
+        finally:
+            s.close()
+    assert max(left) < 100, left
 
 
 # ---------------------------------------------------------------- 4. 상태 불변: 해시는 읽기뿐이다

@@ -565,6 +565,9 @@ def make_norm(f=None):
             memo[k] = out
         return out
 
+    # val·seq·ent 는 서로를 부르는 클로저라 순환을 이뤄, 그냥 두면 memo(사전 수십만 개)는 수집기가 돌 때까지 남는다.
+    # 덤프를 다 만든 쪽이 비우면 사전들은 덤프가 풀릴 때 참조 계수로 바로 풀린다
+    ent.forget = memo.clear
     return val, ent
 
 
@@ -4384,12 +4387,14 @@ class IfcModel:
         for t in ("IfcTypeObject", "IfcElementQuantity", "IfcMapConversion", "IfcProjectedCRS"):   # 공유 좌표(W2 마흔다섯 번째 PR): 없으면 아무것도 더하지 않는다(해시 그대로)
             others.extend(dumps(ent(e)) for e in f.by_type(t))
         others.sort()
+        ent.forget()
         return [prods, rels, others]
 
     def semantic_hash(self) -> str:
         """덤프를 JSON 으로 적은 글의 sha256. 덤프는 파이썬 사전·목록 수백만 개를 한꺼번에 만들었다 버리는 일이라(5만 요소: 제품·관계 덤프)
-        그동안 순환 쓰레기 수집기가 새 객체를 계속 훑는다. 이 계산 동안만 멈추고, 덤프가 모두 풀린 뒤에 원래 상태로 되돌린다
-        (끝날 때 살아 있는 새 객체가 없어 켜진 뒤에 밀린 수집이 몰려오지 않는다). 값·순서는 그대로다."""
+        그동안 순환 쓰레기 수집기가 새 객체를 계속 훑는다. 이 계산 동안만 멈추고, 덤프가 모두 풀린 뒤에 원래 상태로 되돌린다.
+        덤프의 사전들은 순환에 남지 않아(semantic_dump 끝의 `ent.forget`) 참조 계수로 풀리고, 켠 뒤의 작업에 밀린 수집이 몰려오지 않는다.
+        값·순서는 그대로다."""
         gc_on = gc.isenabled()
         gc.disable()
         try:
