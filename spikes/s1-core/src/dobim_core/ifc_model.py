@@ -4528,11 +4528,9 @@ class IfcModel:
 
     def validate(self, express: bool = True) -> dict:
         """내보낼 파일과 같은 내용을 검사한다: 첫 글자가 무효한 GlobalId(사용자 id)는 ifc.export 처럼 바꾼 사본으로 본다(globalid.py)."""
-        from dobim_core import globalid as GI
-        lg = ifcopenshell.validate.json_logger()
+        from dobim_core import validate_fast as VF
         try:
-            f, _ = GI.encoded_copy(self.f)
-            ifcopenshell.validate.validate(f, lg, express_rules=express)
+            lg = VF.run(self.f, express)   # 문제없음이 확실한 엔티티는 건너뛰고 나머지만 공식 검증기가 본다(결과는 같다)
         except Exception as ex:  # 검증기 자체의 실패도 오류로 센다
             return {"errors": 1, "warnings": 0, "samples": [f"검증기 예외: {ex!r}"]}
         errs = [s for s in lg.statements if s["level"] in ("error", "critical")]

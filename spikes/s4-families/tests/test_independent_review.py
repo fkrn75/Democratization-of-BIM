@@ -330,7 +330,7 @@ def test_검증_전체_시간_예산(door):
     assert time.perf_counter() - t0 < 3
     # 표본 평가는 통과하지만 IFC 투영·메시 단계에서 예산이 바닥나는 경우도 멈춘다
     t0 = time.perf_counter()
-    res = validate_recipe(door, "full", time_budget=1.0)
+    res = validate_recipe(door, "full", time_budget=0.1)   # IFC 검증이 빨라져 문 하나는 1초 안에 끝난다: 그보다 짧은 예산
     assert not res["ok"] and any(e["code"] == "E_LIMIT" for e in res["errors"]), res["checks"]
     assert time.perf_counter() - t0 < 20
     assert validate_recipe(door, "static")["ok"]      # 기본 예산 안에서는 정상

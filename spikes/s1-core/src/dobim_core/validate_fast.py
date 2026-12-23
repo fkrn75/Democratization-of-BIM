@@ -1,0 +1,507 @@
+# SPDX-License-Identifier: MPL-2.0
+"""model.validate 의 빠른 경로(W2 백세 번째 PR). 결과(문장·순서·개수·예외 처리)는 공식 검증기와 같아야 한다.
+
+방법: 엔티티를 하나씩 훑어 "공식 검증기가 아무 말도 하지 않는다" 고 확신할 수 있는 것만 건너뛰고, 나머지(의심 엔티티)만
+공식 검증기(ifcopenshell.validate.validate, express.rule_executor.run)에 넘긴다. 문장은 언제나 공식 검증기가 만든다.
+  - 스키마 검사: 클래스마다 검사 계획(속성 자료형·필수·파생, 상한·하한이 있는 역관계)을 한 번 만들고 값만 본다.
+    확신하지 못하면(자료형이 맞지 않음, 읽기 예외, 모르는 꼴, NaN·무한대 등) 의심으로 넘긴다.
+  - express 규칙: 설치본의 규칙 파일을 그대로 적재해 규칙 함수를 부르고, 통과한 것만 건너뛴다. 몇 규칙은 읽는 값이
+    명백해(아래 MEMO) 같은 값이면 결과를 다시 쓴다(한 번의 검증 안에서만).
+  - 무효한 GlobalId(사용자 id)가 있는 모델: 의심이 없으면 내보내기 사본(globalid.encoded_copy)을 만들지 않는다.
+    사본이 원본과 다른 곳은 바꾼 GlobalId 와 IfcProject 에 붙는 대응표 속성셋뿐이다. 의심이 있으면 예전처럼 사본을 만든다.
+  - 설치본이 확인한 판(버전·validate.py·rule_executor.py 내용)과 다르거나 빠른 경로에서 예외가 나면 예전 경로를 쓴다.
+"""
+from __future__ import annotations
+
+import ast
+import hashlib
+import math
+import os
+
+import ifcopenshell
+import ifcopenshell.express.rule_executor as RX
+import ifcopenshell.validate as V
+
+from dobim_core import globalid as GI
+
+W = ifcopenshell.ifcopenshell_wrapper
+ENABLED = True   # 시험에서 끄면 예전 경로만 쓴다
+LAST: dict = {}  # 마지막 호출이 어느 길로 갔는지(시험·진단용): mode, suspects, remapped
+
+# 빠른 경로가 따라 하는 설치본의 판(줄바꿈을 LF 로 맞춘 SHA-256). 다르면 예전 경로로 돌아간다.
+_VERSION = "0.9.0.post1"
+_SOURCES = {"validate.py": "9b05409415c849308d0c244a1fa5b36791f67ec7eb72e1a3dd10089e6755a19d",
+            "express/rule_executor.py": "9dcfb2a62c92a7321687eaffc1cfe102f8758375cefb84c73515dd197d788c63"}
+# 결과를 다시 쓰는 규칙(MEMO)은 규칙 파일 내용이 확인한 것일 때만 쓴다(다른 스키마·판은 매번 부른다).
+_MEMO_RULES_SHA = {"IFC4": "3774be7d7b88f6d4346ebf0bafd488967c61364cbe80044872722f639ca17d65"}
+
+_EI = ifcopenshell.entity_instance
+_trusted: bool | None = None
+_rules_cache: dict = {}
+
+
+def _sha(path: str) -> str:
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def trusted() -> bool:
+    global _trusted
+    if _trusted is None:
+        try:
+            root = os.path.dirname(ifcopenshell.__file__)
+            _trusted = ifcopenshell.version == _VERSION and all(_sha(os.path.join(root, *p.split("/"))) == h for p, h in _SOURCES.items())
+        except OSError:
+            _trusted = False
+    return _trusted
+
+
+# ---------------------------------------------------------------- 스키마 검사 계획
+
+def _never(v) -> bool:
+    return False
+
+
+def _value_checker(schema, t, cache):
+    """공식 assert_valid(t, v) 가 통과할 때만 True 를 돌려주는 검사(False 는 '모름': 의심으로 넘긴다)."""
+    plain = t
+    while isinstance(plain, (V.named_type, V.type_declaration)):   # 값이 인스턴스가 아니면 자료형 선언까지 벗긴다
+        plain = plain.declared_type()
+    wrapped = t
+    while isinstance(wrapped, V.named_type):   # 값이 인스턴스면 이름만 벗긴다
+        wrapped = wrapped.declared_type()
+
+    if isinstance(plain, V.simple_type):
+        py = V.simple_type_python_mapping[plain.declared_type()]
+        if py is float:
+            def on_plain(v):
+                return type(v) is float and math.isfinite(v)   # NaN·무한대는 공식 검증기와 사본 경로에 맡긴다
+        elif type(py) is set:
+            def on_plain(v):
+                return v in py
+        elif type(py) is tuple:
+            def on_plain(v):
+                return type(v) in py and math.isfinite(v)
+        else:
+            def on_plain(v):
+                return type(v) is py
+    elif isinstance(plain, V.enumeration_type):
+        items = frozenset(plain.enumeration_items())
+
+        def on_plain(v):
+            return v in items
+    elif isinstance(plain, V.aggregation_type):
+        b1, b2 = plain.bound1(), plain.bound2()
+        elem = _value_checker(schema, plain.type_of_element(), cache)
+
+        def on_plain(v):
+            if type(v) is not tuple or len(v) < b1 or (b2 != -1 and len(v) > b2):
+                return False
+            for x in v:
+                if not elem(x):
+                    return False
+            return True
+    else:
+        on_plain = _never
+
+    if isinstance(wrapped, V.entity_type):
+        target = wrapped.name()
+        seen: dict = {}
+
+        def on_inst(v):
+            k = v.is_a()
+            r = seen.get(k)
+            if r is None:
+                r = seen[k] = bool(v.is_a(target))
+            return r
+    elif isinstance(wrapped, V.select_type):
+        members = V.get_select_members(schema, wrapped)
+
+        def on_inst(v):
+            k = v.is_a()
+            d = cache.get(k)
+            if d is None:
+                decl = schema.declaration_by_name(k)
+                d = cache[k] = (True, None) if isinstance(decl, V.entity_type) else (False, _value_checker(schema, decl, cache))
+            is_entity, inner = d
+            if not is_entity and not inner(v.wrappedValue):
+                return False
+            return k in members
+    else:
+        on_inst = _never
+
+    def check(v):
+        return on_inst(v) if isinstance(v, _EI) else on_plain(v)
+
+    return check
+
+
+class _Plan:
+    __slots__ = ("abstract", "attrs", "gid", "inverses")
+
+    def __init__(self, schema, name, cache):
+        entity, attrs = V.get_entity_attributes(schema, name)
+        self.abstract = entity.is_abstract()
+        self.attrs = tuple((None if derived else _value_checker(schema, a.type_of_attribute(), cache), bool(a.optional()), bool(derived))
+                           for a, derived in zip(attrs, entity.derived()))
+        self.gid = next((i for i, a in enumerate(attrs) if a.name() == "GlobalId"), None)
+        inv = []
+        for a in entity.all_inverse_attributes():
+            b1, b2 = a.bound1(), a.bound2()
+            if b1 == 0 and b2 == -1:
+                continue   # 개수가 어떻든 위반이 될 수 없다
+            exact = (b1, b2) == (-1, -1)   # 정확히 1개
+            inv.append((a.name(), b1, b2, exact))
+        self.inverses = tuple(inv)
+
+
+# ---------------------------------------------------------------- express 규칙
+
+def _load_rules(schema_id: str):
+    """설치본 rule_executor.run 과 같은 방법으로 규칙 파일을 적재한다(내용이 같으면 다시 컴파일하지 않는다)."""
+    from _pytest import assertion
+    path = os.path.join(os.path.dirname(RX.__file__), "rules", f"{schema_id}.py")
+    with open(path, "r") as fh:
+        source = fh.read()
+    key = (path, hashlib.sha256(source.encode("utf-8", "surrogatepass")).hexdigest())
+    hit = _rules_cache.get(key)
+    if hit is None:
+        tree = ast.parse(source)
+        assertion.rewrite.rewrite_asserts(mod=tree, source=source)
+        scope: dict = {}
+        exec(compile(tree, f"{schema_id}.py", "exec"), scope)
+        rules = [x for x in scope.values() if isinstance(getattr(x, "SCOPE", None), str)]
+        hit = _rules_cache[key] = (rules, _MEMO_RULES_SHA.get(schema_id) == _sha(path))
+    return hit
+
+
+def _ratios(d):
+    """IfcDirection 의 내용 열쇠. 다른 꼴이면 None 이 아니라 예외로 열쇠를 포기한다."""
+    if d is None:
+        return None
+    if d.is_a() != "IfcDirection":
+        raise LookupError(d.is_a())
+    return repr(d[0])
+
+
+def _key_axis_ref(i):
+    return _ratios(i.Axis), _ratios(i.RefDirection)
+
+
+def _key_axis(i):
+    return _ratios(i.Axis)
+
+
+def _key_ref(i):
+    return _ratios(i.RefDirection)
+
+
+def _key_provision(i):
+    return i.Axis is None, i.RefDirection is None
+
+
+def _key_extrusion(i):
+    return _ratios(i.ExtrudedDirection)
+
+
+# (TYPE_NAME, RULE_NAME) -> 그 규칙이 읽는 값 전부(규칙 원문 확인): 방향의 성분과 있고 없음뿐이다
+MEMO = {("IfcAxis2Placement3D", "AxisToRefDirPosition"): _key_axis_ref,
+        ("IfcAxis2Placement3D", "AxisIs3D"): _key_axis,
+        ("IfcAxis2Placement3D", "RefDirIs3D"): _key_ref,
+        ("IfcAxis2Placement3D", "AxisAndRefDirProvision"): _key_provision,
+        ("IfcExtrudedAreaSolid", "ValidExtrusionDirection"): _key_extrusion}
+
+
+def _type_checkers(schema, rules):
+    """자료형 규칙(rule_executor 의 check 와 같은 순회). 반환: 선언 -> 검사 함수 또는 None(부를 규칙이 없다)."""
+    subtypes: dict = {}
+    for d in schema.declarations():
+        if isinstance(d, W.type_declaration) and isinstance(d.declared_type(), W.named_type):
+            subtypes.setdefault(d.declared_type().declared_type().name(), []).append(d.name())
+    by_type: dict = {}
+    for r in rules:
+        if r.SCOPE != "type":
+            continue
+
+        def visit(nm, r=r):
+            by_type.setdefault(nm, []).append(r)
+            for n2 in subtypes.get(nm, ()):
+                visit(n2)
+
+        visit(r.TYPE_NAME)
+
+    def type_name(ty):
+        if isinstance(ty, W.named_type):
+            return type_name(ty.declared_type())
+        if isinstance(ty, (W.aggregation_type, W.simple_type)):
+            return None
+        return ty.name()
+
+    memo: dict = {}
+
+    def build(ty):
+        own = by_type.get(type_name(ty), ())
+        t = ty
+        while isinstance(t, (W.named_type, W.type_declaration)):
+            t = t.declared_type()
+        elem = build(t.type_of_element()) if isinstance(t, W.aggregation_type) else None
+        typed = isinstance(t, W.select_type)   # 선택형만 값 자체가 자료형을 단 인스턴스일 수 있다(아니면 스키마 검사가 의심으로 넘긴다)
+        if not own and elem is None and not typed:
+            return None
+
+        def check(value):
+            if value is None:
+                return
+            for R in own:
+                R()(value)
+            if isinstance(value, (list, tuple)):
+                if elem is not None:
+                    for x in value:
+                        elem(x)
+            elif typed and isinstance(value, _EI):
+                name = value.is_a()
+                if name not in memo:
+                    decl = schema.declaration_by_name(name)
+                    memo[name] = None if isinstance(decl, W.entity) else build(decl)
+                if memo[name] is not None:
+                    memo[name](value[0])
+
+        return check
+
+    return build
+
+
+# ---------------------------------------------------------------- 훑기
+
+class _Scan:
+    """f 를 훑어 의심 엔티티 id(suspects)를 모은다. 형식이 무효한 GlobalId(사용자 id)는 내보내기에서 바뀔 것이라 그것만으로는 의심하지 않는다."""
+
+    def __init__(self, f):
+        self.f = f
+        self.schema = W.schema_by_name(f.schema_identifier)
+        self.suspects: set = set()
+        self.used: dict = {}       # 유효한 GlobalId -> id
+        self.invalid_gid = False
+        self.max_id = 0
+        self.classes: dict = {}    # 클래스 이름 -> 계획
+
+    def schema_pass(self) -> None:
+        f, sus, used, plans = self.f, self.suspects, self.used, self.classes
+        cache: dict = {}
+        derived_type = W.attribute_value_derived
+        total = f.get_total_inverses
+        for inst in f:
+            i = inst.id()
+            if i > self.max_id:
+                self.max_id = i
+            try:
+                name = inst.is_a()
+                plan = plans.get(name)
+                if plan is None:
+                    plan = plans[name] = _Plan(self.schema, name, cache)
+                ok = not plan.abstract
+                if plan.gid is not None:
+                    g = inst[plan.gid]
+                    if g is None:   # 내보내기가 None 도 바꾸고 대응표에 싣는다: 사본을 만들어 봐야 한다
+                        self.invalid_gid = True
+                        ok = False
+                    elif g in used:
+                        sus.add(used[g])
+                        ok = False
+                    elif GI.is_valid(g):
+                        if V.validate_guid(g) is None:
+                            used[g] = i
+                        else:
+                            ok = False
+                    else:
+                        self.invalid_gid = True
+                        ok = ok and isinstance(g, str)
+                for k, (check, optional, derived) in enumerate(plan.attrs):
+                    v = inst[k]
+                    if derived:
+                        ok = ok and isinstance(v, derived_type)
+                    elif v is None:
+                        ok = ok and optional
+                    elif ok:
+                        ok = check(v)
+                if ok and plan.inverses:
+                    n = None
+                    for attr, b1, b2, exact in plan.inverses:
+                        if b1 == 0:
+                            if n is None:
+                                n = total(inst)
+                            if n <= b2:
+                                continue   # 모든 역참조를 합쳐도 상한 안이다
+                        size = len(getattr(inst, attr))
+                        if (size != 1) if exact else (size < b1 or (b2 != -1 and size > b2)):
+                            ok = False
+                            break
+            except Exception:
+                ok = False
+            if not ok:
+                sus.add(i)
+
+    def express_pass(self) -> bool:
+        """express 규칙을 부른다. 파일 규칙이 실패하면 False(전부 공식 실행기에 맡긴다)."""
+        f, sus = self.f, self.suspects
+        rules, memo_ok = _load_rules(f.schema_identifier)
+        unpack = ifcopenshell.settings.unpack_non_aggregate_inverses
+        compare = ifcopenshell.settings.compare_instances_by_value
+        ifcopenshell.settings.unpack_non_aggregate_inverses = True
+        ifcopenshell.settings.compare_instances_by_value = True
+        try:
+            file_ok = True
+            for R in rules:
+                if R.SCOPE == "file":
+                    try:
+                        R()(f)
+                    except Exception:
+                        file_ok = False
+            build = _type_checkers(self.schema, rules)
+            for name in self.classes:
+                entity = self.schema.declaration_by_name(name)
+                checks = [(k, c) for k, (a, derived) in enumerate(zip(entity.all_attributes(), entity.derived()))
+                          if not derived and (c := build(a.type_of_attribute())) is not None]
+                if not checks:
+                    continue
+                for inst in f.by_type(name, include_subtypes=False):
+                    try:
+                        for k, c in checks:
+                            c(inst[k])
+                    except Exception:
+                        sus.add(inst.id())
+            for R in rules:
+                if R.SCOPE != "entity":
+                    continue
+                insts = f.by_type(R.TYPE_NAME)
+                if not insts:
+                    continue
+                call = R()
+                key_of = MEMO.get((R.TYPE_NAME, R.RULE_NAME)) if memo_ok else None
+                passed: set = set()
+                for inst in insts:
+                    try:
+                        key = None
+                        if key_of is not None:
+                            try:
+                                key = key_of(inst)
+                            except Exception:
+                                key = None
+                            else:
+                                if (key,) in passed:
+                                    continue
+                        call(inst)
+                        if key_of is not None and key is not None:
+                            passed.add((key,))
+                    except Exception:
+                        sus.add(inst.id())
+            return file_ok
+        finally:
+            ifcopenshell.settings.unpack_non_aggregate_inverses = unpack
+            ifcopenshell.settings.compare_instances_by_value = compare
+
+
+# ---------------------------------------------------------------- 공식 검증기에 일부만 넘기기
+
+class _Subset:
+    """공식 검증기가 보는 파일: 순회와(express 에서는) 순회 뒤의 by_type 이 의심 엔티티만 돌려준다. 그 밖은 원본 그대로다."""
+
+    def __init__(self, f, insts: list, ids: set):
+        self._f, self._insts, self._ids, self._narrow = f, insts, ids, False
+
+    @property
+    def __class__(self):   # 공식 검증기의 isinstance(f, ifcopenshell.file) 을 통과한다
+        return ifcopenshell.file
+
+    @property
+    def header(self):
+        return self._f.header
+
+    @property
+    def schema_identifier(self):
+        return self._f.schema_identifier
+
+    def __iter__(self):
+        self._narrow = True   # rule_executor 는 파일 규칙 뒤에 순회하고 그다음 엔티티 규칙에서 by_type 을 부른다
+        return iter(self._insts)
+
+    def by_type(self, name, include_subtypes=True):
+        found = self._f.by_type(name, include_subtypes)
+        return [e for e in found if e.id() in self._ids] if self._narrow else found
+
+    def __getattr__(self, attr):
+        return getattr(self._f, attr)
+
+
+def _official_subset(f, insts: list, express: bool):
+    ids = {e.id() for e in insts}
+    lg = V.json_logger()
+    V.validate(_Subset(f, insts, ids), lg, express_rules=False)
+    if express:
+        lg.set_state("instance", None)
+        lg.set_state("attribute", None)
+        RX.run(_Subset(f, insts, ids), lg)
+    return lg
+
+
+def _fast(f, express: bool):
+    if len(f.by_type("IfcProject")) != 1:   # 대응표를 실을 곳이 모호한 모델: 내보내기가 GlobalId 를 바꾸지 않는다. 예전 경로 그대로
+        LAST["mode"] = "full"
+        return full(f, express)
+    scan = _Scan(f)
+    feature = W.get_feature("use_attribute_value_derived")
+    W.set_feature("use_attribute_value_derived", True)
+    try:
+        scan.schema_pass()
+        file_ok = scan.express_pass() if express else True
+    finally:
+        W.set_feature("use_attribute_value_derived", feature)
+    sus = scan.suspects
+    LAST.update(suspects=len(sus), remapped=scan.invalid_gid)
+    if not scan.invalid_gid:   # 내보내기 사본이 원본과 같다
+        if not sus and file_ok:
+            lg = _official_subset(f, [], False)   # 머리말·IfcApplication 유일성 검사는 공식 함수가 그대로 한다
+            LAST["mode"] = "clean"
+            return lg
+        LAST["mode"] = "subset"
+        return _official_subset(f, [e for e in f if e.id() in sus], express)
+    if not sus and file_ok and not any(p.Name == GI.IDMAP_PSET for p in f.by_type("IfcPropertySet")):
+        lg = _official_subset(f, [], False)
+        if not lg.statements:
+            LAST["mode"] = "clean-remap"
+            return lg
+    copy, _ = GI.encoded_copy(f)
+    # 사본에서 달라진 것: 바꾼 GlobalId(겹치지 않게 뽑는다), 새로 붙은 대응표 엔티티, 그것을 받는 IfcProject
+    extra = {p.id() for p in copy.by_type("IfcProject")}
+    for e in copy:
+        if e.id() > scan.max_id:
+            extra.add(e.id())
+            gid = getattr(e, "GlobalId", None)
+            if gid in scan.used:
+                extra.add(scan.used[gid])
+    ids = sus | extra
+    LAST["mode"] = "subset-copy"
+    return _official_subset(copy, [e for e in copy if e.id() in ids], express)
+
+
+def full(f, express: bool):
+    """예전 경로: 내보낼 내용 전체를 공식 검증기로 본다. 예외는 그대로 낸다."""
+    lg = V.json_logger()
+    copy, _ = GI.encoded_copy(f)
+    V.validate(copy, lg, express_rules=express)
+    return lg
+
+
+def run(f, express: bool):
+    """공식 검증 결과를 담은 json_logger. 빠른 경로를 믿을 수 없거나 그 안에서 예외가 나면 예전 경로를 쓴다."""
+    LAST.clear()
+    if ENABLED and trusted():
+        feature = W.get_feature("use_attribute_value_derived")
+        try:
+            return _fast(f, express)
+        except Exception as ex:
+            LAST.update(mode="full", fallback=repr(ex))
+            W.set_feature("use_attribute_value_derived", feature)
+    else:
+        LAST["mode"] = "full"
+    return full(f, express)
