@@ -124,6 +124,97 @@ def test_무한대가_든_외래_파일은_가져오지_않는다(tmp_path, text
     assert not r["ok"] and r["error"]["code"] == "IMPORT_INVALID", r
 
 
+# ---------------------------------------------------------------- 2. 판·지붕·천장 개구
+def square(x0, y0, x1, y1):
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+
+def plate(s):
+    """슬래브(4000x3000)에 개구를 내고 경계를 2000 으로 줄여 개구를 밖으로 낸다."""
+    ok(s.run("slab.create", {"id": SL, "level": F.LV1, "boundary": square(0, 20000, 4000, 23000), "thickness": 200}))
+    ok(s.run("opening.vertical", {"id": OA, "host": SL, "boundary": square(2500, 20500, 3500, 21500)}))
+    ok(s.run("slab.set", {"id": SL, "boundary": square(0, 20000, 2000, 23000)}))
+
+
+def test_넘친_넓이와_거리():
+    host = square(0, 0, 1000, 1000)
+    assert HF.plate_over(square(100, 100, 200, 200), host) == (0.0, 0.0)
+    area, dist = HF.plate_over(square(900, 100, 1100, 300), host)
+    assert area == pytest.approx(100 * 200) and dist == pytest.approx(100.0, abs=0.01)
+    # 꼭짓점이 모두 안이고 변만 오목한 곳을 지나는 고리
+    notch = [[0, 0], [1000, 0], [1000, 1000], [600, 1000], [600, 200], [400, 200], [400, 1000], [0, 1000]]
+    area, dist = HF.plate_over(square(100, 500, 900, 600), notch)
+    assert area == pytest.approx(200 * 100) and dist == pytest.approx(100.0, abs=0.01)
+
+
+def test_밖의_개구를_안쪽으로_옮기면_받고_더_밖이면_거절한다(base):
+    plate(base)
+    main = "개구"
+    bad(base.run("opening.move", {"ids": [OA], "dx": 100}), "/boundary", main)
+    bad(base.run("opening.move", {"ids": [OA], "dy": -700}), "/boundary", main)     # 아래로 새로 넘친다
+    ok(base.run("opening.move", {"ids": [OA], "dx": -200}))
+    ok(base.run("opening.set", {"id": OA, "boundary": square(1500, 20500, 2600, 21500)}))   # 넓이·거리가 준다
+    bad(base.run("opening.set", {"id": OA, "boundary": square(1500, 20500, 2700, 21500)}), "/boundary", "개구")
+    bad(base.run("opening.set", {"id": OA, "boundary": square(1500, 20100, 2600, 22900)}), "/boundary", "개구")   # 거리는 같고 넓이가 는다
+    ok(base.run("opening.set", {"id": OA, "boundary": square(500, 20500, 1500, 21500)}))    # 안으로
+    bad(base.run("opening.set", {"id": OA, "boundary": square(1500, 20500, 2500, 21500)}), "/boundary", "개구")   # 다시 밖: 새 어긋남
+    bad(base.run("opening.move", {"ids": [OA], "dx": 1000}), "/boundary", "개구")
+    s = reopen(base)
+    try:
+        ok(s.run("history.undo", {}))
+        ok(s.run("history.redo", {}))
+    finally:
+        s.close()
+
+
+def test_어긋난_개구끼리는_서로를_막지_않고_겹침은_거절한다(base):
+    ok(base.run("slab.create", {"id": SL, "level": F.LV1, "boundary": square(0, 20000, 4000, 23000), "thickness": 200}))
+    ok(base.run("opening.vertical", {"id": OA, "host": SL, "boundary": square(2500, 20500, 3500, 21000)}))
+    ok(base.run("opening.vertical", {"id": OB, "host": SL, "boundary": square(2500, 22000, 3500, 22500)}))
+    ok(base.run("slab.set", {"id": SL, "boundary": square(0, 20000, 2000, 23000)}))
+    ok(base.run("opening.move", {"ids": [OA], "dx": -300}))
+    bad(base.run("opening.move", {"ids": [OA], "dy": 1500}), "/boundary")          # OB 와 겹친다
+    ok(base.run("opening.move", {"ids": [OA, OB], "dx": -200}))
+    ok(base.run("opening.set", {"id": OA, "boundary": square(200, 20500, 900, 21000)}))
+
+
+def test_밖에_남은_개구와_새로_겹치게_하지_않는다(base):
+    ok(base.run("solid.create", {"id": CE, "level": F.LV1, "category": "ceiling", "form": "plate", "polygon": square(0, 40000, 6000, 43000),
+                                 "thickness": 20, "base": [0, 40000, 2720], "pitch": 0, "dir": 0}))
+    ok(base.run("opening.vertical", {"id": OA, "host": CE, "boundary": square(3500, 40500, 4500, 41000)}))
+    ok(base.run("opening.vertical", {"id": OB, "host": CE, "boundary": square(3500, 42000, 4500, 42500)}))
+    ok(base.run("solid.set", {"id": CE, "polygon": square(0, 40000, 3000, 43000)}))
+    bad(base.run("opening.move", {"ids": [OA], "dy": 1500}), "/boundary")
+    ok(base.run("opening.move", {"ids": [OA], "dy": 700}))
+
+
+def test_정상_판의_거절은_그대로다(base):
+    ok(base.run("slab.create", {"id": SL, "level": F.LV1, "boundary": square(0, 20000, 4000, 23000), "thickness": 200}))
+    ok(base.run("opening.vertical", {"id": OA, "host": SL, "boundary": square(500, 20500, 1500, 21500)}))
+    r = bad(base.run("opening.move", {"ids": [OA], "dx": 3000}), "/boundary")
+    assert r["error"]["message"] == "수직 개구가 슬래브에 맞지 않는다: 1번 구멍이 슬래브 경계 안쪽에 있지 않다"
+    bad(base.run("opening.move", {"ids": [OA], "dx": -500}), "/boundary")          # 경계에 닿는 것도 거절
+
+
+def test_지붕과_천장판(base):
+    ok(base.run("roof.create", {"id": RF, "level": F.LV1, "boundary": square(0, 30000, 6000, 34000), "thickness": 200, "form": "gable", "pitch": 30}))
+    ok(base.run("opening.vertical", {"id": OA, "host": RF, "boundary": square(4500, 30500, 5500, 31500)}))
+    ok(base.run("opening.face", {"id": OB, "host": RF, "boundary": square(4500, 32500, 5500, 33200)}))
+    ok(base.run("roof.set", {"id": RF, "boundary": square(0, 30000, 4000, 34000)}))
+    bad(base.run("opening.move", {"ids": [OA], "dx": 100}), "/boundary")
+    ok(base.run("opening.move", {"ids": [OA], "dx": -300}))
+    bad(base.run("opening.move", {"ids": [OB], "dx": 100}), "/boundary")
+    ok(base.run("opening.move", {"ids": [OB], "dx": -300}))
+    ok(base.run("opening.move", {"ids": [OA], "dx": -3000}))
+    ok(base.run("solid.create", {"id": CE, "level": F.LV1, "category": "ceiling", "form": "plate", "polygon": square(0, 40000, 3000, 43000),
+                                 "thickness": 20, "base": [0, 40000, 2720], "pitch": 0, "dir": 0}))
+    ok(base.run("opening.vertical", {"id": OC, "host": CE, "boundary": square(2000, 40500, 2800, 41000)}))
+    ok(base.run("solid.set", {"id": CE, "polygon": square(0, 40000, 2400, 43000)}))
+    bad(base.run("opening.move", {"ids": [OC], "dx": 50}), "/boundary")
+    ok(base.run("opening.move", {"ids": [OC], "dx": -100}))
+    assert ok(base.run("model.validate", {"express_rules": False}))["result"]["errors"] == 0
+
+
 # ---------------------------------------------------------------- 1-2. 가져온 프로젝트의 색인 확인
 @pytest.mark.parametrize("broken", [False, True])
 def test_번호를_두_번_쓴_원본은_가져온_프로젝트도_예전_길을_쓴다(tmp_path, texts, broken):

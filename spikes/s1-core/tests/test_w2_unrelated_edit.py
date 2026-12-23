@@ -189,7 +189,8 @@ def test_벽_개구_객체와_판_개구의_이름(base):
     ok(base.run("opening.vertical", {"id": WC, "host": SL, "boundary": [[4000, 21000], [5000, 21000], [5000, 22000], [4000, 22000]]}))
     ok(base.run("slab.set", {"id": SL, "boundary": [[0, 20000], [3000, 20000], [3000, 24000], [0, 24000]]}))
     ok(base.run("opening.set", {"id": WC, "name": "개구"}))
-    bad(base.run("opening.move", {"ids": [WC], "dx": -100}), "/boundary")   # 치수를 바꾸는 편집은 이전과 같다
+    bad(base.run("opening.move", {"ids": [WC], "dx": 100}), "/boundary")    # 더 밖으로 가는 편집은 이전과 같이 거절
+    ok(base.run("opening.move", {"ids": [WC], "dx": -100}))                 # 나아지는 편집은 받는다(166절)
 
 
 def test_스택_벽_부분에_높은_문이_있어도_이름을_바꾼다(base):

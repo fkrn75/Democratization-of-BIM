@@ -8,9 +8,10 @@ model.validate 는 `door_vertical` 로 저작 문을 보고, 엔진 훅 `warn_ve
 """
 from __future__ import annotations
 
-from math import sqrt
+from math import hypot, inf, sqrt
 
 from dobim_core import arcgeom as AG
+from dobim_core import hostvoid as HV
 from dobim_core import kinds as K
 from dobim_core import solids as SO
 from dobim_core import walltop as WT
@@ -82,7 +83,7 @@ def _openings_not_worse(old: dict, new: dict) -> bool:
     return not todo
 
 
-def _huge_outline() -> list:
+def huge_outline() -> list:
     """윤곽 검사만 빼고 나머지(개구부 값·겹침)를 그대로 검사할 때 쓰는 아주 큰 윤곽."""
     m = 1e15
     return [(-m, -m), (m, -m), (m, m), (-m, m)]
@@ -97,7 +98,7 @@ def wall_params_error(ctx, wid: str, p: dict) -> str | None:
     r0 = before_row(ctx, wid)
     if r0 is None or r0["kind"] != "wall" or "top_profile" in r0["params"] or not _outer_over(r0["params"]):
         return why
-    other = SO.openings_problem(_huge_outline(), p["openings"], absolute_sill="base_offset" in p)
+    other = SO.openings_problem(huge_outline(), p["openings"], absolute_sill="base_offset" in p)
     if other:
         return f"wall.openings: {other}"
     return None if _openings_not_worse(r0["params"], p) else why
@@ -106,7 +107,7 @@ def wall_params_error(ctx, wid: str, p: dict) -> str | None:
 def void_still_ok(wp: dict, others: list, d: dict, old: dict | None) -> bool:
     """벽 개구 맞춤 검사가 "윤곽 밖"으로 거절할 때 받아도 되는가. 다른 개구부의 윤곽 밖은 이 커맨드가 만든 것이 아니므로 넘긴다.
     d 는 벽 안이거나, 같은 호스트의 옛 값 old 가 이미 밖이었고 네 방향 모두 커지지 않아야 한다. 겹침·값 검사는 그대로다(상단 윤곽 벽은 넘기지 않는다)."""
-    if "top_profile" in wp or SO.openings_problem(_huge_outline(), others + [d], absolute_sill=True):
+    if "top_profile" in wp or SO.openings_problem(huge_outline(), others + [d], absolute_sill=True):
         return False
     now = _outer_over(dict(wp, openings=[d]))
     if not now:
@@ -115,6 +116,53 @@ def void_still_ok(wp: dict, others: list, d: dict, old: dict | None) -> bool:
         return False
     was = _outer_over(dict(wp, openings=[old]))
     return bool(was) and _not_larger(now[0][1], was[0][1])
+
+
+AREA_TOL = 1.0      # mm²: 호스트 밖 넓이가 이만큼 늘어난 것은 계산 잡음으로 본다
+DIST_TOL = 0.01     # mm: 호스트 밖으로 가장 멀리 나간 거리의 허용 잡음
+
+
+def _distance(q, host) -> float:
+    """점 q 가 다각형 host 밖이면 경계까지의 거리, 안이나 경계 위면 0."""
+    if K.point_in_polygon(q, host) >= 0:
+        return 0.0
+    best = inf
+    x, y = q
+    for i in range(len(host)):
+        ax, ay = host[i]
+        bx, by = host[(i + 1) % len(host)]
+        dx, dy = bx - ax, by - ay
+        ll = dx * dx + dy * dy
+        t = 0.0 if ll == 0 else min(1.0, max(0.0, ((x - ax) * dx + (y - ay) * dy) / ll))
+        best = min(best, hypot(x - ax - t * dx, y - ay - t * dy))
+    return best
+
+
+def plate_over(loop, host) -> tuple[float, float]:
+    """판·지붕·천장 개구 고리가 호스트 다각형 밖으로 넘친 정도 (밖 넓이 mm², 가장 먼 거리 mm). 거리는 개구 경계선 위의 점에서 잰다.
+    거리 함수는 1-립시츠라 (양 끝 값의 합 + 길이)/2 가 지금 최댓값보다 크지 않은 구간은 더 나누지 않는다(DIST_TOL 안에서 정확하다)."""
+    lp = [(float(q[0]), float(q[1])) for q in loop]
+    area = max(0.0, abs(HV.area2(lp)) / 2.0 - HV.overlap_area(lp, host))
+    ds = [_distance(q, host) for q in lp]
+    best = max(ds)
+    todo = [(lp[i], lp[(i + 1) % len(lp)], ds[i], ds[(i + 1) % len(lp)]) for i in range(len(lp))]
+    while todo:
+        a, b, da, db = todo.pop()
+        ln = hypot(b[0] - a[0], b[1] - a[1])
+        if (da + db + ln) / 2.0 <= best + DIST_TOL:
+            continue
+        m = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+        dm = _distance(m, host)
+        best = max(best, dm)
+        todo += [(a, m, da, dm), (m, b, dm, db)]
+    return (area, best)
+
+
+def plate_not_worse(new_loop, old_loop, host) -> bool:
+    """새 고리의 넘친 정도가 옛 고리보다 넓이·거리 둘 다 크지 않은가."""
+    area, dist = plate_over(new_loop, host)
+    was_area, was_dist = plate_over(old_loop, host)
+    return area <= was_area + AREA_TOL and dist <= was_dist + DIST_TOL
 
 
 def wall_top(wp: dict, x0: float, x1: float) -> float:
