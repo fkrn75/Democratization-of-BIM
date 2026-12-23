@@ -4,6 +4,10 @@
 방법: 같은 기준 프로젝트(fixture.SCRIPT)의 복사본 두 개에 각 커맨드의 examples 를 한쪽은 CLI 서브프로세스로,
 다른 쪽은 공식 SDK 클라이언트로 stdio MCP 서버에 실행한다. 결과 봉투(시각·토큰 제외)와 실행 뒤 모델 해시를 비교한다.
 추가로 오류 사례(스키마·없는 대상·리비전 충돌·경로 거부·확인 토큰)도 양쪽에서 비교한다.
+
+나눠 돌리기(W2 백세 번째 PR): `parity.py <출력> --shard i/n` 은 커맨드(이름순)와 오류 사례를 n 조각 중 i 번째(1부터)만 돈다.
+예시마다 기준 프로젝트의 새 복사본에서 준비(PRE)부터 다시 하므로 조각끼리 이어 쓰는 상태가 없다. 큰 배치는 1번 조각만, 음성 대조·
+위험 등급·commands.search 는 조각마다 돈다. `parity.py --merge <출력> <조각 json...>` 은 빠짐·중복 없이 덮는지 확인하고 합친다.
 """
 from __future__ import annotations
 
@@ -405,7 +409,67 @@ def _two_step(call, name, args, project, **kw):
     return first
 
 
-async def run_parity(work: Path | None = None) -> dict:
+def shard_plan(names: list, errors: int, shard: tuple | None) -> tuple[list, list, bool]:
+    """조각이 맡는 (커맨드 이름, 오류 사례 번호, 큰 배치 여부). shard = (i, n), i 는 1부터. None 이면 전부."""
+    names = sorted(names)
+    if shard is None:
+        return names, list(range(errors)), True
+    i, n = shard
+    if not 1 <= i <= n:
+        raise ValueError(f"조각 번호는 1~{n} 이다: {i}")
+    return names[i - 1::n], list(range(errors))[i - 1::n], i == 1
+
+
+def merge_shards(outs: list, names: list, errors: int) -> dict:
+    """조각 결과(run_parity 가 돌려준 것)를 한 번에 돈 것과 같은 꼴로 합친다. 빠짐·중복·조각별 실패는 mismatches 에 적고 pass 를 끈다."""
+    names = sorted(names)
+    problems: list = []
+    outs = sorted(outs, key=lambda o: int(o["shard"].split("/")[0]))
+    want = len(outs) and int(outs[0]["shard"].split("/")[1])
+    if [o["shard"] for o in outs] != [f"{i}/{want}" for i in range(1, want + 1)]:
+        problems.append(f"조각이 빠졌거나 겹친다: {[o['shard'] for o in outs]}")
+    got = sorted(c for o in outs for c in o["assigned_commands"])
+    if got != names:
+        problems.append(f"커맨드를 빠짐·중복 없이 덮지 않는다: 빠짐 {sorted(set(names) - set(got))[:5]}, 겹침 {sorted({c for c in got if got.count(c) > 1})[:5]}")
+    if sorted(k for o in outs for k in o["assigned_error_cases"]) != list(range(errors)):
+        problems.append("오류 사례를 빠짐·중복 없이 덮지 않는다")
+    if sum(1 for o in outs if o["big_batch"]) != 1:
+        problems.append("큰 배치를 정확히 한 조각이 돌지 않았다")
+    for o in outs:
+        for key in ("negative_control_detects_divergence", "describe_parity_all_commands", "search_parity", "risk_gating_enforced", "pass"):
+            if o[key] is not True:
+                problems.append(f"조각 {o['shard']}: {key} = {o[key]}")
+        for key in ("commands_in_registry", "mcp_tools", "fixture_hashes"):
+            if o[key] != outs[0][key]:
+                problems.append(f"조각 {o['shard']}: {key} 가 다른 조각과 다르다")
+    order = {f"ex-{n.replace('.', '_')}": k for k, n in enumerate(names)}
+
+    def place(rec):
+        head, _, num = rec["label"].rpartition("-")
+        if rec["label"].startswith("ex-"):
+            return 0, order.get(head, len(order)), int(num)
+        return (1, int(num), 0) if rec["label"].startswith("err-") else (2, 0, 0)
+
+    results = sorted((r for o in outs for r in o["results"]), key=place)
+    executed = {r["command"] for r in results if r["label"].startswith("ex-")}
+    first = outs[0] if outs else {}
+    mismatches = [m for o in outs for m in o["mismatches"]] + problems
+    out = {"negative_control_detects_divergence": all(o["negative_control_detects_divergence"] for o in outs),
+           "commands_in_registry": len(names), "commands_executed_with_examples": len(executed),
+           "coverage_percent": round(100 * len(executed) / len(names), 1),
+           "example_runs": sum(1 for r in results if r["label"].startswith("ex-")),
+           "error_case_runs": sum(1 for r in results if r["label"].startswith("err-")),
+           "mcp_tools": first.get("mcp_tools", []), "describe_parity_all_commands": all(o["describe_parity_all_commands"] for o in outs),
+           "search_parity": all(o["search_parity"] for o in outs), "risk_gating_enforced": all(o["risk_gating_enforced"] for o in outs),
+           "mismatches": mismatches, "cli_empty_output_retries": [r for o in outs for r in o["cli_empty_output_retries"]],
+           "parity_C_percent": 0.0, "results": results, "fixture_hashes": first.get("fixture_hashes")}
+    good = sum(1 for r in results if r["same_envelope"] and r["exit_code_matches_envelope"] and r["state_hash_equal"])
+    out["parity_C_percent"] = round(100 * good / len(results), 1) if results else 0.0
+    out["pass"] = bool(outs) and not mismatches and out["coverage_percent"] == 100.0
+    return out
+
+
+async def run_parity(work: Path | None = None, shard: tuple | None = None) -> dict:
     work = Path(work or tempfile.mkdtemp(prefix="dobim-parity-"))
     wa, wb = work / "cli", work / "mcp"
     for w in (wa, wb):
@@ -461,6 +525,7 @@ async def run_parity(work: Path | None = None) -> dict:
     cli = CliSide(wa)
     results, mismatches = [], []
     cmds = registry.load()
+    mine, error_numbers, with_big = shard_plan(list(cmds), len(ERROR_CASES), shard)
 
     async with McpSide(wb) as mcp:
         tools = await mcp.client.list_tools()
@@ -512,12 +577,12 @@ async def run_parity(work: Path | None = None) -> dict:
 
         # 1) 모든 커맨드의 모든 예시
         executed = set()
-        for name in sorted(cmds):
+        for name in mine:
             for i, ex in enumerate(cmds[name].examples):
                 await both(name, ex, f"ex-{name.replace('.', '_')}-{i}", use_pre=True)
                 executed.add(name)
         # 2) 스키마 설명 패리티: 모든 커맨드
-        for name in sorted(cmds):
+        for name in mine:
             e1, _ = cli.call("commands.describe", {"name": name})
             e2, _ = await mcp.call("commands.describe", {"name": name})
             if norm(e1) != norm(e2):
@@ -552,27 +617,29 @@ async def run_parity(work: Path | None = None) -> dict:
         if not search_same:
             mismatches.append(f"commands.search 불일치(쪽 {pages}, 모은 이름 {len(names1)}/{len(cmds)})")
         # 3) 오류 사례
-        for i, (label, name, args, kw) in enumerate(ERROR_CASES):
+        for i in error_numbers:
+            label, name, args, kw = ERROR_CASES[i]
             await both(name, args, f"err-{i}", **kw)
         # 3b) 큰 배치(응답 상한으로 affected·results 가 잘림): CLI script --atomic 과 MCP commands 가 같은 봉투여야 한다
-        big = [{"command": "wall.create", "args": {"id": "1" + f"{i + 100:021d}", "level": F.LV1, "axis": [0, 10000 + i * 10, 6000, 10000 + i * 10]}}
-               for i in range(300)]
-        for w in (wa, wb):
-            shutil.copy(base, w / "bigbatch.dobim")
-        (wa / "_big.jsonl").write_text(chr(10).join(json.dumps(c) for c in big), encoding="utf-8")
-        pr = run_cli([sys.executable, "-m", "dobim_core", "--workspace", str(wa), "--actor", "cli", "script", str(wa / "_big.jsonl"),
-                      "-p", "bigbatch.dobim", "--atomic"], cli.env, wa, 300, "big-batch")
-        e1 = json.loads(pr.stdout.decode("utf-8"))
-        e2, _ = await mcp.call_batch(big, "bigbatch.dobim")
-        h1, _ = cli.call("model.hash", {}, project="bigbatch.dobim")
-        h2, _ = await mcp.call("model.hash", {}, project="bigbatch.dobim")
-        big_ok = (norm(e1) == norm(e2) and e1["ok"] and e1["affected"]["truncated"] is True and e1["affected"]["counts"]["created"] == 300
-                  and h1["result"] == h2["result"])
-        if not big_ok:
-            mismatches.append(f"큰 배치 불일치: 봉투 {norm(e1) == norm(e2)}, truncated {e1.get('affected', {}).get('truncated')}, 해시 {h1['result'] == h2['result']}")
-        results.append({"label": "big-batch", "command": "batch(wall.create x300)", "same_envelope": norm(e1) == norm(e2), "exit_code": pr.returncode,
-                        "exit_code_matches_envelope": pr.returncode == exit_code_of(e1), "ok": e1["ok"], "state_hash_equal": h1["result"] == h2["result"],
-                        "second_step": None})
+        if with_big:
+            big = [{"command": "wall.create", "args": {"id": "1" + f"{i + 100:021d}", "level": F.LV1, "axis": [0, 10000 + i * 10, 6000, 10000 + i * 10]}}
+                   for i in range(300)]
+            for w in (wa, wb):
+                shutil.copy(base, w / "bigbatch.dobim")
+            (wa / "_big.jsonl").write_text(chr(10).join(json.dumps(c) for c in big), encoding="utf-8")
+            pr = run_cli([sys.executable, "-m", "dobim_core", "--workspace", str(wa), "--actor", "cli", "script", str(wa / "_big.jsonl"),
+                          "-p", "bigbatch.dobim", "--atomic"], cli.env, wa, 300, "big-batch")
+            e1 = json.loads(pr.stdout.decode("utf-8"))
+            e2, _ = await mcp.call_batch(big, "bigbatch.dobim")
+            h1, _ = cli.call("model.hash", {}, project="bigbatch.dobim")
+            h2, _ = await mcp.call("model.hash", {}, project="bigbatch.dobim")
+            big_ok = (norm(e1) == norm(e2) and e1["ok"] and e1["affected"]["truncated"] is True and e1["affected"]["counts"]["created"] == 300
+                      and h1["result"] == h2["result"])
+            if not big_ok:
+                mismatches.append(f"큰 배치 불일치: 봉투 {norm(e1) == norm(e2)}, truncated {e1.get('affected', {}).get('truncated')}, 해시 {h1['result'] == h2['result']}")
+            results.append({"label": "big-batch", "command": "batch(wall.create x300)", "same_envelope": norm(e1) == norm(e2), "exit_code": pr.returncode,
+                            "exit_code_matches_envelope": pr.returncode == exit_code_of(e1), "ok": e1["ok"], "state_hash_equal": h1["result"] == h2["result"],
+                            "second_step": None})
         # 4) 위험 등급 도구 불일치는 양쪽에서 거부되어야 한다
         r = await mcp.client.call_tool("dobim_query", {"command": "wall.move", "args": {"id": F.W1}, "project": "x"})
         risk_ok = r.is_error and r.structured_content["error"]["code"] == "RISK_MISMATCH"
@@ -592,7 +659,7 @@ async def run_parity(work: Path | None = None) -> dict:
         control_detected = control_detected and norm(y1) != norm(y2)
 
     out = {"negative_control_detects_divergence": control_detected, "commands_in_registry": len(cmds), "commands_executed_with_examples": len(executed),
-           "coverage_percent": round(100 * len(executed) / len(cmds), 1),
+           "coverage_percent": round(100 * len(executed) / len(mine), 1),
            "example_runs": sum(1 for r in results if r["label"].startswith("ex-")),
            "error_case_runs": sum(1 for r in results if r["label"].startswith("err-")),
            "mcp_tools": tool_names, "describe_parity_all_commands": not any("describe" in m for m in mismatches),
@@ -601,17 +668,31 @@ async def run_parity(work: Path | None = None) -> dict:
     good = sum(1 for r in results if r["same_envelope"] and r["exit_code_matches_envelope"] and r["state_hash_equal"])
     out["parity_C_percent"] = round(100 * good / len(results), 1)
     out["pass"] = control_detected and (not mismatches) and out["coverage_percent"] == 100.0 and bool(risk_ok) and len(tool_names) == 8
+    if shard is not None:
+        out.update(shard=f"{shard[0]}/{shard[1]}", assigned_commands=mine, assigned_error_cases=error_numbers, big_batch=with_big)
     return out
 
 
 def main():
-    out_path = sys.argv[1] if len(sys.argv) > 1 else None
-    res = asyncio.run(run_parity())
+    argv = sys.argv[1:]
+    if argv[:1] == ["--merge"]:
+        out_path = argv[1]
+        outs = [json.loads(Path(p).read_text(encoding="utf-8")) for p in argv[2:]]
+        res = merge_shards(outs, list(registry.load()), len(ERROR_CASES))
+    else:
+        shard = None
+        if "--shard" in argv:
+            k = argv.index("--shard")
+            shard = tuple(int(x) for x in argv[k + 1].split("/"))
+            del argv[k:k + 2]
+        out_path = argv[0] if argv else None
+        res = asyncio.run(run_parity(shard=shard))
     text = json.dumps(res, ensure_ascii=False, indent=2)
     if out_path:
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
         Path(out_path).write_text(text, encoding="utf-8")
-    print(text if not res["pass"] else json.dumps({k: v for k, v in res.items() if k != "results"}, ensure_ascii=False, indent=2))
+    hidden = ("results", "assigned_commands", "assigned_error_cases")
+    print(text if not res["pass"] else json.dumps({k: v for k, v in res.items() if k not in hidden}, ensure_ascii=False, indent=2))
     return 0 if res["pass"] else 1
 
 

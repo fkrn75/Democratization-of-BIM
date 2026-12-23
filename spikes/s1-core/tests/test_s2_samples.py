@@ -61,12 +61,12 @@ def test_T2_T3_속성_편집_1건의_차이는_그_요소의_그_속성뿐(gette
         assert m["M3"]["value"] >= 100.0 * (1 - 1.0 / r["ref_pset_values"]) - 0.01, m["M3"]
 
 
-def test_T3_IFC2x3_는_정의된_오류로_거절하고_프로젝트를_남기지_않는다(tmp_path):
+def test_T3_IFC2x3_표본은_가져와_프로젝트를_만든다(tmp_path):
     p = S.revit_path("IFC2x3")
     if p is None:
         pytest.skip("Revit 표본이 없다(DOBIM_REVIT_DIR)")
     r = S.reject_checks(tmp_path, p)
-    assert r["ifc2x3"] == "UNSUPPORTED_SCHEMA" and r["ifc2x3_project_left_behind"] is False
+    assert r["ifc2x3"] == "accepted" and r["ifc2x3_project_left_behind"] is True   # W1 부터 IFC2X3 가져오기를 지원한다
 
 
 def test_외래_파일에_저작_요소를_더하면_원본_요소는_그대로이고_mm_파일만_된다(tmp_path):

@@ -20,13 +20,13 @@ def test_R1_수정하지_않은_저작_요소의_외부_스타일은_보존되�
     r = V.r1_style_preserved(tmp_path)
     assert r["elements"] == {"authored": 7, "foreign": 0, "detached": 0}
     assert r["first_flush_projected"] == 0   # 명세가 그대로인 가져온 요소는 첫 투영에서 다시 만들지 않는다
-    assert r["styled_items_in_out"] == [2, 2]
+    assert r["styled_items_in_out"] == [3, 3]   # 몸체 솔리드에 입힌 둘 + 재료 외관(IfcMaterialDefinitionRepresentation)의 하나
     assert r["w2_style_after_export"] == ["red"] and r["d1_style_after_export"] == ["blue-door"]
     assert r["diff_import_vs_export"]["differences"] == 0
     # 의도로 형상이 실제로 바뀐 뒤에도 스타일은 새 솔리드에 있고 찌꺼기 솔리드가 없다
     a = r["after_edit"]
     assert a["w2_depth"] == 3500.0 and a["w2_style"] == ["red"] and a["d1_style"] == ["blue-door"]
-    assert a["styled_items"] == 2 and a["orphan_solids"] == 0 and a["validate_errors"] == 0
+    assert a["styled_items"] == 3 and a["orphan_solids"] == 0 and a["validate_errors"] == 0
     assert r["after_undo"]["w2_style"] == ["red"] and r["after_undo"]["diff_vs_import"]["differences"] == 0
     assert r["reopen_equal"] and r["reopen_first_flush_projected"] == 0
 
@@ -39,7 +39,7 @@ def test_R2_외부_부속이_붙은_저작_벽을_지웠다_되돌리면_해시�
     got = r["restored"]
     assert got["type"] == "TypeX" and got["qto"] == ["Qto_WallBaseQuantities"] and got["classification"] == ["Ss_25"]
     assert got["material"] == "IfcMaterialLayerSetUsage" and got["style"] == ["red"]
-    assert (got["styled_items"], got["types"], got["classifications"], got["references"]) == (1, 1, 1, 1)   # 중복 없이
+    assert (got["styled_items"], got["types"], got["classifications"], got["references"]) == (2, 1, 1, 1)   # 중복 없이(스타일 항목 둘 = 몸체 솔리드 하나 + 재료 외관 하나)
     assert got["validate_errors"] == 0
     # 내용 차이는 0: ifcdiff 가 센 변경은 속성셋 STEP 번호(id)만 다른 것이고, 엄격 보강(수량 세트·타입·스타일 포함)은 차이가 없다
     d = r["diff_import_vs_export"]

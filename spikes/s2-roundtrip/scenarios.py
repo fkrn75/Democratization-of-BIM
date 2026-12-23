@@ -298,18 +298,26 @@ def t4_authored_roundtrip(work: Path) -> dict:
 W_MOVE, W_SHAPE, W_PROP = "4" + f"{1:021d}", "4" + f"{2:021d}", "4" + f"{3:021d}"
 
 
+def by_id(f, eid: str):
+    """내보낸 파일에서 요소 id 로 찾는다. 첫 글자가 무효한 id 는 내보낼 때 GlobalId 가 바뀌고 대응표(DoBIM_IdMap)에 남는다(파일은 그대로 둔다)."""
+    for p in f.by_type("IfcPropertySingleValue"):
+        if p.NominalValue is not None and p.NominalValue.wrappedValue == eid and any(s.Name == "DoBIM_IdMap" for s in p.PartOfPset):
+            return f.by_guid(p.Name)
+    return f.by_guid(eid)
+
+
 def tamper(src: Path, dst: Path) -> None:
     """외부 도구처럼 ifcopenshell 로 직접 고친다: 벽 하나는 배치 이동, 다른 벽은 형상 표현(돌출 깊이), 또 다른 벽은 속성만."""
     f = ifcopenshell.open(str(src))
-    w = f.by_guid(W_MOVE)
+    w = by_id(f, W_MOVE)
     loc = w.ObjectPlacement.RelativePlacement.Location
     loc.Coordinates = (loc.Coordinates[0] + 500.0, loc.Coordinates[1], loc.Coordinates[2])
-    w = f.by_guid(W_SHAPE)
+    w = by_id(f, W_SHAPE)
     for rep in w.Representation.Representations:
         for it in rep.Items:
             if it.is_a("IfcExtrudedAreaSolid"):
                 it.Depth = it.Depth + 300.0
-    w = f.by_guid(W_PROP)
+    w = by_id(f, W_PROP)
     pset = api_pset.add_pset(f, product=w, name="Pset_WallCommon")
     api_pset.edit_pset(f, pset=pset, properties={"FireRating": "EI120", "Reference": "외부도구"})
     f.write(str(dst))
@@ -352,11 +360,11 @@ def t5_tamper(work: Path) -> dict:
         d = ifdiff(b.ws / "tampered.ifc", out, ids=True)
         # 기대 차이: 이동한 벽 1(배치) + 속성을 더한 분리 벽 1(속성). 변조된 두 벽의 형상은 보존된다
         res["export_vs_tampered_diff"] = d
-        res["export_diff_changed_ids_ok"] = d["changed_ids"] == sorted([W_PROP, W_MOVE])
+        res["export_diff_changed_ids_ok"] = d["changed_ids"] == sorted(by_id(ifcopenshell.open(str(out)), x).GlobalId for x in (W_PROP, W_MOVE))
         f_t, f_o = ifcopenshell.open(str(b.ws / "tampered.ifc")), ifcopenshell.open(str(out))
         keep = []
         for g_ in (W_MOVE, W_SHAPE):
-            a_, c_ = f_t.by_guid(g_), f_o.by_guid(g_)
+            a_, c_ = by_id(f_t, g_), by_id(f_o, g_)
             keep.append(_geom_sig(a_) == _geom_sig(c_))
         res["tampered_geometry_preserved"] = all(keep)
         # 변경 없이 내보낸 것은 변조 파일과 차이 0 (저작 요소 재투영이 멱등)
