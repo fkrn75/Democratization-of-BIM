@@ -475,8 +475,9 @@ class _Scan:
         cache: dict = {}
         derived_type = W.attribute_value_derived
         total = f.get_total_inverses
-        for inst in f:
-            i = inst.id()
+        by_id = f.by_id
+        for i in f.entity_names():   # `for inst in f` 와 같은 순서·같은 값(file.__iter__). 번호를 다시 묻지 않는다
+            inst = by_id(i)
             if i > self.max_id:
                 self.max_id = i
             try:
