@@ -1223,6 +1223,9 @@ class Engine:
                     if self.st.by_kind.get("space"):   # 벽 편집 뒤 낡은 실 안내(W2 여든세 번째 PR, baseline.md 142절): 실이 없는 프로젝트는 이 분기를 타지 않는다. 경고만 더하고 데이터는 바꾸지 않는다
                         from dobim_core import commands_spacebound as CSB
                         CSB.warn_wall_edits(ctx, cmd.name)
+                    if self.st.by_kind.get("wall"):   # 벽 위·아래로 나가게 된 문·창·개구 알림(W2 백다섯 번째 PR, baseline.md 164절): 경고만 더한다
+                        from dobim_core import hostfit
+                        hostfit.warn_vertical(ctx, cmd.name)
                 except DobimError as ex:
                     if len(cmds) > 1:   # 배치(원자적 script 포함)에서는 몇 번째 항목이 실패했는지 경로로 알린다(파싱 오류의 /commands/i 와 같은 꼴)
                         ex.path = f"/commands/{i}{ex.path or ''}"
