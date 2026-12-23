@@ -57,11 +57,11 @@ def _axis_of(a: _ArcAxis) -> tuple[list, list]:
     return AG.from_center(a.center[0], a.center[1], a.radius, a.start_angle, a.end_angle)
 
 
-def _checked(p: dict, path: str) -> dict:
+def _checked(p: dict, path: str, ctx=None, wid: str | None = None) -> dict:
     why = AG.problem(p["axis"], p["arc"], p["thickness"])
     if why:
         raise DobimError("CONSTRAINT", f"곡선 벽이 올바르지 않다: {why}", path=path)
-    return _wall_checked(p)
+    return _wall_checked(p, ctx, wid)
 
 
 class WallArc(_ArcAxis):
@@ -131,7 +131,7 @@ def wall_arc_set(ctx, a: WallArcSet):
     if bad:
         raise DobimError("CONSTRAINT", f"이 벽에는 곡선 벽이 아직 받지 않는 {bad[0]} 가 있다", path="/id",
                          hint=f"곡선 벽은 아직 {K.ARC_EXCLUSIVE_LABEL} 를 지원하지 않는다: 먼저 떼세요")
-    _checked(p, "/points" if a.points is not None else "/radius")
+    _checked(p, "/points" if a.points is not None else "/radius", ctx, a.id)
     length = AG.length(AG.info(axis, mid))
     for d in sorted(ctx.rels_out("hosts", a.id)):
         dr = ctx.st.el[d]

@@ -22,6 +22,7 @@ from pydantic import Field, model_validator
 from dobim_core import arcgeom as AG
 from dobim_core import commands as C
 from dobim_core import fixture as F
+from dobim_core import hostfit as HF
 from dobim_core import kinds as K
 from dobim_core import walltop as WT
 from dobim_core import walltypes as WTY
@@ -121,7 +122,7 @@ def _write_wall(ctx, w: str, q: dict, k: float, path: str) -> None:
     if q == r["params"]:
         return
     from dobim_core.commands_family import check_hosted_fit
-    why = K.row_params_error("wall", q)
+    why = HF.wall_params_error(ctx, w, q)   # 이미 윤곽 밖이던 모양 개구부는 커지지 않으면 받는다
     if why:
         raise DobimError("CONSTRAINT", f"벽 {w} 가 올바르지 않게 된다: {why}", path=path)
     check_hosted_fit(ctx, w, r["params"], q)
@@ -509,15 +510,27 @@ def _child_params(ctx, sid: str, sp: dict, i: int, heights: list) -> tuple[dict,
 
 
 def _hosted_fit_stack(ctx, w: str, q: dict, path: str) -> None:
-    """부분 벽에 놓인 문이 새 구간(길이·바닥·높이) 안인가."""
+    """부분 벽에 놓인 문이 새 구간(길이·바닥·높이) 안인가. 이미 밖이던 문은 더 나가지 않으면 받는다(문 높이를 검사하지 않는 door.place 로 생긴다, W2 백여섯 번째 PR)."""
     n = C.wall_len(q)
     b0, b1 = WT.base(q), WT.base(q) + q["height"]
     for d in sorted(ctx.rels_out("hosts", w)):
         dp = ctx.st.el[d]["params"]
         if ctx.st.el[d]["kind"] != "door":
             continue
-        if not K.door_span_ok(dp["offset"] - dp["width"] / 2, dp["offset"] + dp["width"] / 2, 0.0, n, 1e-6) or dp["sill"] < b0 - 1e-9 or dp["sill"] + dp["height"] > b1 + 1e-9:
-            raise DobimError("CONSTRAINT", f"부분 벽 {w} 에 놓인 문 {d} 가 새 구간 밖으로 나간다", path=path)
+        over = _part_door_over(q, dp)
+        if any(over):
+            was_w, was_d = HF.before_row(ctx, w), HF.before_row(ctx, d)
+            if was_w is None or was_d is None or not all(a <= b + HF.EPS for a, b in zip(over, _part_door_over(was_w["params"], was_d["params"]))):
+                raise DobimError("CONSTRAINT", f"부분 벽 {w} 에 놓인 문 {d} 가 새 구간 밖으로 나간다", path=path)
+
+
+def _part_door_over(wp: dict, dp: dict) -> tuple:
+    """부분 벽에 놓인 문의 넘친 길이 (끝 쪽(허용 초과분), 바닥 아래, 위). 모두 0 이면 안이다."""
+    n = C.wall_len(wp)
+    side = K.door_overhang(dp["offset"] - dp["width"] / 2, dp["offset"] + dp["width"] / 2, 0.0, n) - K.DOOR_END_ALLOW
+    b0, b1 = WT.base(wp), WT.base(wp) + wp["height"]
+    down, up = b0 - dp["sill"], dp["sill"] + dp["height"] - b1
+    return (side if side > 1e-6 else 0.0, down if down > 1e-9 else 0.0, up if up > 1e-9 else 0.0)
 
 
 def regenerate(ctx, sid: str, sp: dict, level: str, new_ids: list | None = None) -> list:

@@ -502,7 +502,7 @@ def _plan_overwrite(ctx, tid: str, r, new_tp: dict, *, as_tid: str | None = None
                 raise CF._fam_error(ex, "인스턴스") from None
             host_id = ctx.rels_in("hosts", d)[0] if hosted else None
             also = tuple(p.get("also_cuts", ()))
-            ev, host_ctx = CF._inst_geometry(ctx, new_tp, iv, host_id, p.get("offset"), p["elevation"], p["rotation"], also)
+            ev, host_ctx = CF._inst_geometry(ctx, new_tp, iv, host_id, p.get("offset"), p["elevation"], p["rotation"], also, d)
         except DobimError as ex:
             if not tag:
                 raise

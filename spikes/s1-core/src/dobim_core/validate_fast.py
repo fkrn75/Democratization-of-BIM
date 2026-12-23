@@ -36,6 +36,7 @@ _SOURCES = {"validate.py": "9b05409415c849308d0c244a1fa5b36791f67ec7eb72e1a3dd10
 _MEMO_RULES_SHA = {"IFC4": "3774be7d7b88f6d4346ebf0bafd488967c61364cbe80044872722f639ca17d65"}
 
 _EI = ifcopenshell.entity_instance
+_RAW = W.entity_instance   # 파일에서 읽은 값의 실제 클래스(_EI 확인보다 싸다)
 _trusted: bool | None = None
 _rules_cache: dict = {}
 
@@ -62,8 +63,28 @@ def _never(v) -> bool:
     return False
 
 
+def _float(v) -> bool:
+    return type(v) is float and math.isfinite(v)   # NaN·무한대는 공식 검증기와 사본 경로에 맡긴다
+
+
+def _floats(low: int, high: int):
+    """실수 목록(좌표·방향 비율). 원소마다 함수를 부르지 않는 같은 검사다."""
+    finite = math.isfinite
+
+    def check(v):
+        if type(v) is not tuple or len(v) < low or (high != -1 and len(v) > high):
+            return False
+        for x in v:
+            if type(x) is not float or not finite(x):
+                return False
+        return True
+
+    return check
+
+
 def _value_checker(schema, t, cache):
-    """공식 assert_valid(t, v) 가 통과할 때만 True 를 돌려주는 검사(False 는 '모름': 의심으로 넘긴다)."""
+    """공식 assert_valid(t, v) 가 통과할 때만 True 를 돌려주는 검사(False 는 '모름': 의심으로 넘긴다).
+    엔티티 값이 될 수 없는 자료형은 값 검사 함수를 그대로 돌려준다(값마다의 호출 한 겹을 줄인다: 그 함수들은 인스턴스에 False 다)."""
     plain = t
     while isinstance(plain, (V.named_type, V.type_declaration)):   # 값이 인스턴스가 아니면 자료형 선언까지 벗긴다
         plain = plain.declared_type()
@@ -74,11 +95,10 @@ def _value_checker(schema, t, cache):
     if isinstance(plain, V.simple_type):
         py = V.simple_type_python_mapping[plain.declared_type()]
         if py is float:
-            def on_plain(v):
-                return type(v) is float and math.isfinite(v)   # NaN·무한대는 공식 검증기와 사본 경로에 맡긴다
+            on_plain = _float
         elif type(py) is set:
             def on_plain(v):
-                return v in py
+                return not isinstance(v, _EI) and v in py
         elif type(py) is tuple:
             def on_plain(v):
                 return type(v) in py and math.isfinite(v)
@@ -89,10 +109,12 @@ def _value_checker(schema, t, cache):
         items = frozenset(plain.enumeration_items())
 
         def on_plain(v):
-            return v in items
+            return not isinstance(v, _EI) and v in items
     elif isinstance(plain, V.aggregation_type):
         b1, b2 = plain.bound1(), plain.bound2()
         elem = _value_checker(schema, plain.type_of_element(), cache)
+        if elem is _float:
+            return _floats(b1, b2)
 
         def on_plain(v):
             if type(v) is not tuple or len(v) < b1 or (b2 != -1 and len(v) > b2):
@@ -104,11 +126,14 @@ def _value_checker(schema, t, cache):
     else:
         on_plain = _never
 
+    # 엔티티·선택형은 인스턴스만 받는다(벗긴 꼴도 같은 자료형이라 인스턴스가 아닌 값은 언제나 False 다)
     if isinstance(wrapped, V.entity_type):
         target = wrapped.name()
         seen: dict = {}
 
-        def on_inst(v):
+        def check(v):
+            if type(v) is not _RAW and not isinstance(v, _EI):
+                return False
             k = v.is_a()
             r = seen.get(k)
             if r is None:
@@ -117,7 +142,9 @@ def _value_checker(schema, t, cache):
     elif isinstance(wrapped, V.select_type):
         members = V.get_select_members(schema, wrapped)
 
-        def on_inst(v):
+        def check(v):
+            if type(v) is not _RAW and not isinstance(v, _EI):
+                return False
             k = v.is_a()
             d = cache.get(k)
             if d is None:
@@ -128,11 +155,7 @@ def _value_checker(schema, t, cache):
                 return False
             return k in members
     else:
-        on_inst = _never
-
-    def check(v):
-        return on_inst(v) if isinstance(v, _EI) else on_plain(v)
-
+        return on_plain
     return check
 
 
@@ -452,8 +475,9 @@ class _Scan:
         cache: dict = {}
         derived_type = W.attribute_value_derived
         total = f.get_total_inverses
-        for inst in f:
-            i = inst.id()
+        by_id = f.by_id
+        for i in f.entity_names():   # `for inst in f` 와 같은 순서·같은 값(file.__iter__). 번호를 다시 묻지 않는다
+            inst = by_id(i)
             if i > self.max_id:
                 self.max_id = i
             try:
@@ -462,8 +486,10 @@ class _Scan:
                 if plan is None:
                     plan = plans[name] = _Plan(self.schema, name, cache)
                 ok = not plan.abstract
+                # inst[k] 는 범위 확인(len) 뒤 get_argument 를 부른다. k 는 계획의 속성 수 안이라 바로 부른다(값은 같다)
+                get = inst.get_argument
                 if plan.gid is not None:
-                    g = inst[plan.gid]
+                    g = get(plan.gid)
                     if g is None:   # 내보내기가 None 도 바꾸고 대응표에 싣는다: 사본을 만들어 봐야 한다
                         self.invalid_gid = True
                         ok = False
@@ -479,7 +505,7 @@ class _Scan:
                         self.invalid_gid = True
                         ok = ok and isinstance(g, str)
                 for k, (check, optional, derived) in enumerate(plan.attrs):
-                    v = inst[k]
+                    v = get(k)
                     if derived:
                         ok = ok and isinstance(v, derived_type)
                     elif v is None:

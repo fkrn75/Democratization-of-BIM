@@ -20,6 +20,7 @@ from pydantic import Field, model_validator
 from dobim_core import arcgeom as AG
 from dobim_core import commands as C
 from dobim_core import fixture as F
+from dobim_core import hostfit as HF
 from dobim_core import kinds as K
 from dobim_core import xform as X
 from dobim_core.commands import (RAIL_SRC, RESERVED_PSET, A, Id, Name, Num, Pos, PropName, PropValue, PsetName, _apply_top_level, _follow_railings, _hosted_span, _in_split_history,
@@ -172,8 +173,9 @@ def _pick(ctx, ids: list, what: str, *, copy: bool = False) -> list:
     return out
 
 
-def _check(kind: str, eid: str, p: dict) -> dict:
-    why = K.row_params_error(kind, p)
+def _check(kind: str, eid: str, p: dict, ctx=None) -> dict:
+    """ctx 를 주면 벽의 윤곽 밖 모양 개구부는 커맨드 전보다 커지지 않으면 받는다(제자리 회전·대칭·간격띄우기). 새 id(복사본)는 이전 값이 없어 그대로 거절한다."""
+    why = HF.wall_params_error(ctx, eid, p) if ctx is not None and kind == "wall" else K.row_params_error(kind, p)
     if why:
         raise DobimError("CONSTRAINT", f"{kind} {eid} 가 올바르지 않게 된다: {why}", path="/ids")
     return p
@@ -215,7 +217,7 @@ def _transform(ctx, sel: list, xf: X.Xf) -> dict:
             continue
         if kind == "railing" and p.get("src") in s and e in followed:
             continue
-        new = _check(kind, e, X.params(kind, p, xf))
+        new = _check(kind, e, X.params(kind, p, xf), ctx)
         if kind == "spacesep":
             seps.setdefault(ctx.rels_out("on_level", e)[0], []).extend([p["pts"], new["pts"]])
         if kind in HOSTED_KINDS and p.get("host_plane") is not None and p["host_plane"] not in s:   # 평면에 놓인 솔리드·모델 선·문자만 돌리면 평면에서 떨어질 수 있다(W2 서른두 번째·서른세 번째 PR)
@@ -489,7 +491,7 @@ def _arc_offset(p: dict, d: float, path: str) -> tuple:
 def _arc_offset_apply(ctx, w: str, q: dict, k: float, path: str) -> None:
     """곡선 벽 w 를 동심 호 params q 로 바꾸고, 호스팅된 문·패밀리 인스턴스의 offset 을 k 배(같은 각도)로 옮긴다. 새 호 밖으로 나가면 거절."""
     r = ctx.st.el[w]
-    _check("wall", w, q)
+    _check("wall", w, q, ctx)
     ctx.put_el(w, dict(r, params=q))
     n = AG.length(AG.info(q["axis"], q["arc"]))
     C.move_wall_voids(ctx, w, lambda u: u * k)   # 독립 벽 개구(W2 세 번째 PR, ARC-34)도 같은 각도에

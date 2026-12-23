@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field, StrictStr, model_validator
 
 from dobim_core import commands as C
+from dobim_core import hostfit as HF
 from dobim_core import limits
 from dobim_core import walltop as WT
 from dobim_core.commands import A, Id, Name, Num, PropValue, command
@@ -626,8 +627,9 @@ class FamilyPlace(A):
         return self
 
 
-def _inst_geometry(ctx, tp: dict, values: dict, host_id: str | None, offset, elevation, rotation=0.0, also=()):
-    """인스턴스 평가 + 호스트 적합성 검사. (평가 결과, 호스트 문맥)을 돌려준다."""
+def _inst_geometry(ctx, tp: dict, values: dict, host_id: str | None, offset, elevation, rotation=0.0, also=(), inst_id: str | None = None):
+    """인스턴스 평가 + 호스트 적합성 검사. (평가 결과, 호스트 문맥)을 돌려준다. inst_id 는 이미 있는 인스턴스를 고칠 때 준다(새로 놓을 때는 없음):
+    이미 어긋난 인스턴스는 더 나빠지지 않는 편집을 받는다."""
     host_ctx = None
     if host_id is not None:
         wp = ctx.row(host_id, "wall")["params"]
@@ -640,7 +642,12 @@ def _inst_geometry(ctx, tp: dict, values: dict, host_id: str | None, offset, ele
     for msg in ev.get("host_warnings", ()):   # 얇은 벽(W2 열세 번째 PR, ARC-23): 호스트 제약은 거절하지 않고 경고(문틀·문짝이 벽면 밖으로 나온다)
         ctx.warn(f"호스트 벽 {host_id}({host_ctx['host_thickness']:g}mm)이 레시피 권장을 벗어나지만 놓는다: {msg}")
     if host_id is not None and ev["cut"]:
-        check_fit(ctx, host_id, ctx.st.el[host_id]["params"], offset, elevation, ev["cut"], values, rotation, also)
+        hp = ctx.st.el[host_id]["params"]
+        try:
+            check_fit(ctx, host_id, hp, offset, elevation, ev["cut"], values, rotation, also)
+        except DobimError as ex:
+            if ex.code != "CONSTRAINT" or not not_worse(ctx, inst_id, host_id, hp, offset, elevation, ev["cut"], values, rotation, also):
+                raise
     return ev, host_ctx
 
 
@@ -650,16 +657,17 @@ CORNER_END_ALLOW = 500.0  # 모서리 끝(end_l/end_r = corner)은 축선 교점
 PARALLEL_COS = 0.0087     # also_cuts 벽은 호스트와 0.5도 안으로 평행해야 한다
 
 
-def host_range(ctx, wid: str, wp: dict | None = None) -> tuple[float, float]:
+def host_range(ctx, wid: str, wp: dict | None = None, prm=None) -> tuple[float, float]:
     """벽 지역 u 범위: 축선 [0, 길이] 와 조인 형상 범위(조인 지점까지 자르기·늘리기 + L 조인 모서리 반 두께 연장, queries.wall_extent 와 같은 규칙)의 합집합.
-    합집합이라 예전에 받던 위치(축선 안)는 모두 그대로 받는다. wp 를 주면 그 값(바뀔 벽 값)으로 계산한다."""
-    wp = wp or ctx.st.el[wid]["params"]
+    합집합이라 예전에 받던 위치(축선 안)는 모두 그대로 받는다. wp 를 주면 그 값(바뀔 벽 값)으로 계산한다. prm(id) 를 주면 조인 상대 값을 거기서 읽는다(커맨드 전 상태)."""
+    prm = prm or (lambda o: ctx.st.el[o]["params"])
+    wp = wp or prm(wid)
     if "arc" in wp:   # 곡선 벽(W2 ARC-04): 축 [0, 호 길이] 만 본다(조인 연장 범위는 아직 보지 않는다)
         return (0.0, C.wall_len(wp))
     axis = wp["axis"]
     x, y, c, s, length = C._frame_of(axis)
     partners = sorted(set(ctx.rels_out("joins", wid) + ctx.rels_in("joins", wid)))
-    pax = [(o, ctx.st.el[o]["params"]["axis"]) for o in partners]
+    pax = [(o, prm(o)["axis"]) for o in partners]
     start, end = 0.0, length
     for o, oax in pax:   # queries.wall_trim 과 같은 자르기·늘리기
         pt = C._join_pt(wid, axis, o, oax)
@@ -688,7 +696,7 @@ def host_range(ctx, wid: str, wp: dict | None = None) -> tuple[float, float]:
         sin = c * os_ - s * oc
         if abs(sin) < C.Q.MIN_SIN:
             continue
-        ext = ctx.st.el[o]["params"]["thickness"] / 2.0 / abs(sin)
+        ext = prm(o)["thickness"] / 2.0 / abs(sin)
         if abs(t) <= abs(t - length):
             if abs(t) <= C.Q.JOIN_MAX_EXT:
                 start = min(start, t - ext)
@@ -701,12 +709,14 @@ def _level_elev(ctx, wid: str) -> float:
     return ctx.st.el[ctx.rels_out("on_level", wid)[0]]["params"]["elevation"]
 
 
-def _also_box(ctx, host_id: str, hp: dict, oid: str, i: int):
-    """함께 자르는 벽 oid 의 범위를 호스트 지역 좌표(u, 호스트 레벨 기준 z)로 옮긴다. 평행·같은 선(두께 안)이 아니면 거절."""
+def _also_box(ctx, host_id: str, hp: dict, oid: str, i: int, prm=None):
+    """함께 자르는 벽 oid 의 범위를 호스트 지역 좌표(u, 호스트 레벨 기준 z)로 옮긴다. 평행·같은 선(두께 안)이 아니면 거절. prm 은 host_range 와 같다."""
     path = f"/also_cuts/{i}"
     if oid == host_id:
         raise DobimError("CONSTRAINT", "also_cuts 에 호스트 벽을 넣을 수 없다", path=path)
     op = ctx.authored(oid, "wall", what="개구부로 함께 자르기")["params"]
+    if prm is not None:
+        op = prm(oid)
     if "arc" in op or "arc" in hp:
         raise DobimError("CONSTRAINT", "곡선 벽은 아직 함께 자르기(also_cuts)를 지원하지 않는다", path=path)
     hx, hy, hc, hs, _ = C._frame_of(hp["axis"])
@@ -718,8 +728,8 @@ def _also_box(ctx, host_id: str, hp: dict, oid: str, i: int):
     if dist > (hp["thickness"] + op["thickness"]) / 2.0:
         raise DobimError("CONSTRAINT", f"함께 자를 벽 {oid} 이 호스트 벽과 같은 선에 있지 않다(축선 거리 {dist:.0f}mm)", path=path,
                          details={"wall": oid, "axis_distance": round(dist, 3), "limit": (hp["thickness"] + op["thickness"]) / 2.0})
-    e0, e1 = host_range(ctx, oid, op)
-    us = [((ox + t * oc) - hx) * hc + ((oy + t * os_) - hy) * hs for t in (e0, e1)]
+    e0, e1 = host_range(ctx, oid, op, prm)
+    us =[((ox + t * oc) - hx) * hc + ((oy + t * os_) - hy) * hs for t in (e0, e1)]
     dz = _level_elev(ctx, oid) - _level_elev(ctx, host_id)
     b = WT.base(op) + dz
     return (min(us), max(us), b, b + op["height"])
@@ -741,17 +751,13 @@ def _touch_side(u0, u1, w0, w1, bx, ou, oz):
     return None
 
 
-def check_fit(ctx, host_id: str, hp: dict, offset, elevation, cut: dict, values: dict, rotation, also, path_prefix: str = "") -> None:
-    """개구부(호스트 지역 u·z)가 호스트 벽 안에 드는지 본다(25단계 규칙, 설계 메모 27절).
-    - 가로: 축선 [0, 길이] ∪ 조인 형상 범위(host_range). 모서리 끝(end_l/end_r = corner)은 CORNER_END_ALLOW 까지 더 나가도 된다.
-    - 그 밖으로 나가는 쪽(시작·끝·아래·위)은 also_cuts 의 벽 가운데 하나가 그 끝까지 닿아야 한다(쌓인 벽·이어지는 벽). 벽 사이 틈(슬래브 단부)은 비워 둔다.
-    - 26단계: also_cuts 벽이 개구부의 넘친 끝에 정확히 맞닿기만 해도(겹침 ±FIT_TOL) 그 끝을 받는다(틀 자리 틈 = 이웃 벽 끝).
-    - 안 되면 CONSTRAINT 와 details(개구부·호스트 범위·넘친 길이·조인 상대·also_cuts 범위)."""
+def _fit_over(ctx, host_id: str, hp: dict, offset, elevation, cut: dict, values: dict, rotation, prm=None) -> tuple:
+    """개구부 상자(u0, u1, w0, w1)·호스트 범위(e0, e1, b0, top)와 방향별 넘친 길이(모서리 끝 여유·반올림 허용 반영)."""
     x0, x1 = cut["x"]
     z0, z1 = cut["z"]
     u0, u1 = offset + x0, offset + x1
     w0, w1 = elevation + z0, elevation + z1
-    e0, e1 = host_range(ctx, host_id, hp)
+    e0, e1 = host_range(ctx, host_id, hp, prm)
     flipped = FS.hosted_flipped(rotation)
     lo_end, hi_end = ("end_r", "end_l") if flipped else ("end_l", "end_r")   # 뒤집으면 지역 x 가 반대다
     a0 = CORNER_END_ALLOW if values.get(lo_end) == "corner" else 0.0
@@ -760,6 +766,81 @@ def check_fit(ctx, host_id: str, hp: dict, offset, elevation, cut: dict, values:
     top = b0 + hp["height"]
     over = {"start": max(0.0, (e0 - a0) - u0 - FIT_TOL), "end": max(0.0, u1 - (e1 + a1) - FIT_TOL),
             "bottom": max(0.0, b0 - w0 - 1e-9), "top": max(0.0, w1 - top - 1e-9)}
+    return u0, u1, w0, w1, e0, e1, b0, top, over
+
+
+def _served_sides(boxes: list, u0, u1, w0, w1) -> dict:
+    """함께 자르는 벽 상자들이 개구부의 어느 쪽 끝까지 닿는가."""
+    def u_ok(b):
+        return min(w1, b[3]) - max(w0, b[2]) > FIT_TOL
+
+    def z_ok(b):
+        return min(u1, b[1]) - max(u0, b[0]) > FIT_TOL
+    return {"start": any(u_ok(b) and b[0] <= u0 + FIT_TOL for b in boxes),
+            "end": any(u_ok(b) and b[1] >= u1 - FIT_TOL for b in boxes),
+            "bottom": any(z_ok(b) and b[2] <= w0 + FIT_TOL for b in boxes),
+            "top": any(z_ok(b) and b[3] >= w1 - FIT_TOL for b in boxes)}
+
+
+def fit_state(ctx, host_id: str, hp: dict, offset, elevation, cut: dict, values: dict, rotation, also, prm=None) -> tuple:
+    """check_fit 이 거절하는 거리를 값으로: (함께 자르는 벽이 받지 못한 방향별 넘친 길이, 받지 못하는 함께 자를 벽 id 집합).
+    둘 다 비면 check_fit 이 통과한다(W2 백여섯 번째 PR)."""
+    u0, u1, w0, w1, *_, over = _fit_over(ctx, host_id, hp, offset, elevation, cut, values, rotation, prm)
+    if not any(over.values()):
+        return {}, frozenset()
+    boxes, bad = [], set()
+    for i, o in enumerate(also or ()):
+        try:
+            bx = _also_box(ctx, host_id, hp, o, i, prm)
+        except DobimError as ex:
+            if ex.code != "CONSTRAINT":
+                raise
+            bad.add(o)
+            continue
+        ou, oz = min(u1, bx[1]) - max(u0, bx[0]), min(w1, bx[3]) - max(w0, bx[2])
+        touch = _touch_side(u0, u1, w0, w1, bx, ou, oz)
+        if (ou <= FIT_TOL or oz <= FIT_TOL) and touch is None or touch is not None and not over[touch]:
+            bad.add(o)
+        boxes.append(bx)
+    served = _served_sides(boxes, u0, u1, w0, w1)
+    return {k: v for k, v in over.items() if v and not served[k]}, frozenset(bad)
+
+
+def not_worse(ctx, inst_id: str, host_id: str, hp: dict, offset, elevation, cut: dict, values: dict, rotation, also) -> bool:
+    """check_fit 이 거절한 새 배치를 받아도 되는가: 커맨드 전의 이 인스턴스가 이미 어긋나 있었고, 방향마다 넘친 길이가 커지지 않았으며
+    받지 못하는 함께 자를 벽이 늘지 않았다. 커맨드 전 값은 효과의 옛 행에서 읽는다(W2 백여섯 번째 PR, baseline.md 165절)."""
+    if inst_id is None:
+        return False
+    try:
+        old = HF.before_row(ctx, inst_id)
+        if old is None or old["kind"] != "finst" or "offset" not in old["params"]:
+            return False
+        p = old["params"]
+        hosts = ctx.rels_in("hosts", inst_id)
+        if len(hosts) != 1 or hosts[0] != host_id:
+            return False
+        prm = lambda eid: HF.before_row(ctx, eid)["params"]   # noqa: E731
+        owp = prm(host_id)
+        tp = HF.before_row(ctx, p["type"])["params"]
+        ev = FS.finst_eval(tp, {"values": p["values"]}, {"host_thickness": owp["thickness"], "host_height": owp["height"]})
+        if not ev.get("cut"):
+            return False
+        was, was_bad = fit_state(ctx, host_id, owp, p["offset"], p["elevation"], ev["cut"], p["values"], p.get("rotation", 0.0), p.get("also_cuts", ()), prm)
+        if not was and not was_bad:
+            return False   # 커맨드 전에는 맞았다: 거절은 그대로다
+        now, now_bad = fit_state(ctx, host_id, hp, offset, elevation, cut, values, rotation, also)
+    except (DobimError, FamilyError):
+        return False
+    return now_bad <= was_bad and all(v <= was.get(k, 0.0) + HF.EPS for k, v in now.items())
+
+
+def check_fit(ctx, host_id: str, hp: dict, offset, elevation, cut: dict, values: dict, rotation, also, path_prefix: str = "") -> None:
+    """개구부(호스트 지역 u·z)가 호스트 벽 안에 드는지 본다(25단계 규칙, 설계 메모 27절).
+    - 가로: 축선 [0, 길이] ∪ 조인 형상 범위(host_range). 모서리 끝(end_l/end_r = corner)은 CORNER_END_ALLOW 까지 더 나가도 된다.
+    - 그 밖으로 나가는 쪽(시작·끝·아래·위)은 also_cuts 의 벽 가운데 하나가 그 끝까지 닿아야 한다(쌓인 벽·이어지는 벽). 벽 사이 틈(슬래브 단부)은 비워 둔다.
+    - 26단계: also_cuts 벽이 개구부의 넘친 끝에 정확히 맞닿기만 해도(겹침 ±FIT_TOL) 그 끝을 받는다(틀 자리 틈 = 이웃 벽 끝).
+    - 안 되면 CONSTRAINT 와 details(개구부·호스트 범위·넘친 길이·조인 상대·also_cuts 범위)."""
+    u0, u1, w0, w1, e0, e1, b0, top, over = _fit_over(ctx, host_id, hp, offset, elevation, cut, values, rotation)
     if not any(over.values()):
         return
     boxes = [_also_box(ctx, host_id, hp, o, i) for i, o in enumerate(also or ())]
@@ -776,15 +857,7 @@ def check_fit(ctx, host_id: str, hp: dict, offset, elevation, cut: dict, values:
                              details={"wall": also[i], "opening": {"u": [u0, u1], "z": [w0, w1]}, "wall_box": {"u": bx[:2], "z": bx[2:]},
                                       **({"touch": touch} if touch else {})})
 
-    def u_ok(b):
-        return min(w1, b[3]) - max(w0, b[2]) > FIT_TOL
-
-    def z_ok(b):
-        return min(u1, b[1]) - max(u0, b[0]) > FIT_TOL
-    served = {"start": any(u_ok(b) and b[0] <= u0 + FIT_TOL for b in boxes),
-              "end": any(u_ok(b) and b[1] >= u1 - FIT_TOL for b in boxes),
-              "bottom": any(z_ok(b) and b[2] <= w0 + FIT_TOL for b in boxes),
-              "top": any(z_ok(b) and b[3] >= w1 - FIT_TOL for b in boxes)}
+    served = _served_sides(boxes, u0, u1, w0, w1)
     bad = [k for k, v in over.items() if v and not served[k]]
     if not bad:
         return
@@ -818,6 +891,20 @@ def _wall_height(ctx, host_id: str) -> float:
     return ctx.st.el[host_id]["params"]["height"]
 
 
+def _failed_before(ctx, inst_id: str, host_ctx: dict, issue) -> bool:
+    """커맨드 전의 인스턴스·벽 값으로도 같은 문장으로 평가가 실패했고 호스트 높이가 그대로인가."""
+    old = HF.before_row(ctx, inst_id)
+    owp = HF.before_row(ctx, ctx.rels_in("hosts", inst_id)[0])["params"]
+    if old is None or owp["height"] != host_ctx["host_height"]:
+        return False
+    try:
+        FS.finst_eval(HF.before_row(ctx, old["params"]["type"])["params"], {"values": old["params"]["values"]},
+                      {"host_thickness": owp["thickness"], "host_height": owp["height"]})
+    except FamilyError as ex:
+        return ex.issues[0].message == issue.message
+    return False
+
+
 def check_hosted_fit(ctx, wall_id: str, old_wp: dict, new_wp: dict) -> None:
     """벽 치수(두께·높이·축선)가 바뀔 때 호스팅된 패밀리 인스턴스를 새 값으로 미리 재평가한다.
 
@@ -848,6 +935,8 @@ def check_hosted_fit(ctx, wall_id: str, old_wp: dict, new_wp: dict) -> None:
             ev = FS.finst_eval(tp, {"values": p["values"]}, host_ctx)
         except FamilyError as ex:
             first = ex.issues[0]
+            if _failed_before(ctx, d, host_ctx, first):   # 커맨드 전에도 같은 이유로 평가할 수 없었다(높이는 그대로): 새 어긋남이 아니다
+                continue
             raise DobimError("CONSTRAINT", f"호스팅된 패밀리 인스턴스 {d}({row['family_id']})가 새 벽 치수를 받아들이지 못한다: {first.message}",
                              path=path, hint="벽 값을 레시피 제약 안으로 두거나, 호스팅된 인스턴스를 먼저 옮기거나 지우세요",
                              details={"instance": d, "issue": first.to_dict()}) from None
@@ -858,9 +947,14 @@ def check_hosted_fit(ctx, wall_id: str, old_wp: dict, new_wp: dict) -> None:
             continue
         x0, x1 = cut["x"]
         z0, z1 = cut["z"]
+        refused = None
         try:
             check_fit(ctx, wall_id, new_wp, p["offset"], p["elevation"], cut, p["values"], p.get("rotation", 0.0), p.get("also_cuts", ()))
         except DobimError as ex:
+            if not (ex.code == "CONSTRAINT" and not_worse(ctx, d, wall_id, new_wp, p["offset"], p["elevation"], cut, p["values"], p.get("rotation", 0.0), p.get("also_cuts", ()))):
+                refused = ex
+        if refused is not None:
+            ex = refused
             high = ex.path.endswith("/elevation")
             msg = (f"호스팅된 패밀리 인스턴스 {d} 의 개구부가 새 벽 높이({new_wp['height']:g}mm) 밖으로 나간다" if high else
                    f"호스팅된 패밀리 인스턴스 {d} 의 개구부가 새 벽({length:.1f}mm) 밖으로 나간다")
@@ -988,7 +1082,7 @@ def family_set(ctx, a: FamilySet):
         raise DobimError("CONSTRAINT", "also_cuts 는 호스팅 인스턴스에만 쓴다", path="/also_cuts")
     also = _also_list(a.also_cuts) if a.also_cuts is not None else tuple(p.get("also_cuts", ()))
     rot = a.rotation if a.rotation is not None else p["rotation"]
-    ev, _ = _inst_geometry(ctx, tp, iv, host_id, offset, elevation, rot, also)
+    ev, _ = _inst_geometry(ctx, tp, iv, host_id, offset, elevation, rot, also, a.id)
     if hosted and a.rotation is not None:
         _check_hosted_rotation(ev, a.rotation)
     np_ = _inst_params(a.name or p["name"], p["type"], iv, ev, hosted, offset, a.position or p.get("position"),
@@ -1051,7 +1145,7 @@ def family_set_type(ctx, a: FamilySetType):
         raise _fam_error(ex) from None
     host_id = ctx.rels_in("hosts", a.id)[0] if hosted else None
     also = tuple(p.get("also_cuts", ()))
-    ev, _ = _inst_geometry(ctx, tp, iv, host_id, p.get("offset"), p["elevation"], p["rotation"], also)
+    ev, _ = _inst_geometry(ctx, tp, iv, host_id, p.get("offset"), p["elevation"], p["rotation"], also, a.id)
     np_ = _inst_params(p["name"], tid, iv, ev, hosted, p.get("offset"), p.get("position"), p["rotation"], p["elevation"], also)
     ctx.put_el(a.id, dict(r_, params=np_))
     ctx.rel("of_type", a.id, old, False)

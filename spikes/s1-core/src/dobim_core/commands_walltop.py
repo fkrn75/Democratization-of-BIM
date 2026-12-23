@@ -116,7 +116,7 @@ def wall_cut_by(ctx, a: WallCutBy):
     if not boxes:
         raise DobimError("CONSTRAINT", "벽과 겹치는 대상이 없다", path="/targets", hint="벽 형상(조인 범위·두께·높이)과 부피가 겹치는 부재를 주세요")
     p["cuts"] = boxes
-    _wall_checked(p)
+    _wall_checked(p, ctx, a.id)
     changed = p != r["params"]
     if changed:
         ctx.put_el(a.id, dict(r, params=p))
