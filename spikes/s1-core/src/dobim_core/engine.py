@@ -642,6 +642,8 @@ class Engine:
         element.projection_hash 는 가져오는 순간의 클로저 해시이고 이후 바뀌지 않는다(변조 판정은 가져오는 순간에만 한다)."""
         c = self.conn
         c.execute("INSERT INTO meta VALUES ('closure_format', ?)", (CLOSURE_FORMAT,))
+        if not plan.index_ok:   # 번호를 두 번 쓴 원본 등: 색인만 남은 역참조가 있어 validate 가 빠른 길을 쓰지 않는다
+            c.execute("INSERT INTO meta VALUES ('base_index', 'stale')")
         sha = hashlib.sha256(data).hexdigest()
         eff = genesis_effects(plan.rows, plan.rels)
         c.execute("INSERT INTO op_log (seq, txn_id, actor, base_rev, ts, op, args, inverse) VALUES (0,'t0',?,0,?,?,?,?)",
@@ -730,6 +732,7 @@ class Engine:
         if base is not None and meta.get("closure_format") != CLOSURE_FORMAT:
             self._rejudge_import(base)
         self.ifc = IfcModel(self.project_guid_uuid, base)
+        self.ifc.index_ok = meta.get("base_index") != "stale"   # 표시가 없는(이 확인 전에 가져온) 프로젝트는 이전처럼 색인을 믿는다
         self._rebuild_ifc(log)
         self._proj_stamp: dict[str, int] = {}
         self._pending: set = set()

@@ -993,6 +993,8 @@ class IfcModel:
         self.infra = {site.GlobalId, bldg.GlobalId}
 
     # ------------------------------------------------------------ 외래 기반 (S2)
+    index_ok = True   # 역참조 색인을 믿을 수 있는가: 가져온 원본에 문제가 있던 프로젝트만 엔진이 False 로 둔다(validate_fast.run)
+
     def _open_base(self, data: bytes) -> None:
         """가져온 파일을 작업 사본으로 연다. 요소는 GlobalId 로 찾아 쓰고(create_identity), 파일 자체는 건드리지 않는다."""
         self.f = open_ifc_bytes(data)
@@ -4530,7 +4532,7 @@ class IfcModel:
         """내보낼 파일과 같은 내용을 검사한다: 첫 글자가 무효한 GlobalId(사용자 id)는 ifc.export 처럼 바꾼 사본으로 본다(globalid.py)."""
         from dobim_core import validate_fast as VF
         try:
-            lg = VF.run(self.f, express)   # 문제없음이 확실한 엔티티는 건너뛰고 나머지만 공식 검증기가 본다(결과는 같다)
+            lg = VF.run(self.f, express, getattr(self, "index_ok", None))   # 문제없음이 확실한 엔티티는 건너뛰고 나머지만 공식 검증기가 본다(결과는 같다)
         except Exception as ex:  # 검증기 자체의 실패도 오류로 센다
             return {"errors": 1, "warnings": 0, "samples": [f"검증기 예외: {ex!r}"]}
         errs = [s for s in lg.statements if s["level"] in ("error", "critical")]

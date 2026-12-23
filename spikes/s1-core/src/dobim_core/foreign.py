@@ -60,6 +60,7 @@ class ImportPlan:
     detached: list[dict] = field(default_factory=list)   # {id, reasons}
     skeleton: bool = False
     skipped: int = 0                                      # 요소로 세지 않은 제품 수(저작 문의 개구부)
+    index_ok: bool = True                                 # 원본의 역참조 색인에 실제로는 가리키지 않는 항목이 없는가
 
     def counts(self) -> dict:
         c = {"authored": 0, "foreign": 0, "detached": 0}
@@ -1289,6 +1290,8 @@ def plan_import(data: bytes) -> ImportPlan:
         raise DobimError("UNSUPPORTED_SCHEMA", f"IFC4 만 가져올 수 있다(이 파일: {schema})", path="/source",
                          hint="IFC2x3·IFC4X3 은 S2 범위 밖이다: IFC4 로 다시 내보내세요")
     plan = ImportPlan(schema=schema)
+    from dobim_core import validate_fast as VF
+    plan.index_ok = VF.index_consistent(f)
     sk, sk_warning = skeleton_check(f)
     if sk_warning:
         plan.warnings.append(sk_warning)

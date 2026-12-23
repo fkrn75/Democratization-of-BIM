@@ -10,6 +10,9 @@
   - 무효한 GlobalId(사용자 id)가 있는 모델: 의심이 없으면 내보내기 사본(globalid.encoded_copy)을 만들지 않는다.
     사본이 원본과 다른 곳은 바꾼 GlobalId 와 IfcProject 에 붙는 대응표 속성셋뿐이다. 의심이 있으면 예전처럼 사본을 만든다.
   - 설치본이 확인한 판(버전·validate.py·rule_executor.py 내용)과 다르거나 빠른 경로에서 예외가 나면 예전 경로를 쓴다.
+  - 읽기가 어긋난 파일(W2 백일곱 번째 PR, baseline.md 166절): 파서가 모르는 토큰(1.E999 등)을 만나면 뒤를 버리고 모든 참조를
+    비우는데 역참조 색인은 남는다. 그 색인을 읽는 값은 내보내기 사본(다시 읽은 글)과 달라지므로 이런 파일은 예전 경로를 쓴다.
+    같은 번호를 두 번 쓴 글 등으로 색인에만 남은 항목은 사본을 쓰는 길에서만 문제라 그 길에서 역관계를 되짚어 확인한다.
 """
 from __future__ import annotations
 
@@ -571,6 +574,55 @@ class _Scan:
             ifcopenshell.settings.compare_instances_by_value = compare
 
 
+# ---------------------------------------------------------------- 읽기가 어긋난 파일 가려내기
+
+# 없으면 위반이 될 수 있는 규칙(express)이 읽는 역관계. 색인에만 남은 항목이 위반을 가릴 수 있다
+_PRESENCE_INVERSES = frozenset(("Decomposes", "IsDecomposedBy", "OfShapeAspect", "RepresentationMap", "OfProductRepresentation", "DefinesType",
+                                "ObjectTypeOf", "IsGroupedBy", "PartOfU", "PartOfV", "PartOfW"))
+
+
+def _unlinked(f) -> bool:
+    """파일에 참조가 하나도 없는데 역참조 색인은 있는가(읽기가 중간에 멈춘 파일). 정상 파일은 앞의 몇 개에서 참조를 만나 바로 끝난다."""
+    for r in f.by_type("IfcRelAggregates")[:1]:   # 흔한 정상 파일은 여기서 바로 끝난다
+        if isinstance(r.get_argument(4), _EI):
+            return False
+    by_id = f.by_id
+    for i in f.entity_names():
+        inst = by_id(i)
+        for k in range(len(inst)):
+            v = inst.get_argument(k)
+            if type(v) is tuple:
+                v = v[0] if v else None
+                if type(v) is tuple:
+                    v = v[0] if v else None
+            if type(v) is _RAW or isinstance(v, _EI):
+                if v.id():   # 번호 0 은 자료형을 단 값(IFCLABEL('a') 등)이다
+                    return False
+    total = f.get_total_inverses
+    return any(total(by_id(i)) for i in f.entity_names())
+
+
+def _stale(f, schema, names, express: bool) -> bool:
+    """역관계 목록에 실제로는 그 객체를 가리키지 않는 엔티티가 있는가. 적어도 하나가 있어야 하는 역관계만 본다
+    (색인에만 남은 항목은 개수를 늘리기만 해서, 상한 위반은 빠른 길이 의심으로 넘기고 공식 검증기가 사본에서 다시 본다)."""
+    for name in names:
+        entity = schema.declaration_by_name(name)
+        for a in entity.all_inverse_attributes():
+            exact = (a.bound1(), a.bound2()) == (-1, -1)
+            attr = a.name()
+            if not (exact or a.bound1() > 0 or (express and attr in _PRESENCE_INVERSES)):
+                continue
+            target = a.attribute_reference().name()
+            k = [x.name() for x in a.entity_reference().all_attributes()].index(target)
+            for inst in f.by_type(name, include_subtypes=False):
+                own = inst.id()
+                for m in getattr(inst, attr):
+                    v = m.get_argument(k)
+                    if not any(x.id() == own for x in (v if type(v) is tuple else (v,)) if x is not None):
+                        return True
+    return False
+
+
 # ---------------------------------------------------------------- 공식 검증기에 일부만 넘기기
 
 class _Subset:
@@ -614,9 +666,21 @@ def _official_subset(f, insts: list, express: bool):
     return lg
 
 
-def _fast(f, express: bool):
+def index_consistent(f) -> bool:
+    """f 의 역참조 색인에 실제로는 가리키지 않는 항목이 없는가(가져오기가 원본을 한 번 확인해 프로젝트에 적는다)."""
+    schema = ifcopenshell.ifcopenshell_wrapper.schema_by_name(f.schema_identifier)
+    return not _stale(f, schema, {e.is_a() for e in f}, True)
+
+
+def _fast(f, express: bool, index_ok):
     if len(f.by_type("IfcProject")) != 1:   # 대응표를 실을 곳이 모호한 모델: 내보내기가 GlobalId 를 바꾸지 않는다. 예전 경로 그대로
         LAST["mode"] = "full"
+        return full(f, express)
+    if index_ok is False:   # 가져온 원본의 색인에 가리키지 않는 항목이 있다고 확인된 프로젝트
+        LAST.update(mode="full", reason="stale-inverse")
+        return full(f, express)
+    if _unlinked(f):   # 읽기가 멈춰 참조가 빈 파일: 색인만 남은 역참조를 공식 경로와 똑같이 보려면 전부 맡긴다
+        LAST.update(mode="full", reason="unlinked")
         return full(f, express)
     scan = _Scan(f)
     feature = W.get_feature("use_attribute_value_derived")
@@ -636,12 +700,18 @@ def _fast(f, express: bool):
             return lg
         LAST["mode"] = "subset"
         return _official_subset(f, [e for e in f if e.id() in sus], express)
+    if index_ok is None and _stale(f, scan.schema, scan.classes, express):   # 사본(다시 읽은 글)에는 없는 역참조가 있다
+        LAST.update(mode="full", reason="stale-inverse")
+        return full(f, express)
     if not sus and file_ok and not any(p.Name == GI.IDMAP_PSET for p in f.by_type("IfcPropertySet")):
         lg = _official_subset(f, [], False)
         if not lg.statements:
             LAST["mode"] = "clean-remap"
             return lg
     copy, _ = GI.encoded_copy(f)
+    if not set(f.entity_names()) <= set(copy.entity_names()) or _unlinked(copy):   # 다시 쓴 글을 끝까지 읽지 못했다
+        LAST.update(mode="full", reason="copy-unreadable")
+        return full(f, express)
     # 사본에서 달라진 것: 바꾼 GlobalId(겹치지 않게 뽑는다), 새로 붙은 대응표 엔티티, 그것을 받는 IfcProject
     extra = {p.id() for p in copy.by_type("IfcProject")}
     for e in copy:
@@ -663,13 +733,14 @@ def full(f, express: bool):
     return lg
 
 
-def run(f, express: bool):
-    """공식 검증 결과를 담은 json_logger. 빠른 경로를 믿을 수 없거나 그 안에서 예외가 나면 예전 경로를 쓴다."""
+def run(f, express: bool, index_ok: bool | None = None):
+    """공식 검증 결과를 담은 json_logger. 빠른 경로를 믿을 수 없거나 그 안에서 예외가 나면 예전 경로를 쓴다.
+    index_ok: f 의 역참조 색인을 믿을 수 있는가를 부른 쪽이 안다(True: 코어가 만든 파일·확인한 원본, False: 확인해 보니 아님). None 이면 여기서 본다."""
     LAST.clear()
     if ENABLED and trusted():
         feature = W.get_feature("use_attribute_value_derived")
         try:
-            return _fast(f, express)
+            return _fast(f, express, index_ok)
         except Exception as ex:
             LAST.update(mode="full", fallback=repr(ex))
             W.set_feature("use_attribute_value_derived", feature)
