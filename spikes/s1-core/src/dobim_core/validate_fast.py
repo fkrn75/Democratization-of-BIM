@@ -5,7 +5,7 @@
 공식 검증기(ifcopenshell.validate.validate, express.rule_executor.run)에 넘긴다. 문장은 언제나 공식 검증기가 만든다.
   - 스키마 검사: 클래스마다 검사 계획(속성 자료형·필수·파생, 상한·하한이 있는 역관계)을 한 번 만들고 값만 본다.
     확신하지 못하면(자료형이 맞지 않음, 읽기 예외, 모르는 꼴, NaN·무한대 등) 의심으로 넘긴다.
-  - express 규칙: 설치본의 규칙 파일을 그대로 적재해 규칙 함수를 부르고, 통과한 것만 건너뛴다. 몇 규칙은 읽는 값이
+  - express 규칙: 설치본의 규칙 파일을 그대로 적재해 규칙 함수를 부르고, 통과한 것만 건너뛴다. 일부 규칙은 읽는 값이
     명백해(아래 MEMO) 같은 값이면 결과를 다시 쓴다(한 번의 검증 안에서만).
   - 무효한 GlobalId(사용자 id)가 있는 모델: 의심이 없으면 내보내기 사본(globalid.encoded_copy)을 만들지 않는다.
     사본이 원본과 다른 곳은 바꾼 GlobalId 와 IfcProject 에 붙는 대응표 속성셋뿐이다. 의심이 있으면 예전처럼 사본을 만든다.
@@ -204,12 +204,174 @@ def _key_extrusion(i):
     return _ratios(i.ExtrudedDirection)
 
 
-# (TYPE_NAME, RULE_NAME) -> 그 규칙이 읽는 값 전부(규칙 원문 확인): 방향의 성분과 있고 없음뿐이다
+# ---- 아래 열쇠들은 W2 백다섯 번째 PR(baseline.md 164절). 규칙 원문이 읽는 값만 담는다. 확신할 수 없는 꼴은 예외로 열쇠를 포기한다(매번 부른다).
+
+def _classes(values):
+    """엔티티 목록의 클래스 열(규칙이 typeof 로 클래스만 보는 경우)."""
+    return tuple(v.is_a() for v in values)
+
+
+def _point_dim(p):
+    """점의 파생 속성 Dim 은 좌표 개수다(calc_IfcCartesianPoint_Dim)."""
+    if p.is_a() != "IfcCartesianPoint":
+        raise LookupError(p.is_a())
+    return len(p.Coordinates)
+
+
+def _key_same_dim(i):   # IfcPolyline.SameDim: 점마다의 Dim
+    return tuple(map(_point_dim, i.Points))
+
+
+def _key_point(i):   # IfcCartesianPoint.CP2Dor3D: 좌표 개수
+    return len(i.Coordinates)
+
+
+def _key_location(i):   # IfcAxis2Placement3D.LocationIs3D: Location.Dim
+    return _point_dim(i.Location)
+
+
+def _key_local_placement(i):   # IfcLocalPlacement.WR21: 두 속성의 클래스, 3차원 배치면 상위 배치의 RelativePlacement.Dim
+    parent, own = i.PlacementRelTo, i.RelativePlacement
+    kind = own.is_a()
+    if parent is None:
+        return None, kind
+    above = parent.is_a()
+    if above != "IfcLocalPlacement" or kind != "IfcAxis2Placement3D":
+        return above, kind
+    base = parent.RelativePlacement
+    cls = base.is_a()
+    if cls not in ("IfcAxis2Placement2D", "IfcAxis2Placement3D"):
+        raise LookupError(cls)
+    return above, kind, cls, _point_dim(base.Location)
+
+
+def _key_outer_curve_dim(i):   # IfcArbitraryClosedProfileDef.WR1: OuterCurve.Dim. 폴리라인(첫 점의 Dim)만 다시 쓴다
+    curve = i.OuterCurve
+    if curve.is_a() != "IfcPolyline":
+        raise LookupError(curve.is_a())
+    return _point_dim(curve.Points[0])
+
+
+def _key_outer_curve_class(i):   # IfcArbitraryClosedProfileDef.WR2·WR3: OuterCurve 의 클래스
+    return i.OuterCurve.is_a()
+
+
+def _inverse_shape(v):
+    """unpack_non_aggregate_inverses 를 켠 역관계 값의 꼴: 없음·개수·하나(클래스)."""
+    if v is None:
+        return None
+    if isinstance(v, tuple):
+        return len(v)
+    return v.is_a()
+
+
+def _key_shape_model(i):   # IfcShapeModel.WR11: 역관계 셋의 개수
+    return _inverse_shape(i.OfShapeAspect), _inverse_shape(i.OfProductRepresentation), _inverse_shape(i.RepresentationMap)
+
+
+# 항목의 클래스만 보는 RepresentationType(IfcShapeRepresentationTypes). curve2d·surface3d 처럼 Dim 을, geometriccurveset 처럼 Elements 를 읽는 것은 뺀다
+_CLASS_ONLY_REP_TYPES = frozenset(("point", "pointcloud", "curve", "surface", "fillarea", "text", "advancedsurface", "annotation2d", "geometricset",
+                                   "tessellation", "surfaceorsolidmodel", "surfacemodel", "solidmodel", "sweptsolid", "advancedsweptsolid", "csg",
+                                   "clipping", "brep", "advancedbrep", "boundingbox", "sectionedspine", "lightsource", "mappedrepresentation"))
+
+
+def _key_items_for_type(i):   # IfcShapeRepresentation.CorrectItemsForType
+    kind = i.RepresentationType
+    if kind.lower() not in _CLASS_ONLY_REP_TYPES:
+        raise LookupError(kind)
+    return kind, _classes(i.Items)
+
+
+def _key_item_classes(i):   # IfcShapeRepresentation.NoTopologicalItem
+    return _classes(i.Items)
+
+
+def _key_context(i):   # IfcShapeRepresentation.CorrectContext
+    return i.ContextOfItems.is_a()
+
+
+def _key_representations(i):   # IfcProductDefinitionShape.OnlyShapeModel
+    return _classes(i.Representations)
+
+
+def _key_associations(i):   # IfcBuildingElement.MaxOneMaterialAssociation
+    return _classes(i.HasAssociations)
+
+
+def _key_related_objects(i):   # IfcRelDefinesByProperties.NoRelatedTypeObject
+    return _classes(i.RelatedObjects)
+
+
+def _key_decomposes(i):   # IfcSpatialStructureElement.WR41: Decomposes 의 개수, 관계와 RelatingObject 의 클래스
+    rels = i.Decomposes
+    if len(rels) != 1:
+        raise LookupError(len(rels))
+    return rels[0].is_a(), rels[0].RelatingObject.is_a()
+
+
+def _key_pset_names(i):
+    """IfcObject.UniquePropertySetNames: 붙은 정의들의 클래스와 속성셋 이름. 규칙은 정의를 집합에 모으므로(같은 것은 한 번)
+    이름이 겹치지 않을 때만 다시 쓴다(겹치면 같은 인스턴스인지에 따라 결과가 갈린다)."""
+    key, names = [], []
+    for rel in i.IsDefinedBy:
+        d = rel.RelatingPropertyDefinition
+        cls = d.is_a()
+        if cls == "IfcPropertySet":
+            name = d.Name
+            names.append(name)
+            key.append((cls, name))
+        elif cls == "IfcElementQuantity":
+            key.append((cls,))
+        else:
+            raise LookupError(cls)
+    if len(set(names)) != len(names):
+        raise LookupError("duplicate property set names")
+    return tuple(key)
+
+
+# (TYPE_NAME, RULE_NAME) -> 그 규칙이 읽는 값 전부(규칙 원문 확인)
 MEMO = {("IfcAxis2Placement3D", "AxisToRefDirPosition"): _key_axis_ref,
         ("IfcAxis2Placement3D", "AxisIs3D"): _key_axis,
         ("IfcAxis2Placement3D", "RefDirIs3D"): _key_ref,
         ("IfcAxis2Placement3D", "AxisAndRefDirProvision"): _key_provision,
-        ("IfcExtrudedAreaSolid", "ValidExtrusionDirection"): _key_extrusion}
+        ("IfcExtrudedAreaSolid", "ValidExtrusionDirection"): _key_extrusion,
+        ("IfcAxis2Placement3D", "LocationIs3D"): _key_location,
+        ("IfcCartesianPoint", "CP2Dor3D"): _key_point,
+        ("IfcPolyline", "SameDim"): _key_same_dim,
+        ("IfcLocalPlacement", "WR21"): _key_local_placement,
+        ("IfcArbitraryClosedProfileDef", "WR1"): _key_outer_curve_dim,
+        ("IfcArbitraryClosedProfileDef", "WR2"): _key_outer_curve_class,
+        ("IfcArbitraryClosedProfileDef", "WR3"): _key_outer_curve_class,
+        ("IfcShapeModel", "WR11"): _key_shape_model,
+        ("IfcShapeRepresentation", "CorrectItemsForType"): _key_items_for_type,
+        ("IfcShapeRepresentation", "NoTopologicalItem"): _key_item_classes,
+        ("IfcShapeRepresentation", "CorrectContext"): _key_context,
+        ("IfcProductDefinitionShape", "OnlyShapeModel"): _key_representations,
+        ("IfcBuildingElement", "MaxOneMaterialAssociation"): _key_associations,
+        ("IfcRelDefinesByProperties", "NoRelatedTypeObject"): _key_related_objects,
+        ("IfcSpatialStructureElement", "WR41"): _key_decomposes,
+        ("IfcObject", "UniquePropertySetNames"): _key_pset_names}
+
+
+def _apply_rule(call, key_of, insts, sus: set) -> None:
+    """엔티티 규칙 하나를 부른다. key_of 가 있으면 같은 열쇠로 이미 통과한 값은 다시 부르지 않는다(실패는 다시 쓰지 않는다)."""
+    passed: set = set()
+    for inst in insts:
+        try:
+            key = None
+            if key_of is not None:
+                try:
+                    key = key_of(inst)
+                except Exception:
+                    key = None
+                else:
+                    if (key,) in passed:
+                        continue
+            call(inst)
+            if key_of is not None and key is not None:
+                passed.add((key,))
+        except Exception:
+            sus.add(inst.id())
 
 
 def _type_checkers(schema, rules):
@@ -376,25 +538,7 @@ class _Scan:
                 insts = f.by_type(R.TYPE_NAME)
                 if not insts:
                     continue
-                call = R()
-                key_of = MEMO.get((R.TYPE_NAME, R.RULE_NAME)) if memo_ok else None
-                passed: set = set()
-                for inst in insts:
-                    try:
-                        key = None
-                        if key_of is not None:
-                            try:
-                                key = key_of(inst)
-                            except Exception:
-                                key = None
-                            else:
-                                if (key,) in passed:
-                                    continue
-                        call(inst)
-                        if key_of is not None and key is not None:
-                            passed.add((key,))
-                    except Exception:
-                        sus.add(inst.id())
+                _apply_rule(R(), MEMO.get((R.TYPE_NAME, R.RULE_NAME)) if memo_ok else None, insts, sus)
             return file_ok
         finally:
             ifcopenshell.settings.unpack_non_aggregate_inverses = unpack
@@ -453,9 +597,10 @@ def _fast(f, express: bool):
     W.set_feature("use_attribute_value_derived", True)
     try:
         scan.schema_pass()
-        file_ok = scan.express_pass() if express else True
     finally:
         W.set_feature("use_attribute_value_derived", feature)
+    # express 규칙은 공식 실행기처럼 원래 설정에서 부른다(켠 채로 부르면 "*" 값이 다르게 읽혀 위반을 놓친다)
+    file_ok = scan.express_pass() if express else True
     sus = scan.suspects
     LAST.update(suspects=len(sus), remapped=scan.invalid_gid)
     if not scan.invalid_gid:   # 내보내기 사본이 원본과 같다
