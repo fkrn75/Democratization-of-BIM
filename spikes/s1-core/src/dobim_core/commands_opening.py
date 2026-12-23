@@ -25,6 +25,7 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 
 from dobim_core import fixture as F
+from dobim_core import hostfit as HF
 from dobim_core import hostvoid as HV
 from dobim_core import kinds as K
 from dobim_core import solids as SO
@@ -405,6 +406,11 @@ def wall_fit(ctx, host: str, d: dict, skip: str | None = None, path: str = "/off
     others = list(p.get("openings", ())) + [K.opening_shape(ctx.st.el[o]["params"]) for o in sorted(ctx.st.by_kind.get("opening", ()))
                                             if o != skip and ctx.st.el[o]["params"].get("mode") == "wall" and ctx.st.el[o]["params"]["host"] == host]
     why = SO.openings_problem(outer, others + [d], absolute_sill=True) or (WT.under_problem(top, [d]) if top is not None else None)
+    if why and "윤곽 밖" in why:   # 이미 있던 어긋남(level.set 이 낮춘 벽 등)은 새로 생기거나 커지지 않으면 받는다(W2 백여섯 번째 PR)
+        r0 = HF.before_row(ctx, skip) if skip is not None else None
+        old = K.opening_shape(r0["params"]) if r0 is not None and r0["params"].get("mode") == "wall" and r0["params"].get("host") == host else None
+        if HF.void_still_ok(p, others, d, old):
+            why = None
     if why:
         raise DobimError("CONSTRAINT", f"벽 개구가 벽에 맞지 않는다: {why}", path=path)
     from dobim_core.commands import _hosted_span
@@ -472,6 +478,14 @@ _MODE_FIELDS = {"vertical": ("name", "host", "boundary", "bulges", "circle"), "f
                 "wall": ("name", "host", "shape", "offset", "sill", "width", "height")}
 
 
+_OUTSIDE = ("경계 안쪽에 있지 않다", "경계와 만난다", "지붕 면 위에 있지 않다", "하나 안에 다 들지 않는다")   # 호스트 밖이라는 거절(겹침은 아니다)
+
+
+def _geom(p: dict) -> dict:
+    """개구 params 중 맞춤 검사가 읽는 값(이름·속성은 빼고)."""
+    return {k: v for k, v in p.items() if k not in ("name", "psets")}
+
+
 @command("opening.set", kind="mutation", risk="write", group="model.opening",
          summary="독립 개구 하나를 고친다: 경계(원호·원)·이름·호스트, 샤프트 레벨·높이·바닥 오프셋·also, 벽 개구 모양·위치·치수. 고친 값으로 맞춤 검사를 다시 한다",
          args=OpeningSet, since="0.23", examples=[{"id": F.OP1, "offset": 2600, "width": 900}])
@@ -522,7 +536,13 @@ def opening_set(ctx, a: OpeningSet):
     why = K.row_params_error("opening", p)
     if why:
         raise DobimError("CONSTRAINT", f"개구가 올바르지 않다: {why}")
-    extra = _fit(ctx, p, skip=a.id, path="/boundary" if mode != "wall" else "/offset")
+    try:
+        extra = _fit(ctx, p, skip=a.id, path="/boundary" if mode != "wall" else "/offset")
+    except DobimError as ex:
+        # 이름만 바꾸는 편집: 판 개구가 경계를 이미 벗어나 있어도(slab.set 등이 호스트를 줄였다) 맞춤 값은 바뀌지 않았으므로 받는다. 겹침 거절은 그대로다
+        if mode == "wall" or _geom(p) != _geom(r["params"]) or not any(x in ex.message for x in _OUTSIDE):
+            raise
+        extra = {}
     ctx.put_el(a.id, dict(r, params=p))
     out = {"id": a.id, **extra}
     if mode != "shaft":

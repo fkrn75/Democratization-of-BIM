@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: MPL-2.0
-"""호스트 벽의 위·아래로 나간 문·창 알림(W2 백다섯 번째 PR, baseline.md 164절).
+"""호스트 벽의 위·아래로 나간 문·창 알림(W2 백다섯 번째 PR, baseline.md 164절)과, 이미 어긋난 요소의 편집 판정(W2 백여섯 번째 PR, 165절).
 
 queries.door_status 는 가로(벽 끝)만 본다. 그 값은 일람표·파생 해시에 실려 이미 있는 모델의 해시를 바꾸므로 넓히지 않고, 세로 판정은 여기에 따로 둔다.
 model.validate 는 `door_vertical` 로 저작 문을 보고, 엔진 훅 `warn_vertical` 은 커맨드 하나가 만든(또는 값을 바꾼) 어긋남만 경고한다.
-거절 규칙은 바꾸지 않는다: 여기는 경고만 한다. 이 모듈은 ifcopenshell 을 import 하지 않는다.
+경고 훅은 거절 규칙을 바꾸지 않는다. 배치 검사가 거절하려 할 때만 `before_row` 로 커맨드 전 상태와 견줘, 이미 있던 어긋남이 새로 생기거나 커지지 않으면 받는다.
+이 모듈은 ifcopenshell 을 import 하지 않는다.
 """
 from __future__ import annotations
 
+from math import sqrt
+
+from dobim_core import arcgeom as AG
 from dobim_core import kinds as K
 from dobim_core import solids as SO
 from dobim_core import walltop as WT
@@ -17,6 +21,100 @@ from dobim_core.family.recipe import FamilyError
 EPS = 1e-6          # mm: 문 위 끝이 벽 위 끝과 같은 것은 정상이다(부동소수 잡음 포함)
 SHOWN = 3           # 한 커맨드에서 이보다 많이 생기면 한 줄로 묶어 개수와 앞의 몇 개만 적는다
 VKEYS = ("height", "base_offset", "top_profile", "thickness", "axis", "arc")   # 문·창의 세로 판정이 달라질 수 있는 벽 값(두께·축선은 패밀리 평가·also_cuts 가 읽는다)
+
+
+def before_row(ctx, eid: str):
+    """이 커맨드가 시작하기 전의 행(이 커맨드가 만든 것이면 None). 커맨드 중간에 미리 써 둔 값(트림이 당긴 개구부·문 offset 등)과 견주지 않으려고 효과의 첫 옛 값을 본다.
+    배치 검사가 거절하려 할 때만 부르므로 정상 경로에는 비용이 없다."""
+    for e in ctx.effects:
+        if e[0] == "el" and e[1] == eid:
+            return e[2]
+    return ctx.st.el.get(eid)
+
+
+def _outer_over(wp: dict) -> list:
+    """상단 윤곽이 없는 벽의 모양 개구부 중 벽 입면(축 길이 x 바닥~바닥+height) 밖인 것 [(개구부, (시작, 끝, 아래, 위) 넘친 길이)]."""
+    ln = _wall_length(wp)
+    b0 = WT.base(wp)
+    top = b0 + wp["height"]
+    outer = [(0.0, b0), (ln, b0), (ln, top), (0.0, top)]
+    out = []
+    for o in wp.get("openings", ()):
+        loop = SO.opening_loop(o)
+        if not any(SO.point_in(q, outer) < 0 for q in loop):
+            continue
+        us, zs = [q[0] for q in loop], [q[1] for q in loop]
+        out.append((o, (max(0.0, -min(us)), max(0.0, max(us) - ln), max(0.0, b0 - min(zs)), max(0.0, max(zs) - top))))
+    return out
+
+
+def _wall_length(wp: dict) -> float:
+    ax = wp["axis"]
+    if "arc" in wp:
+        return AG.length(AG.info(ax, wp["arc"]))
+    return sqrt((ax[2] - ax[0]) ** 2 + (ax[3] - ax[1]) ** 2)
+
+
+def _not_larger(new: tuple, old: tuple) -> bool:
+    return all(a <= b + EPS for a, b in zip(new, old))
+
+
+def _openings_not_worse(old: dict, new: dict) -> bool:
+    """새 벽의 윤곽 밖 개구부마다 옛 벽의 윤곽 밖 개구부 하나가 대응하고 네 방향 모두 넘친 길이가 크지 않은가.
+    대응: 값이 같은 것, 다음 모양·위치·폭이 같은 것(세로만 고침), 마지막으로 목록 길이가 같으면 같은 번호(가로·치수 고침)."""
+    pool = _outer_over(old)
+    if not pool:
+        return False
+    old_list, new_list = old.get("openings", []), new.get("openings", [])
+    todo = _outer_over(new)
+    pairs = (lambda a, b: a == b,
+             lambda a, b: all(a[k] == b[k] for k in ("shape", "offset", "width")),
+             lambda a, b: len(old_list) == len(new_list) and old_list.index(b) == new_list.index(a))
+    for same in pairs:
+        rest = []
+        for o, over in todo:
+            hit = next((i for i, (p, was) in enumerate(pool) if same(o, p) and _not_larger(over, was)), None)
+            if hit is None:
+                rest.append((o, over))
+            else:
+                pool.pop(hit)
+        todo = rest
+    return not todo
+
+
+def _huge_outline() -> list:
+    """윤곽 검사만 빼고 나머지(개구부 값·겹침)를 그대로 검사할 때 쓰는 아주 큰 윤곽."""
+    m = 1e15
+    return [(-m, -m), (m, -m), (m, m), (-m, m)]
+
+
+def wall_params_error(ctx, wid: str, p: dict) -> str | None:
+    """K.row_params_error("wall", p) 와 같되, 모양 개구부가 벽 윤곽 밖이라는 거절만은 이 커맨드 전부터 있던 어긋남이 새로 생기거나 커지지 않으면 넘긴다.
+    상단 윤곽이 있는 벽은 넘기지 않는다(level.set 이 낮추지 않으므로 어긋날 길이 없다). 겹침·값 검사는 그대로다."""
+    why = K.row_params_error("wall", p)
+    if why is None or ctx is None or not why.startswith("wall.openings: ") or "윤곽 밖" not in why or "top_profile" in p:
+        return why
+    r0 = before_row(ctx, wid)
+    if r0 is None or r0["kind"] != "wall" or "top_profile" in r0["params"] or not _outer_over(r0["params"]):
+        return why
+    other = SO.openings_problem(_huge_outline(), p["openings"], absolute_sill="base_offset" in p)
+    if other:
+        return f"wall.openings: {other}"
+    return None if _openings_not_worse(r0["params"], p) else why
+
+
+def void_still_ok(wp: dict, others: list, d: dict, old: dict | None) -> bool:
+    """벽 개구 맞춤 검사가 "윤곽 밖"으로 거절할 때 받아도 되는가. 다른 개구부의 윤곽 밖은 이 커맨드가 만든 것이 아니므로 넘긴다.
+    d 는 벽 안이거나, 같은 호스트의 옛 값 old 가 이미 밖이었고 네 방향 모두 커지지 않아야 한다. 겹침·값 검사는 그대로다(상단 윤곽 벽은 넘기지 않는다)."""
+    if "top_profile" in wp or SO.openings_problem(_huge_outline(), others + [d], absolute_sill=True):
+        return False
+    now = _outer_over(dict(wp, openings=[d]))
+    if not now:
+        return True
+    if old is None:
+        return False
+    was = _outer_over(dict(wp, openings=[old]))
+    return bool(was) and _not_larger(now[0][1], was[0][1])
 
 
 def wall_top(wp: dict, x0: float, x1: float) -> float:

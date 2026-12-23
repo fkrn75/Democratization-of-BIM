@@ -393,8 +393,9 @@ def _openings_in(ops) -> list:
     return out
 
 
-def _wall_checked(p: dict) -> dict:
-    why = K.row_params_error("wall", p)
+def _wall_checked(p: dict, ctx=None, wid: str | None = None) -> dict:
+    """ctx·wid 를 주면 이 커맨드 전부터 윤곽 밖이던 모양 개구부는 새로 생기거나 커지지 않으면 받는다(W2 백여섯 번째 PR)."""
+    why = HF.wall_params_error(ctx, wid, p)
     if why:
         raise DobimError("CONSTRAINT", f"벽이 올바르지 않다: {why}", path="/openings" if "openings" in why else ("/top_profile" if "top_profile" in why else ("/cuts" if "cuts" in why else None)))
     return p
@@ -637,7 +638,7 @@ def wall_set(ctx, a: WallSet):
         raise DobimError("CONSTRAINT", "상단 윤곽이 있는 벽의 축 길이가 바뀌면 윤곽이 맞지 않는다", path="/axis",
                          hint="새 top_profile 을 함께 주거나, wall.detach_top 으로 뗀 뒤 wall.attach_top 으로 다시 붙이세요")
     if "openings" in p or "top_profile" in p or "base_offset" in p or "cuts" in p or "arc" in p:   # 축·높이가 바뀌어 개구부가 벽 밖으로 나가면 거절한다(곡선 벽은 두께가 반지름 안이어야 한다)
-        _wall_checked(p)
+        _wall_checked(p, ctx, a.id)
     _hosted_under_top(ctx, a.id, p)
     if WT.base(p) > 0.0:   # 바닥 오프셋(22단계): 호스팅된 문의 문턱이 새 바닥 아래면 거절한다
         for d in sorted(ctx.rels_out("hosts", a.id)):
