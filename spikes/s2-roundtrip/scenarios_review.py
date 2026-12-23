@@ -176,7 +176,7 @@ def _empty_relations(f) -> int:
     n = 0
     for r in f.by_type("IfcRelationship"):
         for k, v in r.get_info(recursive=False).items():
-            if k.startswith("Related") and isinstance(v, tuple) and not v:
+            if k.startswith("Related") and not k.endswith("Priorities") and isinstance(v, tuple) and not v:   # 벽 조인의 빈 우선순위 목록은 관계 대상이 아니다
                 n += 1
     return n
 

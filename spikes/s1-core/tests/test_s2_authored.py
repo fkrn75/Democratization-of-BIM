@@ -205,7 +205,7 @@ def test_변조_종류별_분류(tmp_path, fn, expected):
     S.build_authored(b, "src.dobim", extra_walls=3)
     e1 = b.export("e1.ifc", "src.dobim")
     f = ifcopenshell.open(str(e1))
-    fn(f, f.by_guid(S.W_MOVE))
+    fn(f, S.by_id(f, S.W_MOVE))
     f.write(str(tmp_path / "t.ifc"))
     r = b.import_ifc("t.ifc", "t.dobim")
     assert r["ok"], r
