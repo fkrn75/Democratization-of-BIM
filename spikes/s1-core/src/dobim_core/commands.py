@@ -22,6 +22,7 @@ from dobim_core import arcgeom as AG
 from dobim_core import drawing as D
 from dobim_core import drawing_export as DX
 from dobim_core import fixture as F
+from dobim_core import hostfit as HF
 from dobim_core import limits, merge
 from dobim_core import queries as Q
 from dobim_core import registry
@@ -436,7 +437,7 @@ def _door_under_top(ctx, host, dp: dict) -> None:
 
 def _apply_top_level(ctx, p: dict, base_level: str) -> None:
     """상단 구속(24단계, 상용 도구의 Top Constraint): p 에 top_level 이 있으면 height 를 (상단 레벨 높이 + top_offset) - (바닥 레벨 높이 + base_offset) 로 맞춘다.
-    여러 층에 걸친 벽을 상단 레벨로 정한다. 레벨 높이는 만든 뒤 바뀌지 않으므로(레벨 고치기 커맨드 없음) 값으로 저장한 height 가 정본이다."""
+    여러 층에 걸친 벽을 상단 레벨로 정한다. 정본은 값으로 저장한 height 이다: 레벨 높이를 바꾸면 level.set(commands_edit)이 이 함수를 다시 불러 맞춘다."""
     tl = p.get("top_level")
     if tl is None:
         return
@@ -4695,8 +4696,8 @@ def model_validate(ctx, a: Validate):
     # 바꾸는 명령의 응답 경고를 놓쳐도 여기서 찾을 수 있다. 벗어난 것이 없으면 응답은 이전과 글자까지 같다
     host_advice = _hosted_advice(ctx)
     # 바꾸는 순간에만 경고하던, 모델에 남는 문제(W2 백네 번째 PR): 벽 끝을 벗어난 저작 문, 개구부가 호스트 벽 밖인 호스팅 패밀리(창·문), 끝이 열린 실 분리선.
-    # 판정은 이미 있는 조회·배치 규칙(door_status·check_fit·spacesep.open_ends)을 그대로 부른다. 해당이 없으면 응답은 이전과 글자까지 같다
-    advice = host_advice + _door_advice(ctx) + _opening_advice(ctx) + _separation_advice(ctx)
+    # 판정은 이미 있는 조회·배치 규칙(door_status·check_fit·spacesep.open_ends)과 hostfit 의 세로 판정을 부른다. 해당이 없으면 응답은 이전과 글자까지 같다
+    advice = host_advice + _door_advice(ctx) + _opening_advice(ctx) + _wall_opening_advice(ctx) + _separation_advice(ctx)
     result = {"errors": v["errors"] + len(dangling) + len(bad) + len(skew), "warnings": v["warnings"] + len(advice),
               "violations": (bad + skew + v["samples"] + samples)[:8]}
     for line in _fit_advice(advice, result, len(host_advice)):
@@ -4773,19 +4774,30 @@ def _authored_host(ctx, eid: str):
 
 
 def _door_advice(ctx) -> list:
-    """조인을 다듬은 호스트 벽의 끝을 넘는 저작 문마다 한 문장. 판정은 door_status(element.get·일람표와 같은 조회)이고,
-    door.place 가 경고하는 것과 같은 문턱(1e-6mm 초과)만 센다: 조인 교점 계산의 부동소수 잡음은 넘침이 아니다."""
+    """조인을 다듬은 호스트 벽의 끝을 넘거나 벽의 위·아래로 나간 저작 문마다 한 문장(둘 다면 한 문장에 적는다).
+    가로 판정은 door_status(element.get·일람표와 같은 조회)이고, door.place 가 경고하는 것과 같은 문턱(1e-6mm 초과)만 센다:
+    조인 교점 계산의 부동소수 잡음은 넘침이 아니다. 세로 판정은 hostfit.door_vertical(W2 백다섯 번째 PR, baseline.md 164절)."""
     st = ctx.st
     g = ctx.g
     out = []
     for did in sorted(st.by_kind.get("door", ())):
         w = _authored_host(ctx, did)
-        if w is None or g.q(Q.door_status, did) == "ok":
+        if w is None:
             continue
-        start, end, _ = g.q(Q.wall_trim, w)
-        p = st.el[did]["params"]
-        over = K.door_overhang(p["offset"] - p["width"] / 2, p["offset"] + p["width"] / 2, start, end)
-        if over > 1e-6:
+        wp, p = st.el[w]["params"], st.el[did]["params"]
+        over, start, end = 0.0, 0.0, 0.0
+        if g.q(Q.door_status, did) != "ok":
+            start, end, _ = g.q(Q.wall_trim, w)
+            over = K.door_overhang(p["offset"] - p["width"] / 2, p["offset"] + p["width"] / 2, start, end)
+        horiz = over > 1e-6
+        up, down = HF.door_vertical(wp, p)
+        if up or down:
+            if horiz:
+                out.append(f"문 {did} 가 호스트 벽 {w}(범위 {start:.1f}~{end:.1f}mm, {HF.range_text(wp, p)})의 끝을 {over:.1f}mm 넘고 "
+                           f"{HF.side_text(up, down)} 나간다: 문과 벽의 크기를 고치세요")
+            else:
+                out.append(f"문 {did} 가 호스트 벽 {w}({HF.range_text(wp, p)})의 {HF.side_text(up, down)} 나간다: 문 높이를 줄이거나 벽을 높이세요")
+        elif horiz:
             out.append(f"문 {did} 가 호스트 벽 {w}(조인을 다듬은 범위 {start:.1f}~{end:.1f}mm)의 끝을 {over:.1f}mm 넘는다: 문을 옮기거나 벽을 늘리세요")
     return out
 
@@ -4815,6 +4827,23 @@ def _opening_advice(ctx) -> list:
             check_fit(ctx, w, st.el[w]["params"], p["offset"], p["elevation"], cut, p["values"], p.get("rotation", 0.0), also)
         except DobimError as ex:
             out.append(f"패밀리 인스턴스 {eid} 의 개구부가 호스트 벽 {w} 에 맞지 않는다: {ex.message}")
+    return out
+
+
+def _wall_opening_advice(ctx) -> list:
+    """벽 높이 밖으로 나간 벽 모양 개구부(벽마다 한 문장)와 벽 개구 객체(개구마다 한 문장)(W2 백다섯 번째 PR, baseline.md 164절).
+    level.set 이 height 를 다시 맞추거나 wall.set 이 개구 객체를 보지 않아 조용히 남는다."""
+    st = ctx.st
+    out = []
+    for wid in sorted(st.by_kind.get("wall", ())):
+        r = st.el[wid]
+        if r["origin"] == "authored" and "openings" in r["params"] and HF.shape_openings_over(r["params"])[0]:
+            out.append(HF.shape_line(wid, r["params"]))
+    for oid, wid in HF.wall_voids_on(st):
+        wp = st.el[wid]["params"]
+        up, down = HF.opening_vertical(wp, K.opening_shape(st.el[oid]["params"]))
+        if up or down:
+            out.append(HF.void_line(oid, wid, wp, up, down))
     return out
 
 
