@@ -15,6 +15,7 @@ from dobim_core import hostvoid as HV
 from dobim_core import kinds as K
 from dobim_core import solids as SO
 from dobim_core import walltop as WT
+from dobim_core import wallsweeps as WS
 from dobim_core.errors import DobimError
 from dobim_core.family import spec as FS
 from dobim_core.family.recipe import FamilyError
@@ -226,6 +227,128 @@ def wall_voids_on(st) -> list:
     return out
 
 
+# ---------------------------------------------------------------- 벽 스윕·리빌(W2 백일곱 번째 PR, baseline.md 166절)
+def _sweep_items(wp: dict, tp: dict | None, rows: list) -> list:
+    """벽 params wp 에 붙는 스윕·리빌 [(열쇠, 표시 이름, params)]: 유형 항목(tp = 유형 params, replaces 로 대신한 것 제외) 다음 인스턴스 행(rows = [(id, params)], off 제외).
+    규칙은 wallsweep_q.wall_items 와 같다."""
+    replaced = {p["replaces"] for _, p in rows if "replaces" in p}
+    out = [(("t", p["name"]), p["name"], p) for p in (tp or {}).get("sweeps", ()) if p["name"] not in replaced]
+    return out + [(("r", r), p.get("name") or r, p) for r, p in rows if not p.get("off")]
+
+
+def sweep_over(wp: dict, tp: dict | None, rows: list) -> dict:
+    """벽 높이를 바꾸면 벽 밖에 남는 항목 {열쇠: (위, 아래, 모드, 이름, 항목 아래 끝, 위 끝)} mm(레벨 기준).
+    밑면 기준(anchor=base) 항목은 벽 위로, 윗면 기준(top) 항목은 벽 아래로 나간 길이를 본다(기준 쪽으로 벽 밖에 다는 것은 걸레받이·두겁처럼 의도한 모양이다).
+    윗면이 기운 벽은 가장 낮은 점을 윗면으로 본다. 홈이 벽 두께를 넘어 형상이 없는 항목은 뺀다."""
+    prof = wp.get("top_profile")
+    b0 = WT.base(wp)
+    top = b0 + wp["height"] if prof is None else WT.zmin(prof)
+    out = {}
+    for key, label, p in _sweep_items(wp, tp, rows):
+        if WS.reveal_fit(p, wp["thickness"]) is not None:
+            continue
+        zs = [q[1] for q in WS.profile_loop(p)]
+        anchor = p.get("anchor", "base")
+        z0 = (b0 if anchor == "base" else WT.top_rel(wp)) + float(p.get("z", 0.0))
+        lo, hi = z0 + min(zs), z0 + max(zs)
+        up = hi - top if anchor == "base" else 0.0
+        down = b0 - lo if anchor == "top" else 0.0
+        if up > EPS or down > EPS:
+            out[key] = (max(up, 0.0), max(down, 0.0), p["mode"], label, lo, hi)
+    return out
+
+
+def sweep_line(wid: str, wp: dict, got: tuple) -> str:
+    up, down, mode, label, lo, hi = got
+    word = "스윕" if mode == "sweep" else "리빌"
+    return (f"벽 {wid} 의 {word} {label}(레벨 기준 {lo:g}~{hi:g}mm)가 벽({wall_range(wp)})의 {side_text(up, down)} 나간다: "
+            f"벽을 높이거나 {word}의 z·높이를 고치세요")
+
+
+def _sweep_rows(st) -> dict:
+    """{벽 id: [(행 id, params), ...]}(id 순, 저작 행만)."""
+    out: dict = {}
+    for r in sorted(st.by_kind.get("wallsweep", ())):
+        row = st.el[r]
+        if row["origin"] == "authored":
+            out.setdefault(row["params"]["host"], []).append((r, row["params"]))
+    return out
+
+
+def _has_sweeps(st) -> bool:
+    return bool(st.by_kind.get("wallsweep")) or any(st.el[t]["params"].get("sweeps") for t in st.by_kind.get("walltype", ()))
+
+
+def _type_of(st, wp: dict) -> dict | None:
+    r = st.el.get(wp.get("wtype"))
+    return None if r is None else r["params"]
+
+
+def sweep_advice(st) -> list:
+    """model.validate 안내: 저작 벽마다, 벽 높이 밖에 남은 스윕·리빌 항목 하나에 한 문장."""
+    if not _has_sweeps(st):
+        return []
+    rows = _sweep_rows(st)
+    out = []
+    for wid in sorted(st.by_kind.get("wall", ())):
+        r = st.el[wid]
+        if r["origin"] != "authored":
+            continue
+        wp = r["params"]
+        got = sweep_over(wp, _type_of(st, wp), rows.get(wid, []))
+        out.extend(sweep_line(wid, wp, got[k]) for k in sorted(got))
+    return out
+
+
+def _warn_sweeps(ctx, first: dict) -> None:
+    """커맨드 하나가 만든(또는 넘친 길이를 바꾼) 벽 밖 스윕·리빌을 경고한다. first = 이 커맨드 전의 행."""
+    st = ctx.st
+    if not _has_sweeps(st):
+        return
+    rows = _sweep_rows(st)
+    walls: set = set()
+    for eid, old in first.items():
+        row = st.el.get(eid)
+        if row is None:
+            continue
+        if row["kind"] == "wall":
+            if old is None or any(old["params"].get(k) != row["params"].get(k) for k in VKEYS + ("wtype",)):
+                walls.add(eid)
+        elif row["kind"] == "wallsweep":
+            walls.add(row["params"]["host"])
+        elif row["kind"] == "walltype":
+            walls.update(st.inn.get(("of_type", eid), ()))
+    found = []   # (짧은 표기, 문장)
+    for wid in sorted(walls):
+        r = st.el.get(wid)
+        if r is None or r["kind"] != "wall" or r["origin"] != "authored":
+            continue
+        wp = r["params"]
+        now = sweep_over(wp, _type_of(st, wp), rows.get(wid, []))
+        if not now:
+            continue
+        was: dict = {}
+        before = first[wid] if wid in first else r
+        if before is not None:
+            bp = before["params"]
+            tid = bp.get("wtype")
+            tr = first[tid] if tid in first else st.el.get(tid)
+            had = [(i, p) for i, p in rows.get(wid, []) if i not in first]
+            had += [(i, o["params"]) for i, o in first.items() if o is not None and o["kind"] == "wallsweep" and o["params"]["host"] == wid]
+            was = sweep_over(bp, None if tr is None else tr["params"], sorted(had))
+        for k in sorted(now):
+            old = was.get(k)
+            if old is not None and abs(now[k][0] - old[0]) <= EPS and abs(now[k][1] - old[1]) <= EPS:
+                continue
+            found.append((f"{wid} 의 {now[k][3]}({side_text(now[k][0], now[k][1])})", sweep_line(wid, wp, now[k])))
+    if len(found) <= SHOWN:
+        for _, line in found:
+            ctx.warn(line)
+    else:
+        head = ", ".join(short for short, _ in found[:SHOWN])
+        ctx.warn(f"벽 높이 밖에 남은 스윕·리빌 {len(found)}개: {head} 외 {len(found) - SHOWN}개. model.validate 로 모두 보인다")
+
+
 def range_text(wp: dict, dp: dict) -> str:
     """"레벨 기준 b~t mm": 문이 놓인 구간의 벽 아래·위 높이."""
     half = dp["width"] / 2.0
@@ -379,3 +502,4 @@ def warn_vertical(ctx, name: str) -> None:
     elif found:
         head = ", ".join(short for _, short, _ in found[:SHOWN])
         ctx.warn(f"호스트 벽의 높이 밖으로 나간 문·창·개구 {len(found)}개: {head} 외 {len(found) - SHOWN}개. model.validate 로 모두 보인다")
+    _warn_sweeps(ctx, first)

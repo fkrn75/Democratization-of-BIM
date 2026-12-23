@@ -271,6 +271,56 @@ def test_믿을_수_없는_값이면_이전처럼_외래다(tmp_path, edit):
     assert ok(w.run("element.get", {"id": WA}, project="b.dobim"))["result"]["origin"] == "foreign"
 
 
+# ---------------------------------------------------------------- 4. 스윕·리빌
+def wall_with_items(s):
+    ok(s.run("wall.create", {"id": WA, "level": F.LV1, "axis": [0, 8000, 8000, 8000], "thickness": 200, "height": 3000}))
+    ok(s.run("wall.sweep.create", {"id": SW, "host": WA, "depth": 30, "height": 100, "z": 2500, "name": "몰딩"}))
+    ok(s.run("wall.reveal.create", {"id": RV, "host": WA, "depth": 20, "height": 50, "z": -600, "anchor": "top"}))
+
+
+def sweep_lines(r):
+    return [w for w in r["warnings"] if "스윕" in w or "리빌" in w]
+
+
+def test_벽을_낮추면_위에_남은_스윕을_알린다(base):
+    wall_with_items(base)
+    assert sweep_lines(ok(base.run("model.validate", {"express_rules": False}))) == []
+    r = ok(base.run("wall.set", {"id": WA, "height": 2550}))
+    assert sweep_lines(r) == [f"벽 {WA} 의 스윕 몰딩(레벨 기준 2500~2600mm)가 벽(레벨 기준 0~2550mm)의 위로 50.0mm 나간다: 벽을 높이거나 스윕의 z·높이를 고치세요"]
+    assert sweep_lines(ok(base.run("model.validate", {"express_rules": False}))) == sweep_lines(r)
+    assert sweep_lines(ok(base.run("wall.set", {"id": WA, "name": "이름"}))) == []          # 달라지지 않으면 다시 말하지 않는다
+    r = ok(base.run("wall.set", {"id": WA, "height": 500}))
+    assert len(sweep_lines(r)) == 2 and any("아래로 100.0mm" in w for w in sweep_lines(r))   # 윗면 기준 리빌은 아래로 남는다
+    r = ok(base.run("wall.set", {"id": WA, "height": 3000}))
+    assert sweep_lines(r) == [] and sweep_lines(ok(base.run("model.validate", {"express_rules": False}))) == []
+    ok(base.run("history.undo", {}))
+    assert len(sweep_lines(ok(base.run("model.validate", {"express_rules": False})))) == 2
+
+
+def test_상층_레벨과_유형_항목과_묶음(base):
+    ok(base.run("walltype.create", {"id": WT1, "name": "유형", "layers": [{"material": "콘크리트", "thickness": 200}]}))
+    ok(base.run("walltype.sweep.set", {"type": WT1, "name": "두겁", "mode": "sweep", "face": "exterior", "depth": 40, "height": 100, "z": 2800}))
+    ok(base.run("level.create", {"id": L2, "name": "U", "elevation": 3000}))
+    ids = [N + f"e{i}" for i in range(5)]
+    for i, w in enumerate(ids):
+        ok(base.run("wall.create", {"id": w, "level": F.LV1, "axis": [0, 50000 + 1000 * i, 4000, 50000 + 1000 * i], "height": 3000}))
+        ok(base.run("wall.type.set", {"ids": [w], "type": WT1}))
+        ok(base.run("wall.set", {"id": w, "top_level": L2}))
+    r = ok(base.run("level.set", {"id": L2, "elevation": 2000}))
+    lines = sweep_lines(r)
+    assert len(lines) == 1 and lines[0].startswith("벽 높이 밖에 남은 스윕·리빌 5개: ") and "외 2개" in lines[0], lines
+    assert len(sweep_lines(ok(base.run("model.validate", {"express_rules": False})))) >= 1
+    r = ok(base.run("walltype.sweep.delete", {"type": WT1, "name": "두겁"}))
+    assert sweep_lines(r) == []
+
+
+def test_밑면_아래와_윗면_위에_다는_것은_알리지_않는다(base):
+    ok(base.run("wall.create", {"id": WA, "level": F.LV1, "axis": [0, 8000, 8000, 8000], "thickness": 200, "height": 3000}))
+    r = ok(base.run("wall.sweep.create", {"id": SW, "host": WA, "depth": 30, "height": 100, "z": 0, "anchor": "top"}))   # 두겁
+    s = ok(base.run("wall.sweep.create", {"id": RV, "host": WA, "depth": 30, "height": 100, "z": -50}))                  # 밑면 아래 걸레받이
+    assert sweep_lines(r) == [] and sweep_lines(s) == []
+
+
 # ---------------------------------------------------------------- 1-2. 가져온 프로젝트의 색인 확인
 @pytest.mark.parametrize("broken", [False, True])
 def test_번호를_두_번_쓴_원본은_가져온_프로젝트도_예전_길을_쓴다(tmp_path, texts, broken):

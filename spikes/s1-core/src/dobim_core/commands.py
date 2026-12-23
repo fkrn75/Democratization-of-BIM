@@ -4698,7 +4698,7 @@ def model_validate(ctx, a: Validate):
     host_advice = _hosted_advice(ctx)
     # 바꾸는 순간에만 경고하던, 모델에 남는 문제(W2 백네 번째 PR): 벽 끝을 벗어난 저작 문, 개구부가 호스트 벽 밖인 호스팅 패밀리(창·문), 끝이 열린 실 분리선.
     # 판정은 이미 있는 조회·배치 규칙(door_status·check_fit·spacesep.open_ends)과 hostfit 의 세로 판정을 부른다. 해당이 없으면 응답은 이전과 글자까지 같다
-    advice = host_advice + _door_advice(ctx) + _opening_advice(ctx) + _wall_opening_advice(ctx) + _separation_advice(ctx)
+    advice = host_advice + _door_advice(ctx) + _opening_advice(ctx) + _wall_opening_advice(ctx) + _separation_advice(ctx) + HF.sweep_advice(ctx.st)
     result = {"errors": v["errors"] + len(dangling) + len(bad) + len(skew), "warnings": v["warnings"] + len(advice),
               "violations": (bad + skew + v["samples"] + samples)[:8]}
     for line in _fit_advice(advice, result, len(host_advice)):
