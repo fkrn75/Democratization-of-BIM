@@ -33,7 +33,7 @@ def before_row(ctx, eid: str):
     return ctx.st.el.get(eid)
 
 
-def _outer_over(wp: dict) -> list:
+def outer_over(wp: dict) -> list:
     """상단 윤곽이 없는 벽의 모양 개구부 중 벽 입면(축 길이 x 바닥~바닥+height) 밖인 것 [(개구부, (시작, 끝, 아래, 위) 넘친 길이)]."""
     ln = _wall_length(wp)
     b0 = WT.base(wp)
@@ -63,11 +63,11 @@ def _not_larger(new: tuple, old: tuple) -> bool:
 def _openings_not_worse(old: dict, new: dict) -> bool:
     """새 벽의 윤곽 밖 개구부마다 옛 벽의 윤곽 밖 개구부 하나가 대응하고 네 방향 모두 넘친 길이가 크지 않은가.
     대응: 값이 같은 것, 다음 모양·위치·폭이 같은 것(세로만 고침), 마지막으로 목록 길이가 같으면 같은 번호(가로·치수 고침)."""
-    pool = _outer_over(old)
+    pool = outer_over(old)
     if not pool:
         return False
     old_list, new_list = old.get("openings", []), new.get("openings", [])
-    todo = _outer_over(new)
+    todo = outer_over(new)
     pairs = (lambda a, b: a == b,
              lambda a, b: all(a[k] == b[k] for k in ("shape", "offset", "width")),
              lambda a, b: len(old_list) == len(new_list) and old_list.index(b) == new_list.index(a))
@@ -96,7 +96,7 @@ def wall_params_error(ctx, wid: str, p: dict) -> str | None:
     if why is None or ctx is None or not why.startswith("wall.openings: ") or "윤곽 밖" not in why or "top_profile" in p:
         return why
     r0 = before_row(ctx, wid)
-    if r0 is None or r0["kind"] != "wall" or "top_profile" in r0["params"] or not _outer_over(r0["params"]):
+    if r0 is None or r0["kind"] != "wall" or "top_profile" in r0["params"] or not outer_over(r0["params"]):
         return why
     other = SO.openings_problem(huge_outline(), p["openings"], absolute_sill="base_offset" in p)
     if other:
@@ -109,12 +109,12 @@ def void_still_ok(wp: dict, others: list, d: dict, old: dict | None) -> bool:
     d 는 벽 안이거나, 같은 호스트의 옛 값 old 가 이미 밖이었고 네 방향 모두 커지지 않아야 한다. 겹침·값 검사는 그대로다(상단 윤곽 벽은 넘기지 않는다)."""
     if "top_profile" in wp or SO.openings_problem(huge_outline(), others + [d], absolute_sill=True):
         return False
-    now = _outer_over(dict(wp, openings=[d]))
+    now = outer_over(dict(wp, openings=[d]))
     if not now:
         return True
     if old is None:
         return False
-    was = _outer_over(dict(wp, openings=[old]))
+    was = outer_over(dict(wp, openings=[old]))
     return bool(was) and _not_larger(now[0][1], was[0][1])
 
 

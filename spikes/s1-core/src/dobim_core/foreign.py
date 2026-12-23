@@ -34,7 +34,9 @@ from dobim_core.errors import DobimError
 from dobim_core.graph import Graph
 from dobim_core.family import restore as FR
 from dobim_core import annot as AN
+from dobim_core import hostfit as HF
 from dobim_core import kinds as K
+from dobim_core import solids as SO
 from dobim_core import viewdefs as VD
 from dobim_core.kinds import ELEMENT_KINDS, FAMILY_OF_KIND, IMPORTABLE_BY_CLASS
 from dobim_core.ifc_model import (INTENT_PSET, Closure, IfcModel, closure_diff, open_ifc_bytes, skeleton_check)
@@ -173,7 +175,7 @@ def _solid_intent(p) -> dict:
     return out
 
 
-def _parse_intent(kind: str, text: str) -> dict:
+def _parse_intent(kind: str, text: str, over_top: list | None = None) -> dict:
     """DoBIM_Intent 텍스트를 현재 코어 스키마로 해석한다. 못 하면 ValueError. 숫자는 float 로 맞춘다(저작 행과 같은 모양)."""
     d = json.loads(text)
     extra = {"level": (), "wall": ("level", "joins"), "door": ("host",), "slab": ("level",), "stair": ("level",), "space": ("level",), "railing": ("level",), "elevator": ("level",), "roof": ("level",), "site": (), "solid": ("level",), "curtwall": ("level",), "stackwall": ("level",), "beam": ("level",), "beamsys": ("level",), "truss": ("level",), "foundation": ("level",), "spacesep": ("level",)}[kind]
@@ -239,7 +241,9 @@ def _parse_intent(kind: str, text: str) -> dict:
         if "openings" in p or "top_profile" in p or "base_offset" in p or "cuts" in p or "top_level" in p or "top_offset" in p or "arc" in p or any(k in p for k in ("wtype", "loc", "core", "stack")):
             why = K.row_params_error("wall", out)
             if why:
-                raise ValueError(f"벽이 올바르지 않다({why})")
+                if over_top is None or not _only_over_height(out, why):
+                    raise ValueError(f"벽이 올바르지 않다({why})")
+                over_top.append(why)
     elif kind == "stackwall":   # 스택 벽(W2 일곱 번째 PR): 숫자를 float 로 맞춘 뒤 코어 행 검사
         out = _curtwall_intent(p)
         why = K.row_params_error("stackwall", out)
@@ -1276,7 +1280,19 @@ def _name_of(p) -> str:
 
 
 # ---------------------------------------------------------------- 계획
-def plan_import(data: bytes) -> ImportPlan:
+def _only_over_height(p: dict, why: str) -> bool:
+    """벽 params 의 유일한 문제가 "모양 개구부가 벽 높이 밖"인가(level.set 이 낮춘 벽. W2 백일곱 번째 PR, baseline.md 166절).
+    우리 커맨드가 만들 수 있는 것만 받는다: 상단 윤곽이 없고, 가로(축 길이)로는 모두 안이며, 겹침·값 문제가 없다."""
+    if "top_profile" in p or not why.startswith("wall.openings: ") or "윤곽 밖" not in why:
+        return False
+    if SO.openings_problem(HF.huge_outline(), p["openings"], absolute_sill="base_offset" in p):
+        return False
+    over = HF.outer_over(p)
+    return bool(over) and all(side[0] <= HF.EPS and side[1] <= HF.EPS for _, side in over)
+
+
+def plan_import(data: bytes, strict: frozenset = frozenset()) -> ImportPlan:
+    """strict = 벽 높이 밖 개구부를 받지 않을 벽 id(되살려 보니 형상이 의도와 달랐던 벽: 이전처럼 외래로 둔다)."""
     from dobim_core.engine import State, digest   # 지연 import: 엔진이 이 모듈을 가져온다
 
     if len(data) > MAX_IMPORT_BYTES:
@@ -1316,6 +1332,7 @@ def plan_import(data: bytes) -> ImportPlan:
 
     # 1) 의도 복원 후보. 문·벽·레벨은 IFC 클래스로 종류를 정하고, 패밀리(ftype/finst)는 의도가 스스로 밝힌 종류를 따른다(인스턴스도 IfcDoor 일 수 있다)
     cand: dict[str, dict] = {}
+    restored: set[str] = set()   # 벽 높이 밖 개구부가 있는데 저작 벽으로 되살리려는 벽
     cls_of: dict[str, str] = {}   # 패밀리 후보 GlobalId -> 파일 안의 실제 IFC 클래스(레시피의 클래스와 일치하는지 검사한다)
     for p in [*prods, *types]:
         is_type = p.is_a("IfcTypeObject")
@@ -1351,7 +1368,10 @@ def plan_import(data: bytes) -> ImportPlan:
                 cand[p.GlobalId] = FR.parse_ftype(d) if kind == "ftype" else FR.parse_finst(d)
                 cls_of[p.GlobalId] = p.is_a()
             else:
-                cand[p.GlobalId] = _parse_intent(kind, text)
+                over_top: list = []
+                cand[p.GlobalId] = _parse_intent(kind, text, None if p.GlobalId in strict else over_top)
+                if over_top:
+                    restored.add(p.GlobalId)
                 if kind in ("solid", "beam", "foundation"):
                     cls_of[p.GlobalId] = p.is_a()
         except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError) as ex:   # 넘침(OverflowError)도 해석 실패다
@@ -1512,6 +1532,17 @@ def plan_import(data: bytes) -> ImportPlan:
                     n += 1
             if n:
                 plan.warnings.append(f"길이 단위가 밀리미터가 아니다: 의도의 값(mm)을 해석할 수 없어 의도가 있는 요소 {n}개를 모두 분리했다(동결)")
+
+    # 벽 클로저는 채우는 요소가 없는 개구부(모양 개구부)의 형상을 보지 않는다(개수만 본다). 되살리는 벽은 그 개구부의 형상·배치까지 의도의 투영과 같아야 믿는다
+    def cuts(cl, e) -> list:
+        return sorted(json.dumps(cl.shape(r.RelatedOpeningElement), sort_keys=True) for r in e.HasOpenings or () if not r.RelatedOpeningElement.HasFillings)
+
+    untrusted = {g for g in restored if g in rows and (rows[g]["origin"] != "authored" or g not in projected
+                                                       or cuts(want, scratch.ents[g]) != cuts(have, f.by_guid(g)))}
+    if untrusted:   # 형상이 의도의 투영과 다르거나 단위가 다르면 믿지 않는다: 그 벽은 이전과 같이 외래로 두고 처음부터 다시 판정한다
+        return plan_import(data, strict | untrusted)
+    for g in sorted(restored & set(rows)):
+        plan.warnings.append(f"{g}: 모양 개구부가 벽 높이 밖이지만(상층 레벨을 낮춘 벽 등) 저작 벽으로 되살렸다: 벽을 높이거나 개구부를 고치세요(model.validate 가 알린다)")
 
     # 4) 외래 요소
     owned: set[str] = set()   # 저작 문·패밀리 인스턴스의 개구부는 그 요소의 클로저에 속한다: 요소 행을 만들지 않는다

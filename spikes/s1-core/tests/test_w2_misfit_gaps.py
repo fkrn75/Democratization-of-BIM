@@ -215,6 +215,62 @@ def test_지붕과_천장판(base):
     assert ok(base.run("model.validate", {"express_rules": False}))["result"]["errors"] == 0
 
 
+# ---------------------------------------------------------------- 3. 가져오기
+RECT = {"shape": "rect", "offset": 2000, "sill": 1000, "width": 900, "height": 1500}
+CIRC = {"shape": "circle", "offset": 4500, "sill": 1600, "width": 600, "height": 600}
+
+
+def lowered(w, openings, base_offset=None, door=False):
+    """벽(3000)에 개구부를 내고 상층 레벨을 1200 으로 내려 개구부를 벽 밖으로 낸다."""
+    S.build_authored(w)
+    ok(w.run("level.create", {"id": L2, "name": "U", "elevation": 3000}))
+    ok(w.run("wall.create", {"id": WA, "level": F.LV1, "axis": [0, 8000, 8000, 8000], "thickness": 200, "height": 3000}))
+    ok(w.run("wall.set", {"id": WA, "openings": openings, **({} if base_offset is None else {"base_offset": base_offset})}))
+    if door:
+        ok(w.run("door.place", {"host": WA, "offset": 6500, "width": 900, "height": 1000}))
+    ok(w.run("wall.set", {"id": WA, "top_level": L2}))
+    ok(w.run("level.set", {"id": L2, "elevation": 1200}))
+
+
+@pytest.mark.parametrize("case", ["rect", "circle_door", "base_offset"])
+def test_벽_높이_밖_개구부_벽이_왕복_뒤에도_저작_벽이다(tmp_path, case):
+    w = S.Bench(tmp_path)
+    lowered(w, [RECT, CIRC] if case == "circle_door" else [RECT], base_offset=200 if case == "base_offset" else None, door=case == "circle_door")
+    before = ok(w.run("element.get", {"id": WA}))["result"]
+    h = w.hashes()
+    w.export("a.ifc")
+    r = ok(w.import_ifc("a.ifc", project="b.dobim"))
+    assert any("저작 벽으로 되살렸다" in x and WA in x for x in r["result"]["warnings"]), r["result"]["warnings"]
+    got = ok(w.run("element.get", {"id": WA}, project="b.dobim"))["result"]
+    assert got["origin"] == "authored" and got["params"] == before["params"]
+    assert {k: v for k, v in w.hashes("b.dobim").items() if k != "rev"} == {k: v for k, v in h.items() if k != "rev"}
+    assert any(WA in x for x in ok(w.run("model.validate", {"express_rules": False}, project="b.dobim"))["warnings"])
+
+
+@pytest.mark.parametrize("edit", ["geometry", "horizontal", "overlap"])
+def test_믿을_수_없는_값이면_이전처럼_외래다(tmp_path, edit):
+    w = S.Bench(tmp_path)
+    lowered(w, [RECT])
+    out = w.export("a.ifc")
+    f = ifcopenshell.open(str(out))
+    props = [x for x in f.by_type("IfcPropertySingleValue") if isinstance(x.NominalValue.wrappedValue, str)
+             and '"openings"' in x.NominalValue.wrappedValue and '"axis"' in x.NominalValue.wrappedValue]
+    assert len(props) == 1
+    text = props[0].NominalValue.wrappedValue
+    if edit == "geometry":       # 의도의 값이 파일의 형상과 다르다
+        new = text.replace('"sill":1000.0', '"sill":1100.0')
+    elif edit == "horizontal":   # 가로로 밖: 우리 커맨드로는 만들 수 없다
+        new = text.replace('"offset":2000.0', '"offset":9000.0')
+    else:                        # 겹침
+        new = text.replace('"openings":[', '"openings":[{"height":1500.0,"offset":2100.0,"shape":"rect","sill":1000.0,"width":900.0},')
+    assert new != text, text
+    props[0].NominalValue = f.create_entity(props[0].NominalValue.is_a(), new)
+    f.write(str(out))
+    r = ok(w.import_ifc("a.ifc", project="b.dobim"))
+    assert not any("저작 벽으로 되살렸다" in x for x in r["result"]["warnings"])
+    assert ok(w.run("element.get", {"id": WA}, project="b.dobim"))["result"]["origin"] == "foreign"
+
+
 # ---------------------------------------------------------------- 1-2. 가져온 프로젝트의 색인 확인
 @pytest.mark.parametrize("broken", [False, True])
 def test_번호를_두_번_쓴_원본은_가져온_프로젝트도_예전_길을_쓴다(tmp_path, texts, broken):

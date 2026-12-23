@@ -243,9 +243,7 @@ def test_편집_뒤_IFC_는_level_set_직후와_같고_검증_오류가_없으�
         r = ok(b.import_ifc("t.ifc", "imp.dobim"))
         got = {k: v for k, v in b.hashes("imp.dobim").items() if k != "rev"}
         want = {k: v for k, v in h.items() if k != "rev"}
-        if openings:   # 윤곽 밖 모양 개구부가 있는 벽은 level.set 직후의 내보내기도 가져오면 외래가 된다(main 과 같은 기존 한계)
-            assert got["ifc"] == want["ifc"] and any("외래로 둔다" in w for w in r["result"]["warnings"]), r
-        else:
-            assert got == want
+        assert got == want
+        assert any("저작 벽으로 되살렸다" in w for w in r["result"]["warnings"]) is openings, r   # 윤곽 밖 모양 개구부 벽도 저작으로 돌아온다(166절)
     finally:
         b.close()
