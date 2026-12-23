@@ -4693,10 +4693,13 @@ def model_validate(ctx, a: Validate):
     skew = _param_rel_skew(ctx)
     # 호스트 벽이 레시피 권장을 벗어난 패밀리 인스턴스(W2 열세 번째 PR 로 거절에서 경고로 낮춘 상태)는 오류가 아니라 경고로 다시 보고한다:
     # 바꾸는 명령의 응답 경고를 놓쳐도 여기서 찾을 수 있다. 벗어난 것이 없으면 응답은 이전과 글자까지 같다
-    advice = _hosted_advice(ctx)
+    host_advice = _hosted_advice(ctx)
+    # 바꾸는 순간에만 경고하던, 모델에 남는 문제(W2 백네 번째 PR): 벽 끝을 벗어난 저작 문, 개구부가 호스트 벽 밖인 호스팅 패밀리(창·문), 끝이 열린 실 분리선.
+    # 판정은 이미 있는 조회·배치 규칙(door_status·check_fit·spacesep.open_ends)을 그대로 부른다. 해당이 없으면 응답은 이전과 글자까지 같다
+    advice = host_advice + _door_advice(ctx) + _opening_advice(ctx) + _separation_advice(ctx)
     result = {"errors": v["errors"] + len(dangling) + len(bad) + len(skew), "warnings": v["warnings"] + len(advice),
               "violations": (bad + skew + v["samples"] + samples)[:8]}
-    for line in _fit_advice(advice, result):
+    for line in _fit_advice(advice, result, len(host_advice)):
         ctx.warn(line)
     return result
 
@@ -4704,9 +4707,10 @@ def model_validate(ctx, a: Validate):
 ADVICE_ENVELOPE = (500, 300)   # 응답 봉투에서 result·warnings 밖의 몫(바이트, 추정 토큰)과 끝줄 자리
 
 
-def _fit_advice(advice: list, result: dict) -> list:
-    """권장 벗어남 문장을 응답 크기 상한(limits) 안에 들어가는 만큼만 남긴다(한 줄 길이는 변경 응답의 경고 상한과 같다).
-    다 못 담으면 끝줄에 남은 개수를 적는다. 개수 전체는 result 의 warnings 에 센다. 첫 줄은 언제나 싣는다."""
+def _fit_advice(advice: list, result: dict, hosted: int) -> list:
+    """경고 문장을 응답 크기 상한(limits) 안에 들어가는 만큼만 남긴다(한 줄 길이는 변경 응답의 경고 상한과 같다).
+    다 못 담으면 끝줄에 남은 개수를 적는다. 개수 전체는 result 의 warnings 에 센다. 첫 줄은 언제나 싣는다.
+    hosted = advice 앞쪽의 호스트 권장 벗어남 문장 수: 문장이 모두 그것이면 끝줄은 이전과 글자까지 같다."""
     used_b = limits.jsize(result) + ADVICE_ENVELOPE[0]
     used_t = limits.est_tokens(result) + ADVICE_ENVELOPE[1]
     out = []
@@ -4715,8 +4719,11 @@ def _fit_advice(advice: list, result: dict) -> list:
             line = line[:limits.MAX_WARNING_CHARS - 1] + "…"
         b, t = limits.jsize(line), limits.est_tokens(line) + limits.W_LIST_ENTRY
         if out and (used_b + b > limits.RESPONSE_CAP_BYTES or used_t + t > limits.RESPONSE_CAP_TOKENS):
-            out.append(f"호스트 권장을 벗어난 패밀리 인스턴스가 {len(advice) - len(out)}개 더 있다(모두 {len(advice)}개). "
-                       "위의 벽 값을 고친 뒤 다시 실행하면 나머지가 보인다")
+            if hosted == len(advice):
+                out.append(f"호스트 권장을 벗어난 패밀리 인스턴스가 {len(advice) - len(out)}개 더 있다(모두 {len(advice)}개). "
+                           "위의 벽 값을 고친 뒤 다시 실행하면 나머지가 보인다")
+            else:
+                out.append(f"경고가 {len(advice) - len(out)}개 더 있다(모두 {len(advice)}개). 위의 문제를 고친 뒤 다시 실행하면 나머지가 보인다")
             break
         used_b += b
         used_t += t
@@ -4751,6 +4758,80 @@ def _hosted_advice(ctx) -> list:
         if msgs:
             out.append(f"패밀리 인스턴스 {eid} 가 호스트 벽 {host}(두께 {wp['thickness']:g}mm·높이 {wp['height']:g}mm)의 레시피 권장을 벗어난다: {msgs}")
     return out
+
+
+def _authored_host(ctx, eid: str):
+    """요소 eid 를 품은 저작 벽의 id(저작 요소와 저작 벽이 아니면 None: 분리·외래의 params 는 낡은 의도라 판정하지 않는다)."""
+    st = ctx.st
+    if st.el[eid]["origin"] != "authored":
+        return None
+    hs = st.inn.get(("hosts", eid), ())
+    if len(hs) != 1:
+        return None
+    w = st.el.get(hs[0])
+    return hs[0] if w is not None and w["kind"] == "wall" and w["origin"] == "authored" else None
+
+
+def _door_advice(ctx) -> list:
+    """조인을 다듬은 호스트 벽의 끝을 넘는 저작 문마다 한 문장. 판정은 door_status(element.get·일람표와 같은 조회)이고,
+    door.place 가 경고하는 것과 같은 문턱(1e-6mm 초과)만 센다: 조인 교점 계산의 부동소수 잡음은 넘침이 아니다."""
+    st = ctx.st
+    g = ctx.g
+    out = []
+    for did in sorted(st.by_kind.get("door", ())):
+        w = _authored_host(ctx, did)
+        if w is None or g.q(Q.door_status, did) == "ok":
+            continue
+        start, end, _ = g.q(Q.wall_trim, w)
+        p = st.el[did]["params"]
+        over = K.door_overhang(p["offset"] - p["width"] / 2, p["offset"] + p["width"] / 2, start, end)
+        if over > 1e-6:
+            out.append(f"문 {did} 가 호스트 벽 {w}(조인을 다듬은 범위 {start:.1f}~{end:.1f}mm)의 끝을 {over:.1f}mm 넘는다: 문을 옮기거나 벽을 늘리세요")
+    return out
+
+
+def _opening_advice(ctx) -> list:
+    """개구부가 호스트 벽 밖인 호스팅 패밀리 인스턴스(창·패밀리 문)마다 한 문장. 판정은 배치할 때의 규칙(commands_family.check_fit: 축선과 조인 범위의
+    합집합, 모서리 끝 여유, also_cuts)을 그대로 부른다. 배치 뒤에 벽 조인이 바뀐 경우 등에 남는다. 평가할 수 없는 인스턴스는 이미 오류로 센다."""
+    st = ctx.st
+    finsts = st.by_kind.get("finst")
+    if not finsts:
+        return []
+    from dobim_core.commands_family import check_fit
+    out = []
+    for eid in sorted(finsts):
+        w = _authored_host(ctx, eid)
+        if w is None:
+            continue
+        spec = ctx.eng.g.q(Q.ifc_spec, eid)
+        cut = spec.get("cut")
+        if spec.get("error") or not cut:
+            continue
+        p = st.el[eid]["params"]
+        also = p.get("also_cuts", ())
+        if any(o in st.el and st.el[o]["origin"] != "authored" for o in also):
+            continue
+        try:
+            check_fit(ctx, w, st.el[w]["params"], p["offset"], p["elevation"], cut, p["values"], p.get("rotation", 0.0), also)
+        except DobimError as ex:
+            out.append(f"패밀리 인스턴스 {eid} 의 개구부가 호스트 벽 {w} 에 맞지 않는다: {ex.message}")
+    return out
+
+
+def _separation_advice(ctx) -> list:
+    """끝이 벽·다른 분리선에 닿지 않은 저작 실 분리선마다 한 문장(실을 나누지 못한다). space.from_walls·space.rebound 가 경고하는 것과 같은 판정
+    (_level_walls + spacesep.open_ends)이다. 여기서는 위상·옵션으로 벽을 빼지 않아 어느 벽에도 닿지 않은 끝만 센다."""
+    st = ctx.st
+    seps = st.by_kind.get(SS.KIND)
+    if not seps:
+        return []
+    levels = sorted({lv for e in seps for lv in st.out.get(("on_level", e), ())})
+    ends: dict = {}
+    for lv in levels:
+        for sid, pt in SS.open_ends(_level_walls(ctx, lv)):
+            ends.setdefault(sid, []).append(pt)
+    return [f"실 분리선 {sid} 의 끝 {len(pts)}곳이 벽·다른 분리선에 닿지 않아 실을 나누지 못한다: " + ", ".join(f"({x:g}, {y:g})" for x, y in pts)
+            for sid, pts in sorted(ends.items())]
 
 
 def _param_rel_skew(ctx) -> list:
