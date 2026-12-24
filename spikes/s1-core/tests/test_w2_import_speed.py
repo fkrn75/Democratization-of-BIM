@@ -2,12 +2,16 @@
 """W2 백여덟 번째 PR(baseline.md 167절): 가져오기의 속도. 임시 투영의 묶음 쓰기와 색인 확인의 목록 재사용이 결과를 바꾸지 않는다.
 
 합성 좌표만 쓴다."""
+import json
+
 import ifcopenshell
 import ifcopenshell.guid
 import pytest
 
 import test_w2_import_trust as T
-from dobim_core import globalid as GI, validate_fast as VF
+from test_solid_ops import ROLLER
+import scenarios as S  # noqa: E402
+from dobim_core import fixture as F, globalid as GI, validate_fast as VF
 from dobim_core.foreign import plan_import
 from dobim_core.ifc_model import IfcModel, open_ifc_bytes
 
@@ -61,3 +65,20 @@ def test_긴_목록의_색인_확인은_남은_항목을_놓치지_않는다(exp
     fewer = ",".join(refs[:-1])
     lines.insert(at, f"{head}={before},({fewer}){after}")   # 앞 줄이 남는다: 뒤 줄에만 있는 층에는 색인만 남는다
     assert VF.index_consistent(open_ifc_bytes("\n".join(lines).encode("utf-8"))) is False
+
+
+def test_자립_패밀리_인스턴스와_같은_층의_요소도_묶음_쓰기에서_담김을_잃지_않는다(tmp_path):
+    """일괄로 미뤄 담는 자립 인스턴스와 묶음 쓰기가 같은 층 관계를 고친다: 모아 둔 목록이 미뤄 담은 것을 덮어쓰면 분리된다."""
+    b = S.Bench(tmp_path)
+    try:
+        S.build_authored(b)
+        (tmp_path / "f.json").write_text(json.dumps(ROLLER, ensure_ascii=False), encoding="utf-8")
+        tid = T.ok(b.run("family.register", {"path": "f.json", "type_values": {"dia": 250}}))["id"]
+        for x in (1000, 2500):
+            T.ok(b.run("family.place", {"type": tid, "level": F.LV1, "position": [x, 6000]}))
+        out = b.export("fam.ifc")
+        r = T.ok(b.import_ifc("fam.ifc", "imp.dobim"))
+        assert r["elements"]["detached"] == 0 and not r["warnings"], r
+        assert b.export("again.ifc", "imp.dobim").read_bytes() == out.read_bytes()
+    finally:
+        b.close()
