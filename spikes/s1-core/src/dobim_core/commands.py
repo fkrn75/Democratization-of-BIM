@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import bisect
+import gc
 import json
 from pathlib import Path
 from math import sqrt
@@ -7048,6 +7049,7 @@ def ifc_import(env, a: IfcImport):
     n_bytes = len(data)
     data = GI.prepare_import(data)   # DoBIM_IdMap 이 있으면 GlobalId 를 원래 id 로, 옛 'SweptSolid' 난간 표현은 'AdvancedSweptSolid' 로(그 밖에는 그대로)
     plan = plan_import(data)
+    gc.collect()   # 분류가 남긴 순환 쓰레기(원본·임시 모델)를 여기서 거둔다. 남으면 프로젝트를 만드는 동안(수집기를 끈다) 최대 메모리에 더해지는지가 우연에 맡겨진다
     if converted is not None:
         head = ("IFC2x3 파일을 IFC4 로 올려 가져왔다(외래 기반은 올린 IFC4)" if src_schema == "IFC2X3" else
                 f"{src_schema} 파일을 IFC4 로 낮춰 가져왔다(외래 기반은 낮춘 IFC4: IFC4 에 없는 IFC4X3 전용 개체는 건너뛴다)")
