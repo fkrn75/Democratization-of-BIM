@@ -115,6 +115,7 @@ def _warn_empty(ctx, rid: str, host: str, mode: str) -> dict:
     from dobim_core import wallsweep_q as WQ
     segs = ctx.fresh().q(WQ.item_geom, host, f"{mode}:{rid}")
     if not segs:
+        ctx.empty_item = rid   # 같은 항목을 벽 밖 경고가 다시 말하지 않게(hostfit._warn_sweeps)
         ctx.warn("형상이 없다(개구부에 다 잘렸거나 벽 범위 밖이거나 곡선 벽 반지름이 맞지 않는다): 벽을 고치면 나타날 수 있다")
     return {"pieces": len(segs)}
 
