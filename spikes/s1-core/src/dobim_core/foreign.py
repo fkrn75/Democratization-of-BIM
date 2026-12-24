@@ -1291,8 +1291,24 @@ def _only_over_height(p: dict, why: str) -> bool:
     return bool(over) and all(side[0] <= HF.EPS and side[1] <= HF.EPS for _, side in over)
 
 
-def plan_import(data: bytes, strict: frozenset = frozenset()) -> ImportPlan:
-    """strict = 벽 높이 밖 개구부를 받지 않을 벽 id(되살려 보니 형상이 의도와 달랐던 벽: 이전처럼 외래로 둔다)."""
+def _void_signatures(cl: Closure, e, rows: dict) -> list:
+    """요소(와 그 요소가 소유하는 집합 부속: 지붕의 경사면 등)를 뚫는 개구부 중 채우는 요소가 없는 것의 (뚫린 부속, 형상, 배치) 목록.
+    이름·설명은 보지 않는다(외부 도구가 개구의 이름만 바꾼 파일은 형상이 같다). 제 요소 행이 있는 부속(스택 벽의 부분 벽 등)은 그 행이 본다."""
+    hosts = [("", e)]
+    hosts += [(k.Name or "", k) for r in getattr(e, "IsDecomposedBy", None) or () for k in r.RelatedObjects if k.GlobalId not in rows]
+    out = []
+    for key, h in hosts:
+        for r in getattr(h, "HasOpenings", None) or ():
+            op = r.RelatedOpeningElement
+            if not op.HasFillings:
+                out.append(json.dumps([key, cl.val(op.Representation), cl.place(op.ObjectPlacement)], sort_keys=True))
+    return sorted(out)
+
+
+def plan_import(data: bytes, strict: frozenset = frozenset(), check_voids: bool = True) -> ImportPlan:
+    """strict = 벽 높이 밖 개구부를 받지 않을 벽 id(되살려 보니 형상이 의도와 달랐던 벽: 이전처럼 외래로 둔다).
+    check_voids = 채우는 요소가 없는 개구부(모양 개구부·독립 개구·리빌 등)의 형상·배치를 의도의 투영과 대조한다. 클로저 해시에는 넣지 않는다:
+    해시 형식을 올리면 이미 만든 프로젝트를 열 때 다시 판정해 저작 요소가 조용히 동결될 수 있어, 가져올 때만 본다(다시 판정하는 길은 끈다)."""
     from dobim_core.engine import State, digest   # 지연 import: 엔진이 이 모듈을 가져온다
 
     if len(data) > MAX_IMPORT_BYTES:
@@ -1503,6 +1519,13 @@ def plan_import(data: bytes, strict: frozenset = frozenset()) -> ImportPlan:
                 rows[g]["origin"] = "detached"
                 plan.detached.append({"id": g, "reasons": reasons})
                 plan.warnings.append(f"{g}: 들어온 형상이 의도의 투영과 다르다({', '.join(reasons[:4])}) → 분리됨(동결)")
+            elif check_voids and g not in restored and rows[g]["kind"] in ("wall", "solid", "roof"):   # 슬래브 구멍은 클로저가 형상까지 본다
+                w_v, h_v = _void_signatures(want, scratch.ents[g], rows), _void_signatures(have, f.by_guid(g), rows)
+                if w_v != h_v:
+                    what = "개구부의 형상·배치" if len(w_v) == len(h_v) else "뚫린 개구부의 수"
+                    rows[g]["origin"] = "detached"
+                    plan.detached.append({"id": g, "reasons": [what]})
+                    plan.warnings.append(f"{g}: 들어온 형상이 의도의 투영과 다르다({what}) → 분리됨(동결)")
         rows[g]["projection_hash"] = h_hash
     # 분리된 패밀리 타입의 인스턴스는 함께 분리한다: 타입이 낡은 정의라 인스턴스를 다시 투영하면 변조된 표현 지도를 가리킨다
     for g in sorted(rows):
@@ -1540,7 +1563,7 @@ def plan_import(data: bytes, strict: frozenset = frozenset()) -> ImportPlan:
     untrusted = {g for g in restored if g in rows and (rows[g]["origin"] != "authored" or g not in projected
                                                        or cuts(want, scratch.ents[g]) != cuts(have, f.by_guid(g)))}
     if untrusted:   # 형상이 의도의 투영과 다르거나 단위가 다르면 믿지 않는다: 그 벽은 이전과 같이 외래로 두고 처음부터 다시 판정한다
-        return plan_import(data, strict | untrusted)
+        return plan_import(data, strict | untrusted, check_voids)
     for g in sorted(restored & set(rows)):
         plan.warnings.append(f"{g}: 모양 개구부가 벽 높이 밖이지만(상층 레벨을 낮춘 벽 등) 저작 벽으로 되살렸다: 벽을 높이거나 개구부를 고치세요(model.validate 가 알린다)")
 
