@@ -314,8 +314,8 @@ def test_r4_다시_판정으로_동결된_요소의_동결_전_편집을_되돌�
     c.close()
     orig = FO.plan_import
 
-    def flipped(data):   # 새 형식의 판정은 W3 를 분리로 본다(판정이 뒤집히는 것을 흉내)
-        pl = orig(data)
+    def flipped(data, **kw):   # 새 형식의 판정은 W3 를 분리로 본다(판정이 뒤집히는 것을 흉내)
+        pl = orig(data, **kw)
         for r in pl.rows:
             if r["id"] == F.W3:
                 r["origin"] = "detached"

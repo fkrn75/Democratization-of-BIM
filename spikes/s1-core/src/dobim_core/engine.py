@@ -884,7 +884,7 @@ class Engine:
         판정이 저작 → 분리로 바뀐 요소는 동결한다(안전한 쪽). 분리 → 저작으로는 되살리지 않는다(이미 외부 형상을 쥔 채 편집이 쌓였을 수 있다).
         동결로 바뀌면 시작 상태 기록(seq 0)도 같이 고쳐 로그와 상태가 어긋나지 않게 한다. 형식 번호는 같은 트랜잭션에서 올린다."""
         from dobim_core.foreign import plan_import
-        plan = plan_import(data)
+        plan = plan_import(data, check_voids=False)   # 개구 형상 대조는 가져올 때만: 이미 저작으로 쓰던 요소를 여는 것만으로 동결하지 않는다
         by_id = {r["id"]: r for r in plan.rows}
         c = self.conn
         try:

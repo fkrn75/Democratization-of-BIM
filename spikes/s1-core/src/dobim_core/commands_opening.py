@@ -206,6 +206,19 @@ def _host_kind(ctx, host: str, mode: str) -> str:
     return k
 
 
+def _overlapping(ctx, lp, others) -> bool:
+    """고리 lp 가 others 의 고리 하나와 겹치거나 만나는가(호스트 윤곽은 보지 않는다)."""
+    lp = list(map(list, lp))
+    return any(K.openings_problem(HF.huge_outline(), [list(map(list, o)), lp]) for o in others)
+
+
+def _new_over_left(ctx, host: str, lp, path: str) -> None:
+    """새 지붕·천장 개구가 호스트에 남아 있는(밖이라 뚫리지 않는) 개구와 겹치면 거절한다. 뚫린 개구와의 겹침은 맞춤 검사가 이미 거절했다(W2 백여덟 번째 PR)."""
+    for o, q in _ops(ctx, None):
+        if q.get("mode") in ("vertical", "face") and q["host"] == host and _overlapping(ctx, lp, [_loop(q)]):
+            raise DobimError("CONSTRAINT", f"개구가 호스트 밖에 남은 개구 {o} 와 겹친다", path=path, hint="남은 개구를 옮기거나 지운 뒤 다시 낸다")
+
+
 def _fit(ctx, p: dict, skip: str | None = None, path: str = "/boundary") -> dict:
     """개구 params p 가 호스트에 맞는지 검사한다(create·set 공통). 응답에 더할 값을 돌려준다."""
     mode = p["mode"]
@@ -218,9 +231,10 @@ def _fit(ctx, p: dict, skip: str | None = None, path: str = "/boundary") -> dict
         if z0 is None:
             raise DobimError("NOT_FOUND", f"level 을 찾을 수 없다: {p['level']}", path="/level")
         cut = shaft_slabs(ctx, lp, z0, z1)
-        for s in cut:   # 관통하는 슬래브의 수직 개구와 겹치면 거절한다
+        for s in cut:   # 관통하는 슬래브의 수직 개구와 겹치면 거절한다(경계 밖에 남은 개구는 겹칠 때만: W2 백여덟 번째 PR)
             for v in _voids_of(ctx, s, skip):
-                if K.openings_problem(ctx.st.el[s]["params"]["boundary"], [v, lp]):
+                if K.openings_problem(ctx.st.el[s]["params"]["boundary"], [v, lp]) and (
+                        _overlapping(ctx, lp, [v]) or K.openings_problem(ctx.st.el[s]["params"]["boundary"], [lp])):
                     raise DobimError("CONSTRAINT", f"샤프트 개구가 슬래브 {s} 의 수직 개구와 겹친다", path=path)
         out = {"slabs": cut, "bottom": z0, "top": z1}
         also = p.get("also", ())
@@ -252,13 +266,19 @@ def _fit(ctx, p: dict, skip: str | None = None, path: str = "/boundary") -> dict
         r = ctx.st.el[p["host"]]
         holes = [list(map(list, o)) for o in r["params"].get("openings", ())] + _voids_of(ctx, p["host"], skip) + _shafts_on(ctx, p["host"], skip)
         why = K.openings_problem(r["params"]["boundary"], holes + [lp])
-        if why:
+        # 새 개구: 거절 사유가 다른 개구의 어긋남(slab.set 이 경계를 줄인 뒤 남은 개구 등)뿐이면 받는다(W2 백여덟 번째 PR). 고치기·옮기기는 부른 쪽이 판정한다
+        if why and not (skip is None and len(holes) < K.SLAB_OPENINGS_MAX and K.openings_problem(r["params"]["boundary"], [lp]) is None
+                        and not _overlapping(ctx, lp, holes)):
             raise DobimError("CONSTRAINT", f"수직 개구가 슬래브에 맞지 않는다: {why}", path=path, hint="슬래브 경계 안쪽, 다른 구멍과 겹치지 않게")
         return {}
     if hk == "roof":
-        return {"faces": list(_roof_fit(ctx, p["host"], mode, lp, skip, path))}
-    _ceiling_fit(ctx, p["host"], lp, skip, path)
-    return {}
+        out = {"faces": list(_roof_fit(ctx, p["host"], mode, lp, skip, path))}
+    else:
+        _ceiling_fit(ctx, p["host"], lp, skip, path)
+        out = {}
+    if skip is None:
+        _new_over_left(ctx, p["host"], lp, path)
+    return out
 
 
 def _area(p) -> float:

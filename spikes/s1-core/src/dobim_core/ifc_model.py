@@ -2958,6 +2958,8 @@ class IfcModel:
         """일괄 모드에서 모아 둔 층 담기·타입 관계 추가를 반영한다(모은 것이 없으면 아무것도 하지 않는다)."""
         pend, self._pend_contain = self._pend_contain, {}
         for level_id, els in pend.items():
+            if self._bulk is not None:   # 묶음 쓰기가 이 층의 요소를 모아 두었으면 먼저 쓴다: 아래 호출이 같은 관계의 목록에 더한 것을 나중의 모아 쓰기가 덮어쓴다
+                self._bulk_sync("c", level_id)
             api_spatial.assign_container(self.f, products=els, relating_structure=self.ents[level_id])
         pend, self._pend_type = self._pend_type, {}
         for tid, els in pend.items():

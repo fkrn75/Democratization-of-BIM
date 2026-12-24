@@ -337,6 +337,8 @@ def _warn_sweeps(ctx, first: dict) -> None:
             had += [(i, o["params"]) for i, o in first.items() if o is not None and o["kind"] == "wallsweep" and o["params"]["host"] == wid]
             was = sweep_over(bp, None if tr is None else tr["params"], sorted(had))
         for k in sorted(now):
+            if k == ("r", getattr(ctx, "empty_item", None)):   # 이 커맨드가 이미 "형상이 없다"고 말한 항목(W2 백여덟 번째 PR): 기존 문장이 우선이다
+                continue
             old = was.get(k)
             if old is not None and abs(now[k][0] - old[0]) <= EPS and abs(now[k][1] - old[1]) <= EPS:
                 continue
