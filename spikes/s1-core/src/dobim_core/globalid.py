@@ -35,7 +35,7 @@ def _guid(label: str) -> str:
 def encode(f) -> int:
     """f(내보낼 사본)의 무효한 GlobalId 를 결정적인 유효 값으로 바꾸고 대응표 속성셋을 IfcProject 에 붙인다. 바꾼 개수를 돌려준다.
     같은 모델이면 같은 값·같은 순서다(바꾼 값은 원래 id 만의 함수, 충돌하면 번호를 붙여 다시 뽑는다)."""
-    bad = invalid_roots(f)
+    bad = [e for e in invalid_roots(f) if isinstance(e.GlobalId, str)]   # 글이 아닌 GlobalId(깨진 원본)는 대응표에 적을 수 없어 그대로 둔다(검증이 알린다)
     if not bad:
         return 0
     projs = f.by_type("IfcProject")

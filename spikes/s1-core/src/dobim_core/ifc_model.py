@@ -559,7 +559,7 @@ def make_norm(f=None):
                 continue
             out[name] = val(v)
         for setattr_ in ("HasProperties", "Units"):  # IFC 에서 집합인 속성: 순서는 부산물이다
-            if setattr_ in out:
+            if type(out.get(setattr_)) is list:   # 깨진 파일은 집합 자리가 비어(None) 있거나 다른 값일 수 있다
                 out[setattr_].sort(key=enc)
         if k:
             memo[k] = out
@@ -584,7 +584,10 @@ class Closure:
         self._owners: dict[int, list] = {}   # 배치 번호 -> 그 배치를 쓰는 제품들(닫힌 파일 전용: 같은 층 배치를 N개 요소가 공유하면 요소마다 훑는 것이 이차 시간이다)
 
     def ref(self, x):
-        return "@infra" if x.GlobalId in self.infra else x.GlobalId
+        g = getattr(x, "GlobalId", None)
+        if not isinstance(g, str):   # 깨진 파일(W2 백아홉 번째 PR): 관계의 끝이 비었거나 GlobalId 가 없는 객체. 투영에는 없는 값이라 그 요소는 분리된다
+            return "@missing"
+        return "@infra" if g in self.infra else g
 
     def place(self, pl):
         if pl is None:
@@ -623,17 +626,21 @@ class Closure:
         out = self.shape(e)
         inv = self.f.get_inverse(e)
         if typed:
-            out["typed_by"] = sorted(r.RelatingType.GlobalId for r in _rels_of(e, inv, "IsTypedBy", "IfcRelDefinesByType", "RelatedObjects"))
+            out["typed_by"] = sorted(getattr(r.RelatingType, "GlobalId", None) or "@missing"
+                                     for r in _rels_of(e, inv, "IsTypedBy", "IfcRelDefinesByType", "RelatedObjects"))
         out["contained"] = sorted(self.ref(r.RelatingStructure)
                                   for r in _rels_of(e, inv, "ContainedInStructure", "IfcRelContainedInSpatialStructure", "RelatedElements"))
         out["aggregated"] = sorted(self.ref(r.RelatingObject) for r in _rels_of(e, inv, "Decomposes", "IfcRelAggregates", "RelatedObjects")
-                                   if not (r.RelatingObject.is_a("IfcElementAssembly") and _asm_owned(r.RelatingObject)))   # 조립품 소속(W2 열한 번째 PR)은 정의가 정본이라 형상 클로저가 아니다
+                                   if not (r.RelatingObject is not None and r.RelatingObject.is_a("IfcElementAssembly") and _asm_owned(r.RelatingObject)))   # 조립품 소속(W2 열한 번째 PR)은 정의가 정본이라 형상 클로저가 아니다
         # 이 요소를 뚫는 개구부들. 개구부의 형상은 채우는 문의 클로저가 소유하므로 여기서는 "누가 채우는가"만 본다(GlobalId 는 신원이라
         # 외부 도구가 바꿔도 형상이 아니다). 채우는 요소가 없는 개구부나 외래 요소가 채우는 개구부가 더해지면 벽이 달라진 것이다
         voids = []
         for r in inv:
             if r.is_a("IfcRelVoidsElement") and r.RelatingBuildingElement == e:
                 op = r.RelatedOpeningElement
+                if op is None:   # 대상이 빈 뚫기 관계(깨진 파일): 투영에 없는 항목으로 남겨 이 요소를 분리한다
+                    voids.append({"filler": ["@missing"]})
+                    continue
                 v = {"filler": sorted(self.ref(x.RelatedBuildingElement) for x in self.f.get_inverse(op)
                                       if x.is_a("IfcRelFillsElement"))}
                 if e.is_a("IfcSlab"):   # 슬래브 구멍은 채우는 요소가 없어 구멍의 형상(경계·위치)을 슬래브가 소유한다
@@ -650,6 +657,9 @@ class Closure:
             ops = []
             for r in fills:
                 op = r.RelatingOpeningElement
+                if op is None:   # 개구가 빈 채우기 관계(깨진 파일)
+                    ops.append({"voids": ["@missing"]})
+                    continue
                 d = self.shape(op)
                 d["voids"] = sorted(self.ref(v.RelatingBuildingElement) for v in self.f.get_inverse(op) if v.is_a("IfcRelVoidsElement"))
                 ops.append(d)
@@ -1064,7 +1074,7 @@ class IfcModel:
                 api_feature.remove_feature(self.f, feature=e)
             else:
                 for rel in list(getattr(e, "HasOpenings", None) or ()):   # 지워진 호스트 벽에 뚫렸던 개구부는 remove_product 가 함께 지운다: 아직 있는 문·창이 쥔 개구부(self.openings)에서
-                    op = rel.RelatedOpeningElement.id()                    # 먼저 뺀다(remove_identity 와 같다). 안 빼면 분할로 다른 벽에 옮겨진 문을 투영할 때 이미 없는 개구부를 또 지우려다 터진다
+                    op = getattr(rel.RelatedOpeningElement, "id", lambda: 0)()   # 먼저 뺀다(remove_identity 와 같다). 안 빼면 분할로 다른 벽에 옮겨진 문을 투영할 때 이미 없는 개구부를 또 지우려다 터진다
                     for d, o in list(self.openings.items()):
                         if o.id() == op:
                             self._unproject_door(d)
@@ -1338,7 +1348,7 @@ class IfcModel:
                         self.container_of[eid] = c.GlobalId
                 if kind in ("door", "finst"):
                     for r in f.get_inverse(e):
-                        if r.is_a("IfcRelFillsElement") and r.RelatedBuildingElement == e:
+                        if r.is_a("IfcRelFillsElement") and r.RelatedBuildingElement == e and r.RelatingOpeningElement is not None:   # 빈 끝 = 깨진 파일
                             self.openings[eid] = r.RelatingOpeningElement
                             self._opening_gid[eid] = r.RelatingOpeningElement.GlobalId
                 if kind in ("slab", "stair", "roof", "wall", "railing", "solid"):   # 난간 부재(W2 열세 번째 PR), 천장판 개구(W2 열네 번째 PR)
@@ -1412,7 +1422,7 @@ class IfcModel:
         self._gc_names(self._eave_mats.pop(eid, None) or {})
         lost = []
         for rel in list(getattr(e, "HasOpenings", None) or ()):
-            op = rel.RelatedOpeningElement.id()   # 엔티티 래퍼는 접근할 때마다 새로 만들어지므로 번호로 비교한다
+            op = getattr(rel.RelatedOpeningElement, "id", lambda: 0)()   # 엔티티 래퍼는 접근할 때마다 새로 만들어지므로 번호로 비교한다
             for d, o in list(self.openings.items()):
                 if o.id() == op:
                     self._unproject_door(d)
@@ -1523,7 +1533,8 @@ class IfcModel:
         e = self.ents[eid]
         own = {o.GlobalId for o in self.openings.values()} | {p.GlobalId for ps in self.parts.values() for p in ps.values()}
         return sorted(r.RelatedOpeningElement.GlobalId for r in self.f.get_inverse(e)
-                      if r.is_a("IfcRelVoidsElement") and r.RelatingBuildingElement == e and r.RelatedOpeningElement.GlobalId not in own)
+                      if r.is_a("IfcRelVoidsElement") and r.RelatingBuildingElement == e and r.RelatedOpeningElement is not None
+                      and r.RelatedOpeningElement.GlobalId not in own)
 
     def foreign_typed(self, eid: str) -> list[str]:
         """패밀리 타입에 타입 지정(IfcRelDefinesByType)으로 붙은 요소 중 코어의 패밀리 인스턴스가 아닌 것(외래)의 GlobalId.
@@ -3430,7 +3441,7 @@ class IfcModel:
         if kind == "wall":   # 다른 벽의 창이 함께 자르는 개구부(25단계): 이름표의 인스턴스 id 를 이름에서 읽고 GlobalId(part_guid)로 확인한다
             for r in getattr(e, "HasOpenings", None) or ():
                 p = r.RelatedOpeningElement
-                name = p.Name if isinstance(p.Name, str) else ""
+                name = getattr(p, "Name", None) or ""
                 cut = name.rfind("-xopening:")
                 if cut < 0:
                     continue
@@ -3449,7 +3460,7 @@ class IfcModel:
                         have[label] = p
             for r in getattr(e, "HasOpenings", None) or ():
                 p = r.RelatedOpeningElement
-                name = p.Name if isinstance(p.Name, str) else ""
+                name = getattr(p, "Name", None) or ""
                 cut = name.rfind("-reveal:")
                 if cut < 0:
                     continue
@@ -3480,7 +3491,7 @@ class IfcModel:
             for flb in sorted(lb for lb in have if lb.startswith("face:")):
                 for r in getattr(have[flb], "HasOpenings", None) or ():
                     p = r.RelatedOpeningElement
-                    name = p.Name if isinstance(p.Name, str) else ""
+                    name = getattr(p, "Name", None) or ""
                     cut = name.rfind("-void:")
                     if cut < 0:
                         continue
@@ -3490,7 +3501,7 @@ class IfcModel:
         if kind in ("wall", "slab", "solid"):   # 독립 개구 객체(W2 세 번째 PR, ARC-34; 천장판 W2 열네 번째 PR): 이름 끝의 void:<개구 id> 를 읽고 GlobalId(part_guid)로 확인한다
             for r in getattr(e, "HasOpenings", None) or ():
                 p = r.RelatedOpeningElement
-                name = p.Name if isinstance(p.Name, str) else ""
+                name = getattr(p, "Name", None) or ""
                 cut = name.rfind("-void:")
                 if cut < 0:
                     continue

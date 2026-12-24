@@ -676,7 +676,7 @@ def _official_subset(f, insts: list, express: bool):
 def index_consistent(f) -> bool:
     """f 의 역참조 색인에 실제로는 가리키지 않는 항목이 없는가(가져오기가 원본을 한 번 확인해 프로젝트에 적는다)."""
     schema = ifcopenshell.ifcopenshell_wrapper.schema_by_name(f.schema_identifier)
-    return not _stale(f, schema, {e.is_a() for e in f}, True)
+    return not _stale(f, schema, set(f.types()), True)   # 파일에 있는 클래스 이름들: {e.is_a() for e in f} 와 같고 5만 요소에서 5초 안팎 덜 든다
 
 
 def _fast(f, express: bool, index_ok):
@@ -736,7 +736,11 @@ def full(f, express: bool):
     """예전 경로: 내보낼 내용 전체를 공식 검증기로 본다. 예외는 그대로 낸다."""
     lg = V.json_logger()
     copy, _ = GI.encoded_copy(f)
-    V.validate(copy, lg, express_rules=express)
+    feature = W.get_feature("use_attribute_value_derived")
+    try:
+        V.validate(copy, lg, express_rules=express)
+    finally:   # 공식 검증기는 예외가 나면 이 전역 설정을 되돌리지 않는다: 남으면 그 프로세스의 뒤 해시·가져오기가 "*" 값에서 모두 터진다
+        W.set_feature("use_attribute_value_derived", feature)
     return lg
 
 
