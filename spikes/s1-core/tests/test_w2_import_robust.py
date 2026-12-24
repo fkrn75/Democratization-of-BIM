@@ -184,3 +184,16 @@ def test_import_hands_over_source_and_rows(tmp_path, clean):
     finally:
         a.close()
         b.close()
+
+
+@pytest.mark.parametrize("value", ["(1.,2.)", "direction"])
+def test_opening_name_that_is_not_text_is_still_accepted(tmp_path, clean, value):
+    """개구부의 이름 자리에 글이 아닌 값이 든 파일은 이름표만 없는 것이라 그대로 받는다(이름을 읽는 곳이 견딘다)."""
+    if value == "direction":
+        value = "#" + first(clean, "IFCDIRECTION")
+    bad = clean
+    for n in re.findall(r"^#(\d+)=IFCOPENINGELEMENT\(", clean, re.M):
+        bad = edit(bad, n, 2, value)
+    assert bad != clean
+    r, _ = load(tmp_path, bad)
+    ok(r)

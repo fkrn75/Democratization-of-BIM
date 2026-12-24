@@ -3441,7 +3441,7 @@ class IfcModel:
         if kind == "wall":   # 다른 벽의 창이 함께 자르는 개구부(25단계): 이름표의 인스턴스 id 를 이름에서 읽고 GlobalId(part_guid)로 확인한다
             for r in getattr(e, "HasOpenings", None) or ():
                 p = r.RelatedOpeningElement
-                name = getattr(p, "Name", None) or ""
+                name = p.Name if isinstance(getattr(p, "Name", None), str) else ""
                 cut = name.rfind("-xopening:")
                 if cut < 0:
                     continue
@@ -3460,7 +3460,7 @@ class IfcModel:
                         have[label] = p
             for r in getattr(e, "HasOpenings", None) or ():
                 p = r.RelatedOpeningElement
-                name = getattr(p, "Name", None) or ""
+                name = p.Name if isinstance(getattr(p, "Name", None), str) else ""
                 cut = name.rfind("-reveal:")
                 if cut < 0:
                     continue
@@ -3491,7 +3491,7 @@ class IfcModel:
             for flb in sorted(lb for lb in have if lb.startswith("face:")):
                 for r in getattr(have[flb], "HasOpenings", None) or ():
                     p = r.RelatedOpeningElement
-                    name = getattr(p, "Name", None) or ""
+                    name = p.Name if isinstance(getattr(p, "Name", None), str) else ""
                     cut = name.rfind("-void:")
                     if cut < 0:
                         continue
@@ -3501,7 +3501,7 @@ class IfcModel:
         if kind in ("wall", "slab", "solid"):   # 독립 개구 객체(W2 세 번째 PR, ARC-34; 천장판 W2 열네 번째 PR): 이름 끝의 void:<개구 id> 를 읽고 GlobalId(part_guid)로 확인한다
             for r in getattr(e, "HasOpenings", None) or ():
                 p = r.RelatedOpeningElement
-                name = getattr(p, "Name", None) or ""
+                name = p.Name if isinstance(getattr(p, "Name", None), str) else ""
                 cut = name.rfind("-void:")
                 if cut < 0:
                     continue
