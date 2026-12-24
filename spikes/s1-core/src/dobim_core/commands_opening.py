@@ -481,6 +481,66 @@ _MODE_FIELDS = {"vertical": ("name", "host", "boundary", "bulges", "circle"), "f
 _OUTSIDE = ("경계 안쪽에 있지 않다", "경계와 만난다", "지붕 면 위에 있지 않다", "하나 안에 다 들지 않는다")   # 호스트 밖이라는 거절(겹침은 아니다)
 
 
+def _plate_target(ctx, p: dict):
+    """수직·면 개구 params p 의 (고리, 호스트 다각형, 슬래브 자체의 구멍들, 면 번호). 면 개구의 면을 못 찾으면(경계 가운데가 지붕 밖) 호스트는 지붕 외곽, 면 번호 -1."""
+    lp = tuple(map(tuple, _loop(p)))
+    host, hk = p["host"], _host_kind(ctx, p["host"], p["mode"])
+    if hk == "slab":
+        sp = ctx.st.el[host]["params"]
+        return lp, sp["boundary"], [list(map(list, o)) for o in sp.get("openings", ())], None
+    if hk == "ceiling":
+        return lp, ctx.st.el[host]["params"]["polygon"], [], None
+    gm = K.roof_geom(ctx.st.el[host]["params"])
+    if p["mode"] == "face":
+        i = HV.face_of(gm, lp)
+        return (lp, gm["outline"], [], -1) if i is None else (lp, HV.face_xy(gm["faces"][i]), [], i)
+    return lp, gm["outline"], [], None
+
+
+def _outside_host(mode: str, lp, poly) -> bool:
+    """개구 고리 하나가 호스트 밖(경계에 닿는 것 포함)인가. 면 개구는 면 다각형 기준(면 가장자리에 닿는 것은 안이다)."""
+    if mode == "face":
+        return not HV.inside(lp, poly)
+    why = K.openings_problem(poly, [lp])
+    return why is not None and any(x in why for x in _OUTSIDE)
+
+
+def _plate_still_ok(ctx, oid: str, p: dict, old: dict) -> bool:
+    """판·지붕·천장 개구 oid 의 맞춤 검사가 "호스트 밖"으로 거절할 때 받아도 되는가(W2 백일곱 번째 PR).
+    다른 개구의 어긋남은 이 커맨드가 만든 것이 아니므로 넘기고, 이 개구는 호스트 안이거나, 전부터 밖이었고 넘친 넓이·거리 둘 다 커지지 않아야 한다.
+    개수·다각형·겹침 검사는 그대로다. old = 이 커맨드 전의 params."""
+    if p["mode"] not in ("vertical", "face"):
+        return False
+    lp, poly, holes, face = _plate_target(ctx, p)
+    host = p["host"]
+    hk = _host_kind(ctx, host, p["mode"])
+    if hk == "slab":   # 다른 개구 객체·샤프트까지 겹침을 본다
+        holes = holes + _voids_of(ctx, host, oid) + _shafts_on(ctx, host, oid)
+    elif hk == "ceiling":
+        holes = [list(h) for h in _ceiling_accepted(ctx, host, oid)]
+    else:
+        holes = [list(h) for h in _roof_accepted(ctx, host, K.roof_geom(ctx.st.el[host]["params"]), oid)]
+    if K.openings_problem(HF.huge_outline(), holes + [list(map(list, lp))]):
+        return False
+    # 위의 목록은 호스트 안에 든 개구만 담는다: 밖에 남은 개구와 새로 겹치는 것도 받지 않는다
+    now, was = list(map(list, lp)), list(map(list, _loop(old)))
+    for _o, q in _ops(ctx, oid):
+        if q.get("mode") in ("vertical", "face") and q["host"] == host:
+            other = list(map(list, _loop(q)))
+            if K.openings_problem(HF.huge_outline(), [other, now]) and not (old.get("host") == host and K.openings_problem(HF.huge_outline(), [other, was])):
+                return False
+    if face != -1 and not _outside_host(p["mode"], lp, poly):
+        return True
+    if old.get("mode") != p["mode"] or old.get("host") != host:
+        return False
+    was, old_poly, _, old_face = _plate_target(ctx, old)
+    # 옛 값이 제 호스트(면 개구는 제 면) 안에 멀쩡했으면 지금의 넘침은 새 어긋남이다. 지붕 밖에 있던 면 개구(-1)는 어느 면으로 들어와도 나아지는 것이고,
+    # 면 위에 있던 것이 지붕 밖으로 나가거나 다른 면으로 옮겨 넘치는 것은 받지 않는다
+    if old_face != -1 and (face != old_face or not _outside_host(p["mode"], was, old_poly)):
+        return False
+    return HF.plate_not_worse(lp, was, poly)
+
+
 def _geom(p: dict) -> dict:
     """개구 params 중 맞춤 검사가 읽는 값(이름·속성은 빼고)."""
     return {k: v for k, v in p.items() if k not in ("name", "psets")}
@@ -540,7 +600,8 @@ def opening_set(ctx, a: OpeningSet):
         extra = _fit(ctx, p, skip=a.id, path="/boundary" if mode != "wall" else "/offset")
     except DobimError as ex:
         # 이름만 바꾸는 편집: 판 개구가 경계를 이미 벗어나 있어도(slab.set 등이 호스트를 줄였다) 맞춤 값은 바뀌지 않았으므로 받는다. 겹침 거절은 그대로다
-        if mode == "wall" or _geom(p) != _geom(r["params"]) or not any(x in ex.message for x in _OUTSIDE):
+        if mode == "wall" or not any(x in ex.message for x in _OUTSIDE) or (
+                _geom(p) != _geom(r["params"]) and not _plate_still_ok(ctx, a.id, p, HF.before_row(ctx, a.id)["params"])):
             raise
         extra = {}
     ctx.put_el(a.id, dict(r, params=p))
@@ -569,7 +630,12 @@ def opening_move(ctx, a: OpeningMove):
         p = dict(r["params"], boundary=[[q[0] + a.dx, q[1] + a.dy] for q in r["params"]["boundary"]])
         ctx.put_el(i, dict(r, params=p))
     for i in ids:
-        _fit(ctx, ctx.st.el[i]["params"], skip=i)
+        p = ctx.st.el[i]["params"]
+        try:
+            _fit(ctx, p, skip=i)
+        except DobimError as ex:   # 이미 호스트 밖이던 개구: 넘친 정도가 커지지 않으면 받는다
+            if not any(x in ex.message for x in _OUTSIDE) or not _plate_still_ok(ctx, i, p, HF.before_row(ctx, i)["params"]):
+                raise
     return {"moved": ids}
 
 

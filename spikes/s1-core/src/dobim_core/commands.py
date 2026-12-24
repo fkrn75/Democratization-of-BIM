@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import bisect
+import gc
 import json
 from pathlib import Path
 from math import sqrt
@@ -4698,7 +4699,7 @@ def model_validate(ctx, a: Validate):
     host_advice = _hosted_advice(ctx)
     # 바꾸는 순간에만 경고하던, 모델에 남는 문제(W2 백네 번째 PR): 벽 끝을 벗어난 저작 문, 개구부가 호스트 벽 밖인 호스팅 패밀리(창·문), 끝이 열린 실 분리선.
     # 판정은 이미 있는 조회·배치 규칙(door_status·check_fit·spacesep.open_ends)과 hostfit 의 세로 판정을 부른다. 해당이 없으면 응답은 이전과 글자까지 같다
-    advice = host_advice + _door_advice(ctx) + _opening_advice(ctx) + _wall_opening_advice(ctx) + _separation_advice(ctx)
+    advice = host_advice + _door_advice(ctx) + _opening_advice(ctx) + _wall_opening_advice(ctx) + _separation_advice(ctx) + HF.sweep_advice(ctx.st)
     result = {"errors": v["errors"] + len(dangling) + len(bad) + len(skew), "warnings": v["warnings"] + len(advice),
               "violations": (bad + skew + v["samples"] + samples)[:8]}
     for line in _fit_advice(advice, result, len(host_advice)):
@@ -7048,6 +7049,7 @@ def ifc_import(env, a: IfcImport):
     n_bytes = len(data)
     data = GI.prepare_import(data)   # DoBIM_IdMap 이 있으면 GlobalId 를 원래 id 로, 옛 'SweptSolid' 난간 표현은 'AdvancedSweptSolid' 로(그 밖에는 그대로)
     plan = plan_import(data)
+    gc.collect()   # 분류가 남긴 순환 쓰레기(원본·임시 모델)를 여기서 거둔다. 남으면 프로젝트를 만드는 동안(수집기를 끈다) 최대 메모리에 더해지는지가 우연에 맡겨진다
     if converted is not None:
         head = ("IFC2x3 파일을 IFC4 로 올려 가져왔다(외래 기반은 올린 IFC4)" if src_schema == "IFC2X3" else
                 f"{src_schema} 파일을 IFC4 로 낮춰 가져왔다(외래 기반은 낮춘 IFC4: IFC4 에 없는 IFC4X3 전용 개체는 건너뛴다)")
