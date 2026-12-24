@@ -605,6 +605,7 @@ def _unlinked(f) -> bool:
 def _stale(f, schema, names, express: bool) -> bool:
     """역관계 목록에 실제로는 그 객체를 가리키지 않는 엔티티가 있는가. 적어도 하나가 있어야 하는 역관계만 본다
     (색인에만 남은 항목은 개수를 늘리기만 해서, 상한 위반은 빠른 길이 의심으로 넘기고 공식 검증기가 사본에서 다시 본다)."""
+    many: dict = {}   # (가리키는 엔티티 번호, 속성 번호) -> 목록이 가리키는 번호들
     for name in names:
         entity = schema.declaration_by_name(name)
         for a in entity.all_inverse_attributes():
@@ -617,8 +618,14 @@ def _stale(f, schema, names, express: bool) -> bool:
             for inst in f.by_type(name, include_subtypes=False):
                 own = inst.id()
                 for m in getattr(inst, attr):
-                    v = m.get_argument(k)
-                    if not any(x.id() == own for x in (v if type(v) is tuple else (v,)) if x is not None):
+                    key = (m.id(), k)
+                    ids = many.get(key)
+                    if ids is None:
+                        v = m.get_argument(k)
+                        ids = {x.id() for x in (v if type(v) is tuple else (v,)) if x is not None}
+                        if len(ids) > 8:   # 긴 목록(층에 담긴 요소 수천 개 등)은 한 번만 읽는다: 요소마다 다시 읽으면 이차 시간이다(판정은 같다)
+                            many[key] = ids
+                    if own not in ids:
                         return True
     return False
 
