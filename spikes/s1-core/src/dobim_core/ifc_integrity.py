@@ -131,16 +131,18 @@ def _walk(f, classes: dict, keep: set | None, out: Scan) -> tuple[dict, bool]:
     graph: dict[int, list] = {}
     wrong = False
     entity = ifcopenshell.entity_instance
+    by_name = {info.name: (c, info) for c, info in classes.items()}   # x.is_a() 가 내는 이름 그대로 찾는다
     for c, info in classes.items():
         attrs, rooted = info.attrs, info.rooted
         if not attrs and not rooted:
             continue
         for inst in f.by_type(c, include_subtypes=False):
             me = inst.id()
-            if rooted and not isinstance(inst.get_argument(0), str):
+            get = inst.get_argument
+            if rooted and not isinstance(get(0), str):
                 out.bad(f"#{me} {info.name}.GlobalId 가 글이 아니다")
             for i, name, optional, names, low, unique in attrs:
-                v = inst.get_argument(i)
+                v = get(i)
                 if v is None:
                     if not optional:
                         out.bad(f"#{me} {info.name}.{name} 이 비어 있다")
@@ -150,6 +152,8 @@ def _walk(f, classes: dict, keep: set | None, out: Scan) -> tuple[dict, bool]:
                         out.bad(f"#{me} {info.name}.{name} 목록이 {low}개보다 적다")
                     if unique and len(v) > 1 and len({x.id() if type(x) is entity and x.id() else k for k, x in enumerate(v, 1 << 62)}) < len(v):
                         out.bad(f"#{me} {info.name}.{name} 에 같은 객체가 두 번 있다")
+                    if not names and v and type(v[0]) is not tuple and entity not in map(type, v):   # 좌표처럼 값만 든 목록
+                        continue
                     items = v
                     if v and type(v[0]) is tuple:   # 목록의 목록(곡면 조절점 등)
                         items = [z for y in v for z in (y if type(y) is tuple else (y,))]
@@ -167,12 +171,12 @@ def _walk(f, classes: dict, keep: set | None, out: Scan) -> tuple[dict, bool]:
                     if not n:   # 번호 없는 값 래퍼(IfcLabel 등)
                         continue
                     t = x.is_a()
-                    ti = classes.get(t.upper())
-                    if ti is None or not names & ti.chain:
+                    tc, ti = by_name.get(t, (None, None))
+                    if ti is None or names.isdisjoint(ti.chain):
                         out.bad(f"#{me} {info.name}.{name} 이 {t} (#{n})를 가리킨다")
                         wrong = True
                         graph.setdefault(me, []).append(n)   # 잘못 든 참조는 무엇이 따라갈지 알 수 없어 제품·타입이어도 담는다
-                    elif not ti.folded and (keep is None or (c, t.upper()) in keep):
+                    elif not ti.folded and (keep is None or (c, tc) in keep):
                         graph.setdefault(me, []).append(n)
     return graph, wrong
 

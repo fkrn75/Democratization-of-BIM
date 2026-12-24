@@ -11,6 +11,8 @@ import ifcopenshell.ifcopenshell_wrapper as W
 import pytest
 
 from dobim_core import fixture as F, ifc_integrity as II, validate_fast as VF
+from dobim_core.engine import Engine
+from dobim_core.foreign import plan_import
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / "s2-roundtrip"))
@@ -167,3 +169,18 @@ def test_official_validator_failure_restores_global_feature(monkeypatch):
     with pytest.raises(TypeError):
         VF.full(ifcopenshell.file(schema="IFC4"), False)
     assert W.get_feature("use_attribute_value_derived") == before
+
+
+def test_import_hands_over_source_and_rows(tmp_path, clean):
+    """원본 바이트를 목록으로 넘기면 적은 뒤 바이트·계획의 행을 놓고(가져오기의 최대 메모리), 프로젝트는 바이트를 그대로 넘긴 것과 같다."""
+    data = clean.encode("utf-8")
+    kept, handed = plan_import(data), plan_import(data)
+    box = [data]
+    a = Engine.create_imported(tmp_path / "a.dobim", data, kept, "t", guid=F.GUID)
+    b = Engine.create_imported(tmp_path / "b.dobim", box, handed, "t", guid=F.GUID)
+    try:
+        assert kept.rows and not handed.rows and not handed.rels and not box
+        assert a.hashes() == b.hashes()
+    finally:
+        a.close()
+        b.close()

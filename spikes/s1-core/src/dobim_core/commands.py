@@ -7067,11 +7067,13 @@ def ifc_import(env, a: IfcImport):
         head = ("IFC2x3 파일을 IFC4 로 올려 가져왔다(외래 기반은 올린 IFC4)" if src_schema == "IFC2X3" else
                 f"{src_schema} 파일을 IFC4 로 낮춰 가져왔다(외래 기반은 낮춘 IFC4: IFC4 에 없는 IFC4X3 전용 개체는 건너뛴다)")
         plan.warnings[:0] = [head] + converted
-    eng = Engine.create_imported(dst, data, plan, env.actor, guid=a.guid)
+    counts = plan.counts()   # 아래 호출이 계획의 행을 비운다
+    handed = [data]
+    del data   # 원본 바이트의 참조는 넘기는 목록 하나만 남긴다
+    eng = Engine.create_imported(dst, handed, plan, env.actor, guid=a.guid)
     try:
         georef, gwarn = _adopt_georef_on_import(eng, a.georef_conversion) if a.adopt_georef else (None, [])   # 옵션을 켰을 때만(끄면 응답·프로젝트가 이전과 같다)
         phases, pwarn = _adopt_phases_on_import(eng, a.phase_pset, a.phase_order) if a.adopt_phases else (None, [])   # 같다(W2 일흔일곱 번째 PR)
-        counts = plan.counts()
         shown = [{"id": d["id"], "reasons": d["reasons"][:4]} for d in plan.detached[:20]]
         warns = [*plan.warnings, *gwarn, *pwarn]
         out = {"path": dst.name, "rev": eng.rev, "project_uuid": eng.project_guid_uuid, "schema": src_schema if converted is not None else plan.schema, "bytes": n_bytes,
