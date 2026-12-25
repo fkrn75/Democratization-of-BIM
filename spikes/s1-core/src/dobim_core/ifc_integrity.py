@@ -11,6 +11,9 @@
 가져오기·검증·해시·내보내기를 먼저 해 보고(proof) 끝까지 가는 파일만 받는다. 받은 파일의 결과는 훑기가 없을 때와 같다.
 순환도 결함도 없는 파일은 이 훑기 말고는 더 드는 것이 없다.
 
+확인 자식은 부모와 같은 인자로 가져오므로, 부모는 확인을 통과한 자식의 프로젝트 파일을 그대로 쓰고 같은 파일을 다시 가져오지 않는다(handover,
+W2 백열한 번째 PR). 확인 범위(가져오기·검증·해시·내보내기)는 그대로다. 자식이 남긴 파일·원본의 해시가 맞지 않으면 부모가 이전처럼 직접 가져온다.
+
 참조 그래프에서 제품·타입 객체를 가리키는 올바른 참조는 의미 해시(ifc_model.make_norm)가 GlobalId 로 접으므로 담지 않고, 스키마상 서로 되돌아올
 수 없는 클래스 사이의 참조(돌출 -> 프로파일 등)도 담지 않는다(큰 파일의 메모리). 종류가 어긋난 참조가 하나라도 있으면 그 가정이 깨지므로
 모든 참조를 담아 다시 본다.
@@ -20,6 +23,8 @@ from __future__ import annotations
 import contextlib
 import faulthandler
 import gc
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -47,6 +52,9 @@ PROOF_MEMORY_MIN = 4 << 30         # 확인 자식의 메모리(커밋) 상한: 
 PROOF_MEMORY_PER_BYTE = 100
 STALE_PROOF_S = 86_400.0           # 부모가 죽어 남은 확인 폴더를 지우는 나이
 STARTED = "started"                # 자식이 확인을 시작했다는 표시 파일: 없으면 파일 탓이 아니다
+ARGS = "args.json"                 # 부모 -> 자식: 가져오기 인자(있으면 자식이 결과를 넘겨 준다)
+RESULT = "result.json"             # 자식 -> 부모: 가져오기 응답과 원본·프로젝트 파일의 해시
+HANDED = "r.dobim"                 # 자식이 가져온 직후의 프로젝트 파일 사본(확인 단계가 건드리기 전)
 
 @dataclass
 class Scan:
@@ -54,6 +62,7 @@ class Scan:
     cycle: str | None = None                        # 참조 순환 경로 설명(없으면 None)
     defects: list[str] = field(default_factory=list)   # 결함 설명(앞 SHOWN 개)
     count: int = 0                                   # 결함 개수
+    handover: dict | None = None                     # 확인 자식의 결과를 넘겨받을 곳(가져오기 커맨드만, proof 참고)
 
     @property
     def suspect(self) -> bool:
@@ -191,10 +200,11 @@ def _refuse(why: str, ex: BaseException | None = None):
     raise DobimError("IMPORT_INVALID", f"IFC 를 읽을 수 없다: {why}", path="/source", hint="파일이 깨졌다: 만든 도구에서 다시 내보내세요") from ex
 
 
-def gate(f, source: bytes) -> Scan:
+def gate(f, source: bytes, handover: dict | None = None) -> Scan:
     """연 파일 f 를 훑는다. 분해 고리·순환·결함이 있는 파일은 원본 바이트(source)로 하는 자식 프로세스 확인에 실패하면 거절한다."""
     s = scan(f)
     if s.suspect and not os.environ.get(PROOF_ENV):
+        s.handover = handover
         proof(source, s)
     return s
 
@@ -213,7 +223,16 @@ def _cannot_start(how: str, s: Scan, ex: BaseException | None = None):
 
 
 def proof(source: bytes, s: Scan) -> None:
-    """원본을 임시 폴더에 쓰고 새 프로세스에서 가져오기·검증·해시·내보내기를 해 본다. 죽거나(0 이 아닌 종료)·시간을 넘기면 결함을 이유로 거절한다."""
+    """원본을 임시 폴더에 쓰고 새 프로세스에서 가져오기·검증·해시·내보내기를 해 본다. 죽거나(0 이 아닌 종료)·시간을 넘기면 결함을 이유로 거절한다.
+    s.handover = {"args": 가져오기 인자, "source": 원본 바이트를 내는 함수(바뀌었으면 None)}: 자식은 source 대신 그 원본을 가져오고, 통과하면
+    가져온 프로젝트 파일 바이트("project")와 응답("result")을 여기에 담는다(온전할 때만)."""
+    handover = s.handover
+    if handover is not None:
+        original = handover["source"]()   # 가져오기 앞 단계(GlobalId 되돌리기)가 바꾸기 전의 바이트: 자식이 같은 단계를 거친다
+        if original is None:   # 그 사이 파일이 바뀌었다: 확인만 하고 넘겨받지 않는다
+            handover = None
+        else:
+            source = original
     env = dict(os.environ, **{PROOF_ENV: "1", "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "PYTHONIOENCODING": "utf-8"})
     if getattr(sys, "frozen", False):
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"   # 같은 실행 파일을 따로 도는 프로세스로 띄운다
@@ -224,6 +243,8 @@ def proof(source: bytes, s: Scan) -> None:
     with tempfile.TemporaryDirectory(prefix="dobim-proof-", ignore_cleanup_errors=True) as d, proofguard.Guard(memory) as guard:
         env.update(guard.env())
         (Path(d) / "s.ifc").write_bytes(source)
+        if handover is not None:
+            (Path(d) / ARGS).write_text(json.dumps(handover["args"]), encoding="utf-8")
         started = Path(d) / STARTED
         try:
             r = subprocess.run(_child_command(d), env=env, stdin=subprocess.DEVNULL, capture_output=True,
@@ -239,8 +260,23 @@ def proof(source: bytes, s: Scan) -> None:
         code = f"종료 {r.returncode & 0xffffffff:#x}"
         if not started.exists():
             _cannot_start(code, s)
+        if handover is not None and not r.returncode:
+            _collect(Path(d), source, handover)
     if r.returncode:
         _refuse(f"처리할 수 없다({code}). {s.why()}")
+
+
+def _collect(folder: Path, source: bytes, handover: dict) -> None:
+    """자식이 남긴 프로젝트 파일과 응답을 확인해 handover 에 담는다. 없거나(자식의 가져오기가 거절됨) 덜 쓰였거나 다른 원본의 것이면 아무것도 담지
+    않는다(부모가 직접 가져온다)."""
+    try:
+        meta = json.loads((folder / RESULT).read_text(encoding="utf-8"))
+        project = (folder / HANDED).read_bytes()
+        if meta["source_sha256"] != hashlib.sha256(source).hexdigest() or meta["project_sha256"] != hashlib.sha256(project).hexdigest():
+            return
+        handover["result"], handover["project"] = dict(meta["result"]), project
+    except (OSError, ValueError, KeyError, TypeError):
+        return
 
 
 def _sweep_stale() -> None:
@@ -328,12 +364,19 @@ def _proof_main(folder: str) -> int:
     proofguard.enter()
     _watchdog()
     (Path(folder) / STARTED).touch()
-    env = dispatch.Env(Path(folder), "proof")
+    args, actor = {}, "proof"
+    handing = (Path(folder) / ARGS).exists()
+    if handing:   # 부모가 결과를 넘겨 쓴다: 부모와 같은 인자·작성자로 가져온다
+        args = json.loads((Path(folder) / ARGS).read_text(encoding="utf-8"))
+        actor = args.pop("actor")
+    env = dispatch.Env(Path(folder), actor)
     try:
-        r = dispatch.run(env, "ifc.import", {"source": "s.ifc", "path": "p.dobim"})
+        r = dispatch.run(env, "ifc.import", {**args, "source": "s.ifc", "path": "p.dobim"})
         if not r["ok"]:
             return int(r["error"]["code"] == "INTERNAL")
         env.close()
+        if handing:
+            _leave_result(Path(folder), r["result"])
         env = dispatch.Env(Path(folder), "proof")   # 새로 연 상태에서 본다
         for name, args in (("model.validate", {}), ("model.hash", {}), ("ifc.export", {"path": "out.ifc"})):
             r = dispatch.run(env, name, args, project="p.dobim")
@@ -342,6 +385,17 @@ def _proof_main(folder: str) -> int:
         return 0
     finally:
         env.close()
+
+
+def _leave_result(folder: Path, result: dict) -> None:
+    """가져온 직후의 프로젝트 파일 사본과 응답을 남긴다. 남기지 못하면 부모가 직접 가져온다(확인 결과에는 영향 없다)."""
+    try:
+        shutil.copyfile(folder / "p.dobim", folder / HANDED)
+        meta = {"result": result, "source_sha256": hashlib.sha256((folder / "s.ifc").read_bytes()).hexdigest(),
+                "project_sha256": hashlib.sha256((folder / HANDED).read_bytes()).hexdigest()}
+        (folder / RESULT).write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    except (OSError, TypeError, ValueError):
+        pass
 
 
 if __name__ == "__main__":
