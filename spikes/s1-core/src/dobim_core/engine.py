@@ -736,11 +736,13 @@ class Engine:
             if op != GENESIS_OP:   # 시작 상태 기록은 되돌리기 대상이 아니다
                 self._note_entry(op, txn)
         self.has_base = base is not None
+        self._ifc_stale = False   # 되돌리기·다시 실행·롤백 뒤 살아 있는 IFC 투영이 다시 연 것과 다를 수 있다(가져온 프로젝트만, _mark_stale)
         if base is not None and meta.get("closure_format") != CLOSURE_FORMAT:
             self._rejudge_import(base)
         self.ifc = IfcModel(self.project_guid_uuid, base)
         self.ifc.index_ok = meta.get("base_index") != "stale"   # 표시가 없는(이 확인 전에 가져온) 프로젝트는 이전처럼 색인을 믿는다
         self._rebuild_ifc(log)
+        self.ifc.detached_broken = False   # 로그에서 만든 것이 기준이다(다시 열기 중의 떼기는 다시 만들 이유가 아니다)
         self._proj_stamp: dict[str, int] = {}
         self._pending: set = set()
         self._defs_cache: dict[str, tuple] = {}   # 뷰·주석 id -> (행 객체, IFC 에 적을 정의 텍스트). 행은 불변이라 같은 객체면 텍스트도 같다
@@ -1134,6 +1136,15 @@ class Engine:
                              "프로젝트 파일(.dobim)의 로그는 온전하다: 다시 열면 복구된다") from ex
         self._tainted = None
 
+    def _mark_stale(self) -> None:
+        """가져온 프로젝트에서 되돌리기·다시 실행·롤백이 있었다고 적는다(W2 백열한 번째 PR, baseline.md 170절).
+
+        지운 요소를 되살리거나 다시 투영하면 새 IFC 개체가 만들어져, 파일에 있던 개체가 담은 것(분리된 벽과의 조인 관계, 덮개 형상, 개구부 분류,
+        관계 이름 등)이 살아 있는 세션에서만 빠지거나 달라진다. 원본(foreign_base)과 로그는 온전해서 다시 열면 같아지므로, IFC 를 내놓기 전에
+        (flush_ifc: 해시·내보내기·검증) 로그에서 다시 만든다. 편집과 되돌리기 자체는 느려지지 않는다. 가져온 것이 없는 프로젝트는 해당 없다."""
+        if self.has_base:
+            self._ifc_stale = True
+
     def _touch_pending(self) -> None:
         keys, self._pending = self._pending, set()
         for k in keys:
@@ -1155,6 +1166,8 @@ class Engine:
                     self._apply_effect(e, persist=False)
                 self._note_entry(op, txn)
                 self.head = seq
+                if op.startswith("history."):
+                    self._mark_stale()
         except BaseException:
             if self.tainted and not self.conn.in_transaction:
                 self._heal()   # 다시 만들었으면 디스크 기준으로 최신이다
@@ -1266,6 +1279,8 @@ class Engine:
             for seq, op, _, _ in entries:
                 self._note_entry(op, txn)
                 self.head = seq
+                if op.startswith("history."):
+                    self._mark_stale()
             t_end = time.perf_counter()
             self.timing = {"sync_ms": (t_sync - t_start) * 1e3, "apply_ms": (t_apply - t_sync) * 1e3,
                            "t0_ms": (t_t0 - t_apply) * 1e3, "commit_ms": (t_end - t_t0) * 1e3,
@@ -1306,6 +1321,8 @@ class Engine:
             for e in invert(applied):
                 self._apply_effect(e, persist=False)
             self._touch_pending()
+            if applied:
+                self._mark_stale()
         except BaseException as rb:
             self._tainted = self._tainted or f"롤백 실패({type(rb).__name__})"
             raise
@@ -1317,6 +1334,9 @@ class Engine:
         투영하는 동안 파이썬 순환 쓰레기 수집(gc)을 멈추고 끝나면 원래대로 되돌린다(W2 백 번째 PR, baseline.md 159절). 5만 요소 모델은 살아 있는 파이썬 객체가
         수백만 개라 전체 수집(gen2) 한 번이 0.5~4초이고 투영은 그 객체를 쉼 없이 만들어 flush 하나에 여러 번 불린다. 언제 불리는지는 그때까지의 할당 이력에 달려 있어
         0.7초짜리 편집 flush 에 4초 정지가 얹히기도 했다(bench: 벽 200개를 옮긴 뒤 flush). flush 안에서는 멈춰 두면 정지가 flush 시간에 끼지 않는다."""
+        if (self._ifc_stale or self.ifc.detached_broken) and not self.conn.in_transaction:   # 되돌리기 뒤: 다시 연 것과 같은 투영을 로그에서 만든다(_mark_stale)
+            self._tainted = self._tainted or "되돌리기 뒤 투영 다시 만들기"
+            self._heal()
         gc_on = gc.isenabled()
         gc.disable()
         try:
