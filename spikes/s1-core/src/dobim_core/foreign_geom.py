@@ -34,6 +34,7 @@ from __future__ import annotations
 ROUND = 2                  # 꼭짓점 반올림 자릿수(mm 아래 0.01)
 TRIS_MAX = 200_000         # 요소 하나의 삼각형 상한. 넘으면 그리지 않고 생략으로 센다(도면 시간 보호)
 _MEMO = "_fgeom_memo"
+_UNIT = "_fgeom_unit"      # (파일, 길이 단위의 mm) - _unit_mm 의 메모
 _RAW = "_fgeom_raw"        # 미리 계산한 삼각형화 {GlobalId: (verts, faces)}
 PREFETCH_MIN = 64          # 외래 그리는 요소가 이보다 많을 때만 iterator 로 미리 계산한다(작은 모델은 스레드 준비 비용이 더 크다)
 _STORE = "_fgeom_store"    # 프로젝트 파일에 저장한 정리 메시(Store). 있으면 _mesh 가 삼각형화 대신 쓴다
@@ -84,12 +85,19 @@ def _settings():
 
 
 def _unit_mm(model) -> float | None:
-    """길이 단위 하나가 몇 mm 인가. 단위 지정이 깨져(IfcUnitAssignment.Units 가 비었거나 다른 객체를 가리킨다) 읽을 수 없으면 None."""
+    """길이 단위 하나가 몇 mm 인가. 단위 지정이 깨져(IfcUnitAssignment.Units 가 비었거나 다른 객체를 가리킨다) 읽을 수 없으면 None.
+    단위는 파일 하나에 하나라 파일마다 한 번만 읽는다(요소마다 읽으면 외래 8천 개의 첫 도면이 3초 늦어진다)."""
+    f = model.f
+    got = getattr(model, _UNIT, None)
+    if got is not None and got[0] is f:
+        return got[1]
     import ifcopenshell.util.unit as uu
     try:
-        return uu.calculate_unit_scale(model.f) * 1000.0
+        value = uu.calculate_unit_scale(f) * 1000.0
     except (AttributeError, TypeError, ValueError, KeyError, ArithmeticError):
-        return None
+        value = None
+    setattr(model, _UNIT, (f, value))
+    return value
 
 
 def _placement(ent):

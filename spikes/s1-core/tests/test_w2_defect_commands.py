@@ -213,3 +213,18 @@ def test_defects_are_listed_in_class_name_order():
     got = [d.split()[1].split(".")[0] for d in II.scan(f).defects]
     assert got == sorted(got) and len(got) >= 6, got
 
+
+def test_length_unit_is_read_once_per_file(monkeypatch):
+    """길이 단위는 파일마다 한 번만 읽는다(외래 요소마다 읽으면 첫 도면이 느려진다)."""
+    import types
+
+    import ifcopenshell.util.unit as uu
+    from dobim_core import foreign_geom as FG
+
+    calls = []
+    monkeypatch.setattr(uu, "calculate_unit_scale", lambda f: calls.append(f) or 0.001)
+    model = types.SimpleNamespace(f=object())
+    assert [FG._unit_mm(model) for _ in range(3)] == [1.0, 1.0, 1.0] and len(calls) == 1
+    model.f = object()   # 파일이 바뀌면 다시 읽는다
+    assert FG._unit_mm(model) == 1.0 and len(calls) == 2
+
