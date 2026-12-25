@@ -21,6 +21,7 @@ from __future__ import annotations
 import codecs
 import hashlib
 import re
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from math import atan, atan2, ceil, cos, degrees, hypot, isfinite, radians, sin
@@ -575,23 +576,40 @@ def read(data: bytes) -> Cad:
 
 
 # ================================================================ 파일
-_CACHE: "OrderedDict[tuple, Cad]" = OrderedDict()
+_CACHE: "OrderedDict[tuple, tuple[Cad, str | None]]" = OrderedDict()   # (경로, 수정 시각, 크기) -> (읽은 결과, 내용 해시 또는 None)
 CACHE_MAX = 3
+RACY_NS = 3_000_000_000   # 읽을 때 수정 시각이 지금에서 이만큼 안이면 (경로, 수정 시각, 크기)만으로는 같은 내용이라 믿지 않는다(시각 눈금이 굵은 파일 시스템 2초 + 여유)
 
 
 def load(path: Path, fresh: bool = False) -> Cad:
-    """파일을 읽는다. 같은 파일(경로·수정 시각·크기가 같음)은 프로세스 안에서 읽은 결과를 다시 쓴다(fresh 면 다시 읽는다). 못 읽으면 CadError, 파일 오류는 OSError."""
+    """파일을 읽는다. 같은 파일(경로·수정 시각·크기가 같음)은 프로세스 안에서 읽은 결과를 다시 쓴다(fresh 면 다시 읽는다). 못 읽으면 CadError, 파일 오류는 OSError.
+
+    방금 쓴 파일(읽는 시점에 수정 시각이 RACY_NS 안, 또는 미래)은 같은 시각 눈금 안에 같은 크기로 덮어쓰면 열쇠가 같으므로, 다음에 쓸 때 내용 해시를 견준다.
+    오래전에 쓴 파일은 이후의 덮어쓰기가 반드시 새 수정 시각을 가지므로 파일을 다시 읽지 않는다(반복 읽기 시간은 이전과 같다)."""
     st = path.stat()
     if st.st_size > MAX_BYTES:
         raise CadError(f"파일이 {MAX_BYTES // (1024 * 1024)}MB 를 넘는다", "too_big")
     key = (str(path), st.st_mtime_ns, st.st_size)
+    racy = time.time_ns() - st.st_mtime_ns < RACY_NS
+    data = None
     if not fresh:
         hit = _CACHE.get(key)
         if hit is not None:
-            _CACHE.move_to_end(key)
-            return hit
-    cad = read(path.read_bytes())
-    _CACHE[key] = cad
+            cad, digest = hit
+            if digest is not None:   # 방금 쓴 파일로 읽어 둔 것: 내용이 같아야 다시 쓴다
+                data = path.read_bytes()
+                if hashlib.sha256(data).hexdigest() != digest:
+                    cad = None
+                elif not racy:   # 눈금이 지난 뒤에 같은 내용임을 확인했다: 다음부터는 읽지 않는다
+                    _CACHE[key] = (cad, None)
+            if cad is not None:
+                _CACHE.move_to_end(key)
+                return cad
+    if data is None:
+        data = path.read_bytes()
+    cad = read(data)
+    _CACHE[key] = (cad, hashlib.sha256(data).hexdigest() if racy else None)
+    _CACHE.move_to_end(key)
     while len(_CACHE) > CACHE_MAX:
         _CACHE.popitem(last=False)
     return cad
