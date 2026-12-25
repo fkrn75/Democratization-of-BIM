@@ -288,7 +288,7 @@ def _decomposition(f) -> dict:
 def scan(f) -> Scan:
     """파일 f 의 참조를 훑는다. 읽기만 하고 새 엔티티를 만들지 않는다(엔티티 생성 순번이 해시에 새는 것을 막는다)."""
     schema = W.schema_by_name(f.schema_identifier)
-    classes = {t.upper(): _Class(schema, t) for t in f.types()}
+    classes = {t.upper(): _Class(schema, t) for t in sorted(f.types())}   # 정렬: 거절 문구의 결함 순서가 실행마다 같게
     out = Scan()
     collecting = gc.isenabled()
     gc.disable()   # 잠깐 만드는 튜플·래퍼가 많아 순환 수집기가 돌면 시간만 든다

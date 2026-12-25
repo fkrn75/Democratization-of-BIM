@@ -203,3 +203,13 @@ def test_proof_child_over_memory_limit_is_refused(monkeypatch):
     with pytest.raises(DobimError) as e:
         II.proof(b"x", II.Scan(defects=["d"]))
     assert e.value.code == "IMPORT_INVALID" and "메모리" in e.value.message, e.value.message
+
+
+def test_defects_are_listed_in_class_name_order():
+    """거절 문구의 결함 순서는 클래스 이름 순이다(ifcopenshell 의 types() 순서는 실행마다 달랐다)."""
+    f = ifcopenshell.file(schema="IFC4")
+    for cls in ("IfcWall", "IfcDoor", "IfcSlab", "IfcBeam", "IfcColumn", "IfcRoof"):
+        f.create_entity(cls)
+    got = [d.split()[1].split(".")[0] for d in II.scan(f).defects]
+    assert got == sorted(got) and len(got) >= 6, got
+
