@@ -19,6 +19,8 @@ import ifcopenshell.geom
 import ifcopenshell.util.element as uel
 import ifcopenshell.util.unit as uunit
 
+from dobim_core.ifc_refs import Soundness
+
 from .common import (MAX_EXAMPLES, _ex, _res, class_codes, find_pset_dict, find_prop,  # noqa: F401
                     ok as _ok, space_real_id)
 
@@ -232,10 +234,15 @@ def check_space_class_code(f, **_):
     return _res("pass" if not bad else "fail", len(spaces), len(bad), bad)
 
 
-def _bbox(shape_cache, f, e, settings):
+def _bbox(shape_cache, f, e, settings, sound, broken: set):
+    """요소의 세계 좌표 경계 상자(m) 또는 None. 참조가 깨진 요소는 형상 커널에 넘기지 않고(프로세스가 죽는다) broken 에 모은다."""
     if e.id() in shape_cache:
         return shape_cache[e.id()]
     box = None
+    if not sound.element(e):
+        broken.add(e.id())
+        shape_cache[e.id()] = None
+        return None
     try:
         sh = ifcopenshell.geom.create_shape(settings, e)
         v = sh.geometry.verts
@@ -345,10 +352,11 @@ def check_space_overlap(f, tol=0.01, spaces=None, **_):
     settings = ifcopenshell.geom.settings()
     settings.set("use-world-coords", True)
     cache = {}
+    sound, broken = Soundness(f), set()
     groups = {}  # 소속 층 id(없으면 None) -> [(공간, 상자)]
     missing = 0
     for s in spaces:
-        b = _bbox(cache, f, s, settings)
+        b = _bbox(cache, f, s, settings, sound, broken)
         if b is None:
             missing += 1
             continue
@@ -373,6 +381,8 @@ def check_space_overlap(f, tol=0.01, spaces=None, **_):
             _sweep(st_items, tol, found)
     bad = sorted(found.values(), key=lambda e: (e["name"] or "", e["global_id"] or ""))
     note = "AABB 근사, 같은 층끼리만" + (f"; 형상 없는 공간 {missing}개 제외" if missing else "")
+    if broken:
+        note += f"(그중 형상 참조가 깨져 계산하지 않은 공간 {len(broken)}개)"
     if two_set_storeys:
         note += f"; 벽중심/벽내부 두 세트로 보고 세트 안에서만 비교한 층 {two_set_storeys}개(세트 구별 표식은 포함 관계 근사)"
     if pairs == 0:
@@ -562,9 +572,10 @@ def check_duplicates(f, **_):
     settings = ifcopenshell.geom.settings()
     settings.set("use-world-coords", True)
     cache = {}
+    sound, broken = Soundness(f), set()
     keys = {}
     for e in elems:
-        b = _bbox(cache, f, e, settings)
+        b = _bbox(cache, f, e, settings, sound, broken)
         if b is None:
             continue
         k = (e.is_a(), tuple(round(x, 3) for x in b))
@@ -572,6 +583,8 @@ def check_duplicates(f, **_):
             bad.append(_ex(e, f"{keys[k].Name} 와 같은 위치·크기의 중복"))
         else:
             keys[k] = e
+    if broken:
+        note = (note + "; " if note else "") + f"형상 참조나 치수가 깨진 객체 {len(broken)}개는 형상을 계산하지 않고 중복 판정에서 제외(GlobalId 중복은 판정)"
     note = (note + "; " if note else "") + "숨김 객체·불필요한 저장 뷰는 IFC 에 남지 않아 판정하지 않음"
     return _res("pass" if not bad else "fail", total + len(elems), len(bad), bad, note)
 

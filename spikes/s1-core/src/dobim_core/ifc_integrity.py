@@ -30,6 +30,7 @@ import ifcopenshell
 import ifcopenshell.ifcopenshell_wrapper as W
 
 from dobim_core.errors import DobimError
+from dobim_core.ifc_refs import ANGLE_MAX, RefClass as _Class
 
 SHOWN = 6   # 결함·순환 설명에 싣는 항목 수
 PROOF_ENV = "DOBIM_IMPORT_PROOF"   # 확인용 자식 프로세스 표시: 자식은 다시 자식을 띄우지 않는다
@@ -37,16 +38,6 @@ PROOF_MIN_S = 180                  # 자식이 이 시간(초)과 파일 크기 
 PROOF_BYTES_PER_S = 20_000
 CHILD_ARG = "--import-proof"       # 동결본 진입점(s7-packaging/freeze)이 확인 자식을 가르는 첫 인자. PROOF_ENV 가 있을 때만 듣는 내부 신호다
 STARTED = "started"                # 자식이 확인을 시작했다는 표시 파일: 없으면 파일 탓이 아니다
-
-# 정상 내보내기가 비워 두는 필수 속성 (클래스, 속성). 그 클래스와 하위 클래스의 **빈 값**만 결함으로 세지 않는다(다른 종류를 가리키면 센다).
-# 근거(Revit 의 IFC 내보내기가 이렇게 쓰고, 읽는 쪽이 빈 값을 견딘다. baseline.md 168.3):
-EMPTY_OK = (
-    ("IfcCurveBoundedPlane", "InnerBoundaries"),           # ifcopenshell 의 작성기(api.geometry.add_representation)도 바깥 경계만 쓴다. 코어는 읽지 않는다
-    ("IfcRelSpaceBoundary", "RelatedBuildingElement"),     # 코어는 공간 경계를 읽지 않는다. remove_boundary 는 ConnectionGeometry·OwnerHistory 만 읽는다
-    ("IfcSpace", "CompositionType"),                       # IFC2x3 필수·IFC4 선택. 코어는 읽지 않고 2x3 -> 4 이전기는 빈 값에 기본값을 넣는다
-    ("IfcSpace", "InteriorOrExteriorSpace"),               # 위와 같다
-)
-
 
 @dataclass
 class Scan:
@@ -73,50 +64,6 @@ class Scan:
         self.count += 1
         if len(self.defects) < SHOWN:
             self.defects.append(text)
-
-
-def _entity_names(ty, out: set) -> None:
-    """속성 형(묶음·선택·형 선언 포함)이 받을 수 있는 엔티티 선언 이름을 out 에 모은다."""
-    while isinstance(ty, W.aggregation_type):
-        ty = ty.type_of_element()
-    if isinstance(ty, W.named_type):
-        ty = ty.declared_type()
-    if not isinstance(ty, W.declaration):
-        return
-    if ty.as_entity():
-        out.add(ty.name())
-    elif ty.as_select_type():
-        for x in ty.as_select_type().select_list():
-            _entity_names(x, out)
-    elif ty.as_type_declaration():
-        _entity_names(ty.as_type_declaration().declared_type(), out)
-
-
-class _Class:
-    """한 엔티티 클래스의 훑을 속성과 상위 클래스 이름."""
-
-    def __init__(self, schema, name: str):
-        e = schema.declaration_by_name(name).as_entity()
-        self.name = e.name()
-        chain, x = [], e
-        while x is not None:
-            chain.append(x.name())
-            x = x.supertype()
-        self.chain = frozenset(chain)
-        self.rooted = "IfcRoot" in self.chain
-        self.folded = "IfcProduct" in self.chain or "IfcTypeObject" in self.chain
-        derived = e.derived()
-        self.attrs: list[tuple] = []   # (자리, 이름, 선택 속성인가, 받는 엔티티 이름들(값 속성이면 빈 집합), 목록의 최소 개수, 겹치면 안 되는 객체 목록인가)
-        for i, a in enumerate(e.all_attributes()):
-            if derived[i] or a.name() in ("OwnerHistory", "GlobalId"):
-                continue
-            names: set = set()
-            ty = a.type_of_attribute()
-            _entity_names(ty, names)
-            low = ty.bound1() if isinstance(ty, W.aggregation_type) else 0
-            unique = bool(names) and isinstance(ty, W.aggregation_type) and ty.type_of_aggregation_string() == "set"
-            optional = a.optional() or any(c in self.chain and a.name() == n for c, n in EMPTY_OK)
-            self.attrs.append((i, a.name(), optional, frozenset(names), low, unique))
 
 
 def _cyclic_pairs(classes: dict) -> set:
@@ -191,6 +138,14 @@ def _walk(f, classes: dict, keep: set | None, out: Scan) -> tuple[dict, bool]:
                     elif not ti.folded and (keep is None or (c, tc) in keep):
                         graph.setdefault(me, []).append(n)
     return graph, wrong
+
+
+def _bad_angles(f, out: Scan) -> None:
+    """한 바퀴를 크게 넘는 회전 돌출 각은 형상 커널이 끝나지 않는다(1e200). 결함으로 세어 확인 프로세스를 거치게 한다(끝까지 가면 받는다)."""
+    for x in f.by_type("IfcRevolvedAreaSolid"):
+        a = x.get_argument(x.get_argument_index("Angle"))
+        if isinstance(a, float) and not abs(a) <= ANGLE_MAX:
+            out.bad(f"#{x.id()} {x.is_a()}.Angle 이 범위를 벗어났다")
 
 
 def _find_cycle(graph: dict) -> list | None:
@@ -312,6 +267,7 @@ def scan(f) -> Scan:
         if wrong:
             out = Scan()
             graph, _ = _walk(f, classes, None, out)
+        _bad_angles(f, out)
     finally:
         if collecting:
             gc.enable()

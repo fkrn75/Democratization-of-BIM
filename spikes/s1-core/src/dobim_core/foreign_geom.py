@@ -10,6 +10,7 @@
 - 공간(IfcSpace, 2차): ("space", 실명, 실번호, 바닥 무게중심 (x, y) mm, 바닥 면적 mm², (최저 z, 최고 z) mm). 평면 뷰가 실명·면적 문자를 놓는 데 쓴다.
   실명은 LongName(없으면 Name), 실번호는 LongName 이 있을 때의 Name. 바닥은 아래를 보는 삼각형(법선 z < 0)을 수평면에 투영한 것이다. 형상이 없거나 이름이 없으면 ("spatial",).
 - 그 밖의 공간 구조(IfcSpatialElement: 대지·건물 등): ("spatial",). 자기 형상 없이 부분으로 이루어진 요소: ("aggregate",). 개구부 등 형상 특징·가상 요소: ("skip",). 셋 다 그리지 않고 생략으로 세지 않는다.
+- 그리는 종류인데 프로젝트 단위 지정이 깨진 파일: ("nounit",). 도면은 생략하고 개수를 알린다.
 - 그 밖(형상 없음·그리지 않는 종류·형상 계산 실패·상한 초과): None. 도면은 이 요소를 생략하고 개수를 알린다.
 
 문·창 평면 기호 입력(외래 도면 3차, 그래프 입력 ("fopen", id), opening 함수):
@@ -82,13 +83,35 @@ def _settings():
     return s
 
 
+def _unit_mm(model) -> float | None:
+    """길이 단위 하나가 몇 mm 인가. 단위 지정이 깨져(IfcUnitAssignment.Units 가 비었거나 다른 객체를 가리킨다) 읽을 수 없으면 None."""
+    import ifcopenshell.util.unit as uu
+    try:
+        return uu.calculate_unit_scale(model.f) * 1000.0
+    except (AttributeError, TypeError, ValueError, KeyError, ArithmeticError):
+        return None
+
+
+def _placement(ent):
+    """배치의 4x4 행렬(프로젝트 단위). 배치가 없거나 깨져(방향 벡터가 비었다 등) 계산할 수 없으면 None."""
+    import ifcopenshell.util.placement as up
+    place = getattr(ent, "ObjectPlacement", None)
+    if place is None:
+        return None
+    try:
+        return up.get_local_placement(place)
+    except (AttributeError, TypeError, ValueError, IndexError, ArithmeticError, RecursionError):
+        return None
+
+
 def _storey_z(model, ent) -> float | None:
     """층의 절대 고도(mm): 배치 행렬의 z(프로젝트 단위) x 단위 배율. 배치가 없으면 Elevation 속성."""
-    import ifcopenshell.util.placement as up
-    import ifcopenshell.util.unit as uu
-    scale = uu.calculate_unit_scale(model.f) * 1000.0
-    if getattr(ent, "ObjectPlacement", None) is not None:
-        return round(float(up.get_local_placement(ent.ObjectPlacement)[2][3]) * scale, ROUND)
+    scale = _unit_mm(model)
+    if scale is None:
+        return None
+    m = _placement(ent)
+    if m is not None:
+        return round(float(m[2][3]) * scale, ROUND)
     if getattr(ent, "Elevation", None) is not None:
         return round(float(ent.Elevation) * scale, ROUND)
     return None
@@ -237,12 +260,10 @@ def _type_of(ent):
 
 def _opening_frame(model, ent):
     """(원점 (x, y) mm, 국소 x 축 (x, y), 국소 y 축 (x, y)) 또는 None(배치 없음·수직이 아님)."""
-    import ifcopenshell.util.placement as up
-    import ifcopenshell.util.unit as uu
-    if getattr(ent, "ObjectPlacement", None) is None:
+    scale = _unit_mm(model)
+    m = None if scale is None else _placement(ent)
+    if m is None:
         return None
-    m = up.get_local_placement(ent.ObjectPlacement)
-    scale = uu.calculate_unit_scale(model.f) * 1000.0
     xa = [float(m[i][0]) for i in range(3)]
     ya = [float(m[i][1]) for i in range(3)]
     if abs(xa[2]) > 1e-6 or abs(ya[2]) > 1e-6:
@@ -259,11 +280,11 @@ def _opening_frame(model, ent):
 
 
 def _overall_width(model, ent) -> float | None:
-    import ifcopenshell.util.unit as uu
     w = getattr(ent, "OverallWidth", None)
-    if not isinstance(w, (int, float)) or w <= 0:
+    scale = _unit_mm(model)
+    if scale is None or not isinstance(w, (int, float)) or w <= 0:
         return None
-    return round(float(w) * uu.calculate_unit_scale(model.f) * 1000.0, ROUND)
+    return round(float(w) * scale, ROUND)
 
 
 def _opening_value(model, ent):
@@ -336,6 +357,9 @@ def load(model, row, eid, foreign_ids=None):
         val = ("spatial",)   # 대지·건물·공간·구역: 선으로 그리는 요소가 아니다(생략으로 세지 않는다)
     else:
         cat = category(ent)
+        if cat is not None and _unit_mm(model) is None:
+            memo[eid] = ("nounit",)   # 단위를 읽을 수 없으면 형상의 크기를 알 수 없다: 그리지 않고 생략으로 센다
+            return memo[eid]
         if cat is None:   # 개구부·돌출(형상 특징: 호스트 형상에 이미 반영됨)·가상 요소·IfcElement 가 아닌 제품: 그리지 않는 종류
             val = ("skip",) if ent.is_a("IfcFeatureElement") or ent.is_a("IfcVirtualElement") else None
         else:

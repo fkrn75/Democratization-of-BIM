@@ -4472,7 +4472,7 @@ def element_get(ctx, a: ElementGet):
             out["derived"].update({"sloped": True, "slope_pct": CSS._view(r["params"])["slope_pct"], "angle_deg": CSS._view(r["params"])["angle_deg"]})
         if r["params"].get("use") == "roof":   # 지붕 슬래브만 더해진다(일반 슬래브의 응답은 그대로)
             out["derived"].update({"roof": True, "drains": len(r["params"].get("drains", ()))})
-        if r["params"].get("use") == "pad":   # 건물 패드(W2 서른다섯 번째 PR)만 더해진다: 호스트 대지·절토·성토·순 체적(㎥). 호스트 대지가 없으면 체적은 None
+        if r["params"].get("use") == "pad" and r["origin"] == "authored":   # 건물 패드(W2 서른다섯 번째 PR)만(분리된 패드는 평면을 모른다) 더해진다: 호스트 대지·절토·성토·순 체적(㎥). 호스트 대지가 없으면 체적은 None
             from dobim_core import commands_pad as CPD
             rp = CPD._report(ctx.g, a.id)
             out["derived"].update({"pad": True, "site": rp["site"], "cut_m3": rp["cut_m3"], "fill_m3": rp["fill_m3"], "net_m3": rp["net_m3"]})
@@ -5294,8 +5294,18 @@ class ViewExport(A):
     coords: Literal["internal", "shared"] = Field("internal", description="DXF 만: shared 면 좌표를 공유 좌표(coords.set 의 동·북 이동·진북 회전)로 옮겨 쓴다. 기본 internal 은 내부 좌표(이전과 같다). $INSUNITS 는 그대로")
 
 
+def _warn_rejected(ctx) -> None:
+    """외래 요소를 결함 때문에 그리지 않았으면 그 이유를 알린다(W2 백열 번째 PR). 정상 파일에는 경고가 없다."""
+    nounit, huge = ctx.g.q(D.foreign_rejected)
+    if nounit:
+        ctx.warn(f"IFC 의 단위 지정이 깨져 외래 요소 {nounit}개의 크기를 알 수 없다: 도면에 그리지 않는다. 만든 도구에서 다시 내보내세요")
+    if huge:
+        ctx.warn(f"외래 요소 {huge}개는 형상의 크기가 비정상이라(치수·단위가 잘못된 값) 도면에 그리지 않는다. IFC 의 치수와 단위를 확인하세요")
+
 def _warn_omitted(ctx, omitted: dict) -> None:
     """도면이 그리지 못한 외래 요소·분리된 벽이 있으면 조용히 넘기지 않고 알린다(S2 × S3)."""
+    if omitted["foreign"]:
+        _warn_rejected(ctx)
     if omitted["foreign"] or omitted["detached"]:
         ctx.warn(f"이 뷰는 외래 요소 {omitted['foreign']}개와 분리된 벽 {omitted['detached']}개를 그리지 않았다"
                  "(외래는 IFC 형상이 없거나 그리지 않는 종류(공간·개구부 등)이고, 분리된 벽의 의도 값은 낡았다)")

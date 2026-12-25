@@ -268,10 +268,13 @@ def _quad(p0, p1, half, ext):
     return [(ax + nx, ay + ny), (bx + nx, by + ny), (bx - nx, by - ny), (ax - nx, ay - ny)]
 
 
+DASH_MAX = 100_000   # 선 하나를 나누는 마디 수 상한(용지 위 수백 m 의 선)
+
+
 def _dashes(x0, y0, x1, y1, on, off):
     """선분을 (마디, 간격) 길이대로 나눈 조각들(좌표 단위 그대로)."""
     ln = hypot(x1 - x0, y1 - y0)
-    if ln < 1e-9 or on <= 0:
+    if ln < 1e-9 or on <= 0 or not ln <= (on + off) * DASH_MAX:   # 비정상 좌표의 선(마디가 수십만 개·무한대)은 실선으로
         return [((x0, y0), (x1, y1))]
     out, t = [], 0.0
     ux, uy = (x1 - x0) / ln, (y1 - y0) / ln
