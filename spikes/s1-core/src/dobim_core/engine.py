@@ -613,8 +613,9 @@ class Engine:
         return cls(p, actor, create=True, guid=guid, **kw)
 
     @classmethod
-    def create_imported(cls, path, data: bytes, plan, actor="py", guid=None, **kw) -> "Engine":
-        """외래 IFC(data)를 기반으로 새 프로젝트를 만든다. plan 은 foreign.plan_import 의 분류 결과다."""
+    def create_imported(cls, path, data: bytes | list, plan, actor="py", guid=None, **kw) -> "Engine":
+        """외래 IFC(data)를 기반으로 새 프로젝트를 만든다. plan 은 foreign.plan_import 의 분류 결과다.
+        data 를 [바이트] 목록으로 주면 넘겨받는 것으로 본다: 프로젝트에 적은 뒤 바이트와 plan 의 rows·rels 를 비운다(부른 쪽은 필요한 값을 먼저 셀 것)."""
         p = Path(path)
         if p.exists():
             raise DobimError("FILE_EXISTS", f"이미 있는 파일이다: {p.name}", path="/path")
@@ -634,13 +635,16 @@ class Engine:
             eng.timing.pop("fmesh", None)
         return eng
 
-    def _seed_import(self, data: bytes, plan) -> None:
+    def _seed_import(self, data, plan) -> None:
         """생성 트랜잭션 안에서 외래 기반 원본과 분류 결과를 적는다. 가져온 상태는 프로젝트의 시작 상태(rev 0)다.
         element/relation 테이블에 풀어 두는 것과 함께, 같은 상태를 로그 seq 0 항목(GENESIS_OP)으로도 적는다: 병합은 로그만 접어 상태를
         알기 때문에(S8) 시작 상태가 로그에 없으면 가져온 프로젝트의 요소가 "출처 없는 속성"으로 보여 병합할 수 없었다.
         seq 0 항목은 리비전에 세지 않고 되돌리기 스택에도 들어가지 않는다. 같은 파일을 가져온 복사본끼리는 이 항목이 같아 공통 조상이 된다.
         element.projection_hash 는 가져오는 순간의 클로저 해시이고 이후 바뀌지 않는다(변조 판정은 가져오는 순간에만 한다)."""
         c = self.conn
+        hand_over = isinstance(data, list)   # 원본 바이트와 계획의 행을 넘겨받는다(create_imported): 다 적으면 놓아, 곧 여는 IFC 와 겹쳐 메모리를 쥐지 않는다
+        if hand_over:
+            data = data.pop()
         c.execute("INSERT INTO meta VALUES ('closure_format', ?)", (CLOSURE_FORMAT,))
         if not plan.index_ok:   # 번호를 두 번 쓴 원본 등: 색인만 남은 역참조가 있어 validate 가 빠른 길을 쓰지 않는다
             c.execute("INSERT INTO meta VALUES ('base_index', 'stale')")
@@ -658,6 +662,9 @@ class Engine:
         # 저작 요소의 가져올 때 투영 명세 해시: 명세가 그대로면 첫 투영에서 들어온 엔티티를 그대로 둔다(스타일 등 외래 부속 보존)
         c.executemany("INSERT INTO import_spec (id, spec_hash) VALUES (?,?)",
                       [(r["id"], r["spec_hash"]) for r in plan.rows if r.get("spec_hash")])
+        if hand_over:
+            plan.rows.clear()
+            plan.rels.clear()
 
     def _create_schema(self, guid, seed=None):
         c = self.conn

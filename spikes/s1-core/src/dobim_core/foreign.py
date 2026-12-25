@@ -1300,12 +1300,14 @@ def _void_signatures(cl: Closure, e, rows: dict) -> list:
     for key, h in hosts:
         for r in getattr(h, "HasOpenings", None) or ():
             op = r.RelatedOpeningElement
-            if not op.HasFillings:
+            if op is None:   # 대상이 빈 뚫기 관계(깨진 파일)
+                out.append(json.dumps([key, None, None]))
+            elif not op.HasFillings:
                 out.append(json.dumps([key, cl.val(op.Representation), cl.place(op.ObjectPlacement)], sort_keys=True))
     return sorted(out)
 
 
-def plan_import(data: bytes, strict: frozenset = frozenset(), check_voids: bool = True) -> ImportPlan:
+def plan_import(data: bytes, strict: frozenset = frozenset(), check_voids: bool = True, on_open=None) -> ImportPlan:
     """strict = 벽 높이 밖 개구부를 받지 않을 벽 id(되살려 보니 형상이 의도와 달랐던 벽: 이전처럼 외래로 둔다).
     check_voids = 채우는 요소가 없는 개구부(모양 개구부·독립 개구·리빌 등)의 형상·배치를 의도의 투영과 대조한다. 클로저 해시에는 넣지 않는다:
     해시 형식을 올리면 이미 만든 프로젝트를 열 때 다시 판정해 저작 요소가 조용히 동결될 수 있어, 가져올 때만 본다(다시 판정하는 길은 끈다)."""
@@ -1321,6 +1323,8 @@ def plan_import(data: bytes, strict: frozenset = frozenset(), check_voids: bool 
     if schema != "IFC4":
         raise DobimError("UNSUPPORTED_SCHEMA", f"IFC4 만 가져올 수 있다(이 파일: {schema})", path="/source",
                          hint="IFC2x3·IFC4X3 은 S2 범위 밖이다: IFC4 로 다시 내보내세요")
+    if on_open is not None:   # 가져오기 커맨드의 깨진 파일 훑기(ifc_integrity.scan): 따로 한 번 더 읽지 않게 여기서 연 파일을 넘긴다
+        on_open(f)
     plan = ImportPlan(schema=schema)
     from dobim_core import validate_fast as VF
     plan.index_ok = VF.index_consistent(f)
@@ -1352,7 +1356,11 @@ def plan_import(data: bytes, strict: frozenset = frozenset(), check_voids: bool 
     cls_of: dict[str, str] = {}   # 패밀리 후보 GlobalId -> 파일 안의 실제 IFC 클래스(레시피의 클래스와 일치하는지 검사한다)
     for p in [*prods, *types]:
         is_type = p.is_a("IfcTypeObject")
-        pset = ue.get_pset(p, INTENT_PSET, should_inherit=False)
+        try:
+            pset = ue.get_pset(p, INTENT_PSET, should_inherit=False)
+        except (AttributeError, TypeError, RuntimeError):   # 속성 관계가 깨진 요소(정의가 비었거나 다른 객체를 가리킨다): 그 요소만 외래로 둔다
+            plan.warnings.append(f"{p.GlobalId}: 속성셋 관계가 깨져 DoBIM_Intent 를 읽을 수 없어 외래로 둔다")
+            continue
         text = pset.get("Intent") if pset else None
         if not isinstance(text, str):
             continue
@@ -1565,7 +1573,8 @@ def plan_import(data: bytes, strict: frozenset = frozenset(), check_voids: bool 
 
     # 벽 클로저는 채우는 요소가 없는 개구부(모양 개구부)의 형상을 보지 않는다(개수만 본다). 되살리는 벽은 그 개구부의 형상·배치까지 의도의 투영과 같아야 믿는다
     def cuts(cl, e) -> list:
-        return sorted(json.dumps(cl.shape(r.RelatedOpeningElement), sort_keys=True) for r in e.HasOpenings or () if not r.RelatedOpeningElement.HasFillings)
+        return sorted("null" if r.RelatedOpeningElement is None else json.dumps(cl.shape(r.RelatedOpeningElement), sort_keys=True)
+                      for r in e.HasOpenings or () if r.RelatedOpeningElement is None or not r.RelatedOpeningElement.HasFillings)
 
     untrusted = {g for g in restored if g in rows and (rows[g]["origin"] != "authored" or g not in projected
                                                        or cuts(want, scratch.ents[g]) != cuts(have, f.by_guid(g)))}
@@ -1579,7 +1588,7 @@ def plan_import(data: bytes, strict: frozenset = frozenset(), check_voids: bool 
     for g, r in rows.items():
         if r["origin"] == "authored" and r["kind"] in ("door", "finst"):
             for rel in f.get_inverse(f.by_guid(g)):
-                if rel.is_a("IfcRelFillsElement") and rel.RelatedBuildingElement == f.by_guid(g):
+                if rel.is_a("IfcRelFillsElement") and rel.RelatedBuildingElement == f.by_guid(g) and rel.RelatingOpeningElement is not None:
                     owned.add(rel.RelatingOpeningElement.GlobalId)
         elif r["origin"] == "authored" and r["kind"] in ("slab", "stair", "roof", "wall", "curtwall", "railing", "solid"):   # 천장판 개구(W2 열네 번째 PR), 난간 부재(W2 열세 번째 PR), 커튼월의 멀리언·패널(W2 ARC-22), 벽의 모양 개구부(18단계), 저작 슬래브의 구멍·파라펫·꺾인 계단의 단 묶음·층참·지붕의 경사면도 그 요소의 클로저에 속한다
             owned.update(p.GlobalId for p in scratch.parts.get(g, {}).values())

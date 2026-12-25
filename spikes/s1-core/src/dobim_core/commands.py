@@ -7031,6 +7031,8 @@ def ifc_import(env, a: IfcImport):
             f0 = open_ifc_bytes(data)
         except Exception as ex:
             raise DobimError("IMPORT_INVALID", f"IFC 를 읽을 수 없다({type(ex).__name__})", path="/source") from None
+        from dobim_core import ifc_integrity as II
+        gated = II.gate(f0, data)
         try:
             data, converted = X3.to_ifc4(f0)
         except Exception as ex:   # 올리는 도중 예상하지 못한 실패: 가져오기를 구조화 오류로 거절한다
@@ -7044,21 +7046,34 @@ def ifc_import(env, a: IfcImport):
         except Exception as ex:
             raise DobimError("IMPORT_INVALID", f"IFC 를 읽을 수 없다({type(ex).__name__})", path="/source") from None
         if f0.schema == "IFC2X3":
-            f4, conv_warn = X2.to_ifc4(f0)
-            data, converted, src_schema = f4.to_string().encode("utf-8"), conv_warn, "IFC2X3"
+            from dobim_core import ifc_integrity as II
+            gated = II.gate(f0, data)   # 올리는 코드도 참조를 따라 내려간다
+            with II.refusing(lambda: gated):
+                f4, conv_warn = X2.to_ifc4(f0)
+                data, converted, src_schema = f4.to_string().encode("utf-8"), conv_warn, "IFC2X3"
     n_bytes = len(data)
-    data = GI.prepare_import(data)   # DoBIM_IdMap 이 있으면 GlobalId 를 원래 id 로, 옛 'SweptSolid' 난간 표현은 'AdvancedSweptSolid' 로(그 밖에는 그대로)
-    plan = plan_import(data)
+    from dobim_core import ifc_integrity as II
+
+    def scanned():   # GlobalId 되돌리기가 실패했을 때만 따로 연다
+        from dobim_core.ifc_model import open_ifc_bytes
+        return II.scan(open_ifc_bytes(data))
+
+    with II.refusing(scanned):
+        data = GI.prepare_import(data)   # DoBIM_IdMap 이 있으면 GlobalId 를 원래 id 로, 옛 'SweptSolid' 난간 표현은 'AdvancedSweptSolid' 로(그 밖에는 그대로)
+    # 깨진 파일 가리기(ifc_integrity): 올리거나 낮춘 파일은 위에서 원본을 이미 확인했다
+    plan = plan_import(data, on_open=None if converted is not None else (lambda f: II.gate(f, data)))
     gc.collect()   # 분류가 남긴 순환 쓰레기(원본·임시 모델)를 여기서 거둔다. 남으면 프로젝트를 만드는 동안(수집기를 끈다) 최대 메모리에 더해지는지가 우연에 맡겨진다
     if converted is not None:
         head = ("IFC2x3 파일을 IFC4 로 올려 가져왔다(외래 기반은 올린 IFC4)" if src_schema == "IFC2X3" else
                 f"{src_schema} 파일을 IFC4 로 낮춰 가져왔다(외래 기반은 낮춘 IFC4: IFC4 에 없는 IFC4X3 전용 개체는 건너뛴다)")
         plan.warnings[:0] = [head] + converted
-    eng = Engine.create_imported(dst, data, plan, env.actor, guid=a.guid)
+    counts = plan.counts()   # 아래 호출이 계획의 행을 비운다
+    handed = [data]
+    del data   # 원본 바이트의 참조는 넘기는 목록 하나만 남긴다
+    eng = Engine.create_imported(dst, handed, plan, env.actor, guid=a.guid)
     try:
         georef, gwarn = _adopt_georef_on_import(eng, a.georef_conversion) if a.adopt_georef else (None, [])   # 옵션을 켰을 때만(끄면 응답·프로젝트가 이전과 같다)
         phases, pwarn = _adopt_phases_on_import(eng, a.phase_pset, a.phase_order) if a.adopt_phases else (None, [])   # 같다(W2 일흔일곱 번째 PR)
-        counts = plan.counts()
         shown = [{"id": d["id"], "reasons": d["reasons"][:4]} for d in plan.detached[:20]]
         warns = [*plan.warnings, *gwarn, *pwarn]
         out = {"path": dst.name, "rev": eng.rev, "project_uuid": eng.project_guid_uuid, "schema": src_schema if converted is not None else plan.schema, "bytes": n_bytes,

@@ -534,7 +534,8 @@ def check_opening_host(f, **_):
         for rel in getattr(e, "FillsVoids", []) or []:
             op = rel.RelatingOpeningElement
             for v in getattr(op, "VoidsElements", []) or []:
-                if v.RelatingBuildingElement.is_a("IfcWall") or v.RelatingBuildingElement.is_a("IfcCurtainWall"):
+                h = v.RelatingBuildingElement
+                if h is not None and (h.is_a("IfcWall") or h.is_a("IfcCurtainWall")):
                     host = v.RelatingBuildingElement
         if host is None:
             bad.append(_ex(e, "벽을 뚫은 개구부에 끼워져 있지 않음"))
