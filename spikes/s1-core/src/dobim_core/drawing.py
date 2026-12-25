@@ -6752,6 +6752,7 @@ F_TOL = 1.0       # 가림 깊이 허용(mm): 같은 면에 놓인 모서리가 
 F_BIN = 2000.0    # 가림 면·절단 영역 색인의 칸 폭(mm, a·b 두 방향)
 F_FINITE = 1.0e300       # 이 밖의 좌표(무한대·nan 포함)는 계산할 수 없다
 F_HUGE = 100_000.0       # 외래 요소의 가장 긴 변이 이보다 크면(100m) 가림 칸 수를 세어 본다(mm)
+F_SPAN_MAX = 5.0e6       # 외래 요소의 가장 긴 변의 상한(5km). 넘으면 가림 판정이 선분마다 수만 칸을 훑어 도면이 끝나지 않는다
 F_CELLS_MAX = 1_000_000  # 요소 하나가 차지할 수 있는 가림 칸 수(2km x 2km 삼각형 하나). 넘으면 그리지 않고 알린다
 F_PROBE = frozenset((1, 2, 4, 8, 16, 32, 64, 128, 256, 512))   # 가려진 구간이 이만큼 모일 때마다 선분 전체가 덮였는지 본다(값과 무관, 속도만)
 
@@ -6789,6 +6790,8 @@ def _f_oversize(verts, tris, bb) -> bool:
         return True
     if size <= F_HUGE:
         return False
+    if size > F_SPAN_MAX:
+        return True
     cells = 0.0
     for t in tris:
         d = [(max(verts[i][k] for i in t) - min(verts[i][k] for i in t)) / F_BIN + 1.0 for k in range(3)]

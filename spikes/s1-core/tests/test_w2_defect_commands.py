@@ -70,7 +70,7 @@ def test_huge_dimension_is_omitted_with_reason(tmp_path, clean):
     assert any("크기가 비정상" in x for x in r.get("warnings", [])), r.get("warnings")
 
 
-@pytest.mark.parametrize("size,over", [(50_000.0, False), (1_500_000.0, False), (1.0e9, True), (float("inf"), True)])
+@pytest.mark.parametrize("size,over", [(50_000.0, False), (1_500_000.0, False), (6.0e6, True), (1.0e9, True), (float("inf"), True)])
 def test_oversize_limit(size, over):
     verts = ((0.0, 0.0, 0.0), (size, 0.0, 0.0), (size, size, 0.0))
     assert D._f_oversize(verts, ((0, 1, 2),), (0.0, 0.0, 0.0, size, size, 0.0)) is over
