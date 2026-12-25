@@ -7063,7 +7063,8 @@ def ifc_import(env, a: IfcImport):
         except OSError:
             return None
         return again if hashlib.sha256(again).hexdigest() == want else None
-    # 결함이 있어 확인 자식을 거치는 파일은 자식이 가져온 것을 그대로 쓴다(ifc_integrity: handover). 결함이 없는 파일에는 쓰이지 않는다
+    # 결함이 있어 확인 자식을 거치는 IFC4 파일은 자식이 가져온 것을 그대로 쓴다(ifc_integrity: handover). 결함이 없는 파일에는 쓰이지 않는다.
+    # 올리거나 낮추는 파일(2x3·4x3)은 넘겨받지 않는다: 변환은 참조를 따라 재귀해 결함에 따라 결과가 호출 깊이에 달려, 자식의 것과 다를 수 있다
     handover = {"args": {**a.model_dump(mode="json", by_alias=True, exclude={"source", "path"}, exclude_unset=True), "actor": env.actor},
                 "source": lambda: reread(None)}
     converted = None
@@ -7080,9 +7081,7 @@ def ifc_import(env, a: IfcImport):
         except Exception as ex:
             raise DobimError("IMPORT_INVALID", f"IFC 를 읽을 수 없다({type(ex).__name__})", path="/source") from None
         from dobim_core import ifc_integrity as II
-        gated = II.gate(f0, data, handover)
-        if "project" in handover:
-            return _take_import(dst, handover)
+        gated = II.gate(f0, data)
         try:
             data, converted = X3.to_ifc4(f0)
         except Exception as ex:   # 올리는 도중 예상하지 못한 실패: 가져오기를 구조화 오류로 거절한다
@@ -7097,9 +7096,7 @@ def ifc_import(env, a: IfcImport):
             raise DobimError("IMPORT_INVALID", f"IFC 를 읽을 수 없다({type(ex).__name__})", path="/source") from None
         if f0.schema == "IFC2X3":
             from dobim_core import ifc_integrity as II
-            gated = II.gate(f0, data, handover)   # 올리는 코드도 참조를 따라 내려간다
-            if "project" in handover:
-                return _take_import(dst, handover)
+            gated = II.gate(f0, data)   # 올리는 코드도 참조를 따라 내려간다
             with II.refusing(lambda: gated):
                 f4, conv_warn = X2.to_ifc4(f0)
                 data, converted, src_schema = f4.to_string().encode("utf-8"), conv_warn, "IFC2X3"

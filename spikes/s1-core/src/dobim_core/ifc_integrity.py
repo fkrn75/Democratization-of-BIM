@@ -227,6 +227,8 @@ def proof(source: bytes, s: Scan) -> None:
     s.handover = {"args": 가져오기 인자, "source": 원본 바이트를 내는 함수(바뀌었으면 None)}: 자식은 source 대신 그 원본을 가져오고, 통과하면
     가져온 프로젝트 파일 바이트("project")와 응답("result")을 여기에 담는다(온전할 때만)."""
     handover = s.handover
+    if handover is not None and (s.cycle or s.loop):   # 참조가 도는 파일은 따라가는 코드의 결과가 호출 깊이에 달릴 수 있다: 부모가 직접 가져온다
+        handover = None
     if handover is not None:
         original = handover["source"]()   # 가져오기 앞 단계(GlobalId 되돌리기)가 바꾸기 전의 바이트: 자식이 같은 단계를 거친다
         if original is None:   # 그 사이 파일이 바뀌었다: 확인만 하고 넘겨받지 않는다

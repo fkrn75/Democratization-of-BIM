@@ -11,7 +11,7 @@ import pytest
 
 from dobim_core import ifc_integrity as II
 from dobim_core.engine import Engine
-from test_w2_defect_undo import imported, run
+from test_w2_defect_undo import edit, imported, ok, run
 from test_w2_import_robust import clean  # noqa: F401  (픽스처)
 
 
@@ -70,3 +70,38 @@ def test_결함_파일을_이미_있는_경로로_가져오면_거절하고_덮�
     r = w.run("ifc.import", {"source": "s.ifc", "path": "p.dobim"}, project=None)
     assert not r["ok"] and r["error"]["code"] == "FILE_EXISTS"
     assert (w.ws / "p.dobim").read_bytes() == before
+
+
+def parent_imports(monkeypatch) -> list:
+    """부모 프로세스가 직접 프로젝트를 만든 횟수(자식은 따로 도는 프로세스라 세지 않는다)."""
+    calls: list = []
+    real = Engine.create_imported.__func__
+    monkeypatch.setattr(Engine, "create_imported", classmethod(lambda c, *a, **k: (calls.append(1), real(c, *a, **k))[1]))
+    return calls
+
+
+def test_올려서_가져오는_2x3_파일은_결함이_있어도_부모가_가져온다(tmp_path, clean, monkeypatch):
+    """변환은 참조를 따라 재귀해 결과가 호출 깊이에 달릴 수 있다: 자식의 것을 넘겨받지 않는다."""
+    src = imported(tmp_path, clean)
+    ok(src.destructive("ifc.export", {"path": "a3.ifc", "schema": "IFC2X3"}))
+    text = defective((src.ws / "a3.ifc").read_text(encoding="utf-8"))
+    calls = parent_imports(monkeypatch)
+    other = tmp_path / "x3"
+    other.mkdir()
+    imported(other, text)
+    assert calls == [1]
+
+
+def test_참조가_도는_파일은_부모가_가져온다(tmp_path, clean, monkeypatch):
+    """참조가 도는 파일은 대부분 확인에서 거절된다. 통과하는 것은 자식의 것을 넘겨받지 않는다(훑기 결과에 순환을 적어 흉내 낸다)."""
+    real = II.scan
+
+    def cyclic(f):
+        s = real(f)
+        s.cycle = "#1 IfcMaterial -> #1"
+        return s
+
+    monkeypatch.setattr(II, "scan", cyclic)
+    calls = parent_imports(monkeypatch)
+    imported(tmp_path, defective(clean))
+    assert calls == [1]
