@@ -1307,6 +1307,10 @@ def _void_signatures(cl: Closure, e, rows: dict) -> list:
     return sorted(out)
 
 
+# 의도가 밝힌 kind 가 IFC 클래스가 정하는 종류를 바꾸는 값들(plan_import 의 판정과 같아야 한다)
+_CLAIMABLE = ("ftype", "finst", "solid", "stackwall", "beamsys", "truss", "foundation", "spacesep", "beam")
+
+
 def plan_import(data: bytes, strict: frozenset = frozenset(), check_voids: bool = True, on_open=None) -> ImportPlan:
     """strict = 벽 높이 밖 개구부를 받지 않을 벽 id(되살려 보니 형상이 의도와 달랐던 벽: 이전처럼 외래로 둔다).
     check_voids = 채우는 요소가 없는 개구부(모양 개구부·독립 개구·리빌 등)의 형상·배치를 의도의 투영과 대조한다. 클로저 해시에는 넣지 않는다:
@@ -1364,7 +1368,7 @@ def plan_import(data: bytes, strict: frozenset = frozenset(), check_voids: bool 
         text = pset.get("Intent") if pset else None
         if not isinstance(text, str):
             continue
-        claimed = FR.claimed_kind(text)
+        claimed = FR.claimed_kind(text) if FR.may_claim(text, _CLAIMABLE) else None   # 아래에서 종류를 바꾸는 값만 읽는다
         kind = claimed if claimed in ("ftype", "finst") else KIND_OF.get(p.is_a())
         if claimed == "solid":   # 일반 솔리드는 클래스가 범주마다 다르다: 의도가 밝힌 종류를 따르고, 클래스는 아래에서 범주와 맞춰 본다
             kind = "solid"

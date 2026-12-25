@@ -6750,6 +6750,10 @@ def forget_views(g, vids) -> int:
 FOREIGN_CUT_CLS = {"heavy": "cut", "medium": "symbol", "light": "proj"}
 F_TOL = 1.0       # 가림 깊이 허용(mm): 같은 면에 놓인 모서리가 자기 면에 가려지지 않게
 F_BIN = 2000.0    # 가림 면·절단 영역 색인의 칸 폭(mm, a·b 두 방향)
+F_FINITE = 1.0e300       # 이 밖의 좌표(무한대·nan 포함)는 계산할 수 없다
+F_HUGE = 100_000.0       # 외래 요소의 가장 긴 변이 이보다 크면(100m) 가림 칸 수를 세어 본다(mm)
+F_SPAN_MAX = 5.0e6       # 외래 요소의 가장 긴 변의 상한(5km). 넘으면 가림 판정이 선분마다 수만 칸을 훑어 도면이 끝나지 않는다
+F_CELLS_MAX = 1_000_000  # 요소 하나가 차지할 수 있는 가림 칸 수(2km x 2km 삼각형 하나). 넘으면 그리지 않고 알린다
 F_PROBE = frozenset((1, 2, 4, 8, 16, 32, 64, 128, 256, 512))   # 가려진 구간이 이만큼 모일 때마다 선분 전체가 덮였는지 본다(값과 무관, 속도만)
 
 
@@ -6770,9 +6774,45 @@ def foreign_info(g, e):
     if fg is None or fg[0] != "mesh":
         return None
     _, cat, verts, tris = fg
+    bb = SO.mesh_bbox(verts)
+    if _f_oversize(verts, tris, bb):
+        return None
     faces = tuple((t,) for t in tris)
     edges, nrm = SO.feature_edges_tris(verts, tris)   # = SO.feature_edges(verts, faces): 삼각형 전용으로 빠르게(값이 같다)
-    return (cat, verts, faces, edges, nrm, SO.mesh_bbox(verts))
+    return (cat, verts, faces, edges, nrm, bb)
+
+
+def _f_oversize(verts, tris, bb) -> bool:
+    """그릴 수 없는 크기인가: 좌표가 유한하지 않거나, 가림 색인(F_BIN 칸)에 넣을 칸 수가 F_CELLS_MAX 를 넘는 요소(잘못된 치수·단위).
+    색인을 그대로 만들면 도면 한 장이 메모리를 다 쓰거나 끝나지 않는다. 경계 상자의 가장 긴 변이 F_HUGE 이하면 삼각형을 보지 않는다(정상 모델)."""
+    size = max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2])
+    if not all(-F_FINITE < c < F_FINITE for c in bb):   # nan·무한대는 거짓
+        return True
+    if size <= F_HUGE:
+        return False
+    if size > F_SPAN_MAX:
+        return True
+    cells = 0.0
+    for t in tris:
+        d = [(max(verts[i][k] for i in t) - min(verts[i][k] for i in t)) / F_BIN + 1.0 for k in range(3)]
+        cells += max(d[0] * d[1], d[0] * d[2], d[1] * d[2])
+        if cells > F_CELLS_MAX:
+            return True
+    return False
+
+
+def foreign_rejected(g) -> tuple:
+    """(단위를 읽을 수 없어, 크기가 비정상이어서) 그리지 않는 외래 요소 수. 생략이 있을 때 이유를 알리는 데 쓴다."""
+    nounit = huge = 0
+    for e in g.q(_raw_foreign):
+        fg = Q.fgeom(g, e)
+        if fg is None:
+            continue
+        if fg[0] == "nounit":
+            nounit += 1
+        elif fg[0] == "mesh" and g.q(foreign_info, e) is None:
+            huge += 1
+    return nounit, huge
 
 
 def all_foreign(g):

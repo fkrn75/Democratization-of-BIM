@@ -18,35 +18,35 @@
 from __future__ import annotations
 
 import contextlib
+import faulthandler
 import gc
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import ifcopenshell
 import ifcopenshell.ifcopenshell_wrapper as W
 
+from dobim_core import proofguard
 from dobim_core.errors import DobimError
+from dobim_core.ifc_refs import ANGLE_MAX, RefClass as _Class
 
 SHOWN = 6   # 결함·순환 설명에 싣는 항목 수
 PROOF_ENV = "DOBIM_IMPORT_PROOF"   # 확인용 자식 프로세스 표시: 자식은 다시 자식을 띄우지 않는다
 PROOF_MIN_S = 180                  # 자식이 이 시간(초)과 파일 크기 비례분 중 큰 쪽을 넘기면 끝나지 않는 파일로 본다
 PROOF_BYTES_PER_S = 20_000
 CHILD_ARG = "--import-proof"       # 동결본 진입점(s7-packaging/freeze)이 확인 자식을 가르는 첫 인자. PROOF_ENV 가 있을 때만 듣는 내부 신호다
+LIMIT_ENV = "DOBIM_IMPORT_PROOF_LIMIT"   # 확인 자식이 스스로 끝나는 시각(초): 부모가 먼저 끝나도 남아 돌지 않는다
+ORPHAN_GRACE_S = 60.0              # 부모의 제한보다 이만큼 늦게 스스로 끝난다
+PROOF_MEMORY_MIN = 4 << 30         # 확인 자식의 메모리(커밋) 상한: 최소값과 원본 크기 비례분 중 큰 값
+PROOF_MEMORY_PER_BYTE = 100
+STALE_PROOF_S = 86_400.0           # 부모가 죽어 남은 확인 폴더를 지우는 나이
 STARTED = "started"                # 자식이 확인을 시작했다는 표시 파일: 없으면 파일 탓이 아니다
-
-# 정상 내보내기가 비워 두는 필수 속성 (클래스, 속성). 그 클래스와 하위 클래스의 **빈 값**만 결함으로 세지 않는다(다른 종류를 가리키면 센다).
-# 근거(Revit 의 IFC 내보내기가 이렇게 쓰고, 읽는 쪽이 빈 값을 견딘다. baseline.md 168.3):
-EMPTY_OK = (
-    ("IfcCurveBoundedPlane", "InnerBoundaries"),           # ifcopenshell 의 작성기(api.geometry.add_representation)도 바깥 경계만 쓴다. 코어는 읽지 않는다
-    ("IfcRelSpaceBoundary", "RelatedBuildingElement"),     # 코어는 공간 경계를 읽지 않는다. remove_boundary 는 ConnectionGeometry·OwnerHistory 만 읽는다
-    ("IfcSpace", "CompositionType"),                       # IFC2x3 필수·IFC4 선택. 코어는 읽지 않고 2x3 -> 4 이전기는 빈 값에 기본값을 넣는다
-    ("IfcSpace", "InteriorOrExteriorSpace"),               # 위와 같다
-)
-
 
 @dataclass
 class Scan:
@@ -73,50 +73,6 @@ class Scan:
         self.count += 1
         if len(self.defects) < SHOWN:
             self.defects.append(text)
-
-
-def _entity_names(ty, out: set) -> None:
-    """속성 형(묶음·선택·형 선언 포함)이 받을 수 있는 엔티티 선언 이름을 out 에 모은다."""
-    while isinstance(ty, W.aggregation_type):
-        ty = ty.type_of_element()
-    if isinstance(ty, W.named_type):
-        ty = ty.declared_type()
-    if not isinstance(ty, W.declaration):
-        return
-    if ty.as_entity():
-        out.add(ty.name())
-    elif ty.as_select_type():
-        for x in ty.as_select_type().select_list():
-            _entity_names(x, out)
-    elif ty.as_type_declaration():
-        _entity_names(ty.as_type_declaration().declared_type(), out)
-
-
-class _Class:
-    """한 엔티티 클래스의 훑을 속성과 상위 클래스 이름."""
-
-    def __init__(self, schema, name: str):
-        e = schema.declaration_by_name(name).as_entity()
-        self.name = e.name()
-        chain, x = [], e
-        while x is not None:
-            chain.append(x.name())
-            x = x.supertype()
-        self.chain = frozenset(chain)
-        self.rooted = "IfcRoot" in self.chain
-        self.folded = "IfcProduct" in self.chain or "IfcTypeObject" in self.chain
-        derived = e.derived()
-        self.attrs: list[tuple] = []   # (자리, 이름, 선택 속성인가, 받는 엔티티 이름들(값 속성이면 빈 집합), 목록의 최소 개수, 겹치면 안 되는 객체 목록인가)
-        for i, a in enumerate(e.all_attributes()):
-            if derived[i] or a.name() in ("OwnerHistory", "GlobalId"):
-                continue
-            names: set = set()
-            ty = a.type_of_attribute()
-            _entity_names(ty, names)
-            low = ty.bound1() if isinstance(ty, W.aggregation_type) else 0
-            unique = bool(names) and isinstance(ty, W.aggregation_type) and ty.type_of_aggregation_string() == "set"
-            optional = a.optional() or any(c in self.chain and a.name() == n for c, n in EMPTY_OK)
-            self.attrs.append((i, a.name(), optional, frozenset(names), low, unique))
 
 
 def _cyclic_pairs(classes: dict) -> set:
@@ -148,22 +104,22 @@ def _walk(f, classes: dict, keep: set | None, out: Scan) -> tuple[dict, bool]:
         attrs, rooted = info.attrs, info.rooted
         if not attrs and not rooted:
             continue
+        # 객체 번호(inst.id()·x.id())는 SWIG 호출이라 5만 요소에서 수백만 번이면 몇 초다. 결함을 적거나 참조를 담을 때만 묻는다
         for inst in f.by_type(c, include_subtypes=False):
-            me = inst.id()
             get = inst.get_argument
             if rooted and not isinstance(get(0), str):
-                out.bad(f"#{me} {info.name}.GlobalId 가 글이 아니다")
+                out.bad(f"#{inst.id()} {info.name}.GlobalId 가 글이 아니다")
             for i, name, optional, names, low, unique in attrs:
                 v = get(i)
                 if v is None:
                     if not optional:
-                        out.bad(f"#{me} {info.name}.{name} 이 비어 있다")
+                        out.bad(f"#{inst.id()} {info.name}.{name} 이 비어 있다")
                     continue
                 if type(v) is tuple:
                     if len(v) < low:
-                        out.bad(f"#{me} {info.name}.{name} 목록이 {low}개보다 적다")
+                        out.bad(f"#{inst.id()} {info.name}.{name} 목록이 {low}개보다 적다")
                     if unique and len(v) > 1 and len({x.id() if type(x) is entity and x.id() else k for k, x in enumerate(v, 1 << 62)}) < len(v):
-                        out.bad(f"#{me} {info.name}.{name} 에 같은 객체가 두 번 있다")
+                        out.bad(f"#{inst.id()} {info.name}.{name} 에 같은 객체가 두 번 있다")
                     if not names and v and type(v[0]) is not tuple and entity not in map(type, v):   # 좌표처럼 값만 든 목록
                         continue
                     items = v
@@ -176,21 +132,32 @@ def _walk(f, classes: dict, keep: set | None, out: Scan) -> tuple[dict, bool]:
                 for x in items:
                     if not isinstance(x, entity):
                         if names:
-                            out.bad(f"#{me} {info.name}.{name} 이 객체 참조가 아니다")
+                            out.bad(f"#{inst.id()} {info.name}.{name} 이 객체 참조가 아니다")
                             wrong = True
-                        continue
-                    n = x.id()
-                    if not n:   # 번호 없는 값 래퍼(IfcLabel 등)
                         continue
                     t = x.is_a()
                     tc, ti = by_name.get(t, (None, None))
                     if ti is None or names.isdisjoint(ti.chain):
+                        n = x.id()
+                        if not n:   # 번호 없는 값 래퍼(IfcLabel 등)
+                            continue
+                        me = inst.id()
                         out.bad(f"#{me} {info.name}.{name} 이 {t} (#{n})를 가리킨다")
                         wrong = True
                         graph.setdefault(me, []).append(n)   # 잘못 든 참조는 무엇이 따라갈지 알 수 없어 제품·타입이어도 담는다
                     elif not ti.folded and (keep is None or (c, tc) in keep):
-                        graph.setdefault(me, []).append(n)
+                        n = x.id()
+                        if n:
+                            graph.setdefault(inst.id(), []).append(n)
     return graph, wrong
+
+
+def _bad_angles(f, out: Scan) -> None:
+    """한 바퀴를 크게 넘는 회전 돌출 각은 형상 커널이 끝나지 않는다(1e200). 결함으로 세어 확인 프로세스를 거치게 한다(끝까지 가면 받는다)."""
+    for x in f.by_type("IfcRevolvedAreaSolid"):
+        a = x.get_argument(x.get_argument_index("Angle"))
+        if isinstance(a, float) and not abs(a) <= ANGLE_MAX:
+            out.bad(f"#{x.id()} {x.is_a()}.Angle 이 범위를 벗어났다")
 
 
 def _find_cycle(graph: dict) -> list | None:
@@ -250,23 +217,41 @@ def proof(source: bytes, s: Scan) -> None:
     env = dict(os.environ, **{PROOF_ENV: "1", "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "PYTHONIOENCODING": "utf-8"})
     if getattr(sys, "frozen", False):
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"   # 같은 실행 파일을 따로 도는 프로세스로 띄운다
-    with tempfile.TemporaryDirectory(prefix="dobim-proof-", ignore_cleanup_errors=True) as d:
+    limit = max(PROOF_MIN_S, len(source) / PROOF_BYTES_PER_S)
+    env[LIMIT_ENV] = str(limit + ORPHAN_GRACE_S)
+    memory = max(PROOF_MEMORY_MIN, len(source) * PROOF_MEMORY_PER_BYTE)
+    _sweep_stale()
+    with tempfile.TemporaryDirectory(prefix="dobim-proof-", ignore_cleanup_errors=True) as d, proofguard.Guard(memory) as guard:
+        env.update(guard.env())
         (Path(d) / "s.ifc").write_bytes(source)
         started = Path(d) / STARTED
         try:
             r = subprocess.run(_child_command(d), env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                               timeout=max(PROOF_MIN_S, len(source) / PROOF_BYTES_PER_S))
+                               timeout=limit)
         except subprocess.TimeoutExpired as ex:
             if not started.exists():
                 _cannot_start("시간 안에 시작하지 않음", s, ex)
             _refuse(f"처리가 끝나지 않는다. {s.why()}", ex)
         except OSError as ex:
             _cannot_start(type(ex).__name__, s, ex)
+        if guard.over_memory():   # 상한에 걸린 뒤 0 으로 끝났어도 받지 않는다: 이 프로세스에는 그 상한이 없다
+            _refuse(f"처리에 메모리가 너무 많이 든다({memory >> 30}GiB 초과). {s.why()}")
         code = f"종료 {r.returncode & 0xffffffff:#x}"
         if not started.exists():
             _cannot_start(code, s)
     if r.returncode:
         _refuse(f"처리할 수 없다({code}). {s.why()}")
+
+
+def _sweep_stale() -> None:
+    """부모가 강제로 끝나 지우지 못한 확인 폴더를 다음 확인 때 지운다(하루 지난 것만: 지금 도는 확인은 건드리지 않는다)."""
+    old = time.time() - STALE_PROOF_S
+    for d in Path(tempfile.gettempdir()).glob("dobim-proof-*"):
+        try:
+            if d.is_dir() and d.stat().st_mtime < old:
+                shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
 
 
 # 깨진 값을 만났을 때 코어·ifcopenshell 이 내는 예외. 이 밖의 것(메모리 부족·입출력 등)은 파일 탓으로 돌리지 않는다
@@ -303,7 +288,7 @@ def _decomposition(f) -> dict:
 def scan(f) -> Scan:
     """파일 f 의 참조를 훑는다. 읽기만 하고 새 엔티티를 만들지 않는다(엔티티 생성 순번이 해시에 새는 것을 막는다)."""
     schema = W.schema_by_name(f.schema_identifier)
-    classes = {t.upper(): _Class(schema, t) for t in f.types()}
+    classes = {t.upper(): _Class(schema, t) for t in sorted(f.types())}   # 정렬: 거절 문구의 결함 순서가 실행마다 같게
     out = Scan()
     collecting = gc.isenabled()
     gc.disable()   # 잠깐 만드는 튜플·래퍼가 많아 순환 수집기가 돌면 시간만 든다
@@ -312,6 +297,7 @@ def scan(f) -> Scan:
         if wrong:
             out = Scan()
             graph, _ = _walk(f, classes, None, out)
+        _bad_angles(f, out)
     finally:
         if collecting:
             gc.enable()
@@ -327,9 +313,20 @@ def _describe(f, cyc: list | None) -> str | None:
     return shown + (f" -> ... ({len(cyc)}개)" if len(cyc) > SHOWN else f" -> #{cyc[0]}")
 
 
+def _watchdog() -> None:
+    """LIMIT_ENV 초 뒤에 이 프로세스를 끝낸다. 부모(CLI·MCP 서버)가 강제로 끝나면 제한 시간을 재는 쪽이 없어 자식이 형상 커널 안에서
+    끝없이 돌 수 있다. faulthandler 의 감시 스레드는 인터프리터 잠금을 기다리지 않아 C++ 안에서 멈춰 있어도 끝낸다."""
+    try:
+        faulthandler.dump_traceback_later(float(os.environ[LIMIT_ENV]), exit=True)
+    except (KeyError, ValueError, OSError, RuntimeError, AttributeError):   # 표시가 없거나 표준 오류가 없는 실행 형태
+        pass
+
+
 def _proof_main(folder: str) -> int:
     """자식 프로세스: folder/s.ifc 를 가져와 검증·해시·내보내기까지 한다. 내부 오류가 있으면 1, 정상 거절(구조화 오류)은 0(부모가 같은 거절을 낸다)."""
     from dobim_core import dispatch
+    proofguard.enter()
+    _watchdog()
     (Path(folder) / STARTED).touch()
     env = dispatch.Env(Path(folder), "proof")
     try:

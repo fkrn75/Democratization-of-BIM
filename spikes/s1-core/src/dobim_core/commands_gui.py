@@ -21,7 +21,7 @@ from dobim_core import fixture as F
 from dobim_core import limits
 from dobim_core import scene as SC
 from dobim_core import viewvg as VG
-from dobim_core.commands import A, Id, _dec_cursor, _enc_cursor, _fit, _page, command
+from dobim_core.commands import A, Id, _dec_cursor, _enc_cursor, _fit, _page, _warn_rejected, command
 
 VNum = Annotated[float, Field(allow_inf_nan=False, ge=-1.0e9, le=1.0e9)]
 VPt = Annotated[list[VNum], Field(min_length=2, max_length=2, description="[x,y] 뷰 좌표 mm(평면 x,y / 단면·입면 s,z)")]
@@ -113,6 +113,8 @@ def view_scene(ctx, a: ViewScene):
     D_omit = g.q(D.view_omitted, a.id)
     if D_omit["foreign"] or D_omit["detached"]:
         head["omitted"] = D_omit
+    if D_omit["foreign"]:
+        _warn_rejected(ctx)
     items, cut = _fit(window, base=head, cursor_of=lambda i: _enc_cursor(start + i + 1))
     nxt = _enc_cursor(start + len(items)) if start + len(items) < len(rows) else None
     return {**head, "items": items, "page": _page(nxt, len(rows), cut)}

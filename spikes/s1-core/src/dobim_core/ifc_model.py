@@ -266,6 +266,14 @@ class _RelBulk:
         self.pend = []
 
 
+_SET_TEXT = re.compile(r"\{('[^'{}]*'(?:, '[^'{}]*')+)\}")   # 문장 속 글 집합({'a', 'b'}): typeof 규칙 위반 문구
+
+
+def _steady(message: str) -> str:
+    """검증기 문장에서 실행마다 달라지는 것을 없앤다: 객체의 메모리 주소, 글 집합을 적는 순서(프로세스마다 다른 해시 씨앗)."""
+    message = re.sub(r" object at 0x[0-9A-Fa-f]+", "", message)
+    return _SET_TEXT.sub(lambda m: "{" + ", ".join(sorted(m[1].split(", "))) + "}", message)
+
 INTENT_PSET = "DoBIM_Intent"   # 투영이 소유하는 예약 속성셋. 정본(의도 저장소)에서 매번 다시 쓴다
 _SKIP = object()   # 일괄 읽기(psets_bulk)에서 get_psets 가 건너뛰는 정의(수량 집합·예약 속성셋)의 표지
 IFC_CLASS = FIXED_IFC_CLASS   # 코어가 직접 정하는 종류의 IFC 클래스(정본은 kinds.py). 패밀리·외래 요소는 행의 ifc_class 를 쓴다
@@ -582,6 +590,7 @@ class Closure:
         self.f = f
         self.infra = infra
         self.val, _ = make_norm(f)
+        self._info = _info_fn(f)   # get_info(recursive=False) 와 같은 항목·값을 내는 C++ 경로(확인해 다르면 예전 경로)
         self._owners: dict[int, list] = {}   # 배치 번호 -> 그 배치를 쓰는 제품들(닫힌 파일 전용: 같은 층 배치를 N개 요소가 공유하면 요소마다 훑는 것이 이차 시간이다)
 
     def ref(self, x):
@@ -608,14 +617,14 @@ class Closure:
         return out
 
     def shape(self, e, skip=("GlobalId", "OwnerHistory", "ObjectPlacement")):
-        info = e.get_info(include_identifier=False, recursive=False)
+        info = self._info(e)
         t = info.pop("type")
         return {"t": t, "attrs": {k: self.val(v) for k, v in info.items() if k not in skip}, "placement": self.place(e.ObjectPlacement)}
 
     def type_of_entity(self, e) -> dict:
         """패밀리 타입(IfcTypeObject)의 클로저: 이름·속성·표현 지도(형상)만 본다. 타입에 붙은 속성셋(HasPropertySets)은 IFC 가 정본이라 뺀다
         (DoBIM_Intent 도 속성셋이다). 타입은 배치가 없다."""
-        info = e.get_info(include_identifier=False, recursive=False)
+        info = self._info(e)
         t = info.pop("type")
         return {"t": t, "attrs": {k: self.val(v) for k, v in info.items() if k not in ("GlobalId", "OwnerHistory", "HasPropertySets")}}
 
@@ -648,11 +657,11 @@ class Closure:
                     v["shape"] = self.shape(op)
                 voids.append(v)
         if voids:
-            out["voids"] = sorted(voids, key=lambda x: json.dumps(x, sort_keys=True))
+            out["voids"] = sorted(voids, key=_ENCODE_SORTED)
         if e.is_a("IfcStair") or e.is_a("IfcRoof") or e.is_a("IfcSlab") or e.is_a("IfcCurtainWall"):   # 커튼월의 멀리언·패널(W2 ARC-22)도   # 꺾인 계단의 부속(단 묶음·층참)·지붕의 경사면·슬래브의 파라펫은 그 요소가 소유한다
             kids = [self.shape(k) for r in inv if r.is_a("IfcRelAggregates") and r.RelatingObject == e for k in r.RelatedObjects]
             if kids:
-                out["parts"] = sorted(kids, key=lambda x: json.dumps(x, sort_keys=True))
+                out["parts"] = sorted(kids, key=_ENCODE_SORTED)
         fills = [r for r in inv if r.is_a("IfcRelFillsElement") and r.RelatedBuildingElement == e]
         if fills:
             ops = []
@@ -664,12 +673,12 @@ class Closure:
                 d = self.shape(op)
                 d["voids"] = sorted(self.ref(v.RelatingBuildingElement) for v in self.f.get_inverse(op) if v.is_a("IfcRelVoidsElement"))
                 ops.append(d)
-            out["opening"] = sorted(ops, key=lambda x: json.dumps(x, sort_keys=True))
+            out["opening"] = sorted(ops, key=_ENCODE_SORTED)
         return out
 
     def digest(self, e, typed: bool = False) -> tuple[str, dict]:
         c = self.of(e, typed)
-        blob = json.dumps(c, sort_keys=True, separators=(",", ":"))
+        blob = _ENCODE_COMPACT(c)
         return hashlib.sha256(blob.encode("utf-8")).hexdigest(), c
 
 
@@ -1795,6 +1804,14 @@ class IfcModel:
         w = PsetWriter(self)
         return w if w.ok else None
 
+    def _add_pset(self, e, name: str):
+        """api.pset.add_pset. 정의가 빈 속성 관계(깨진 파일: IfcRelDefinesByProperties.RelatingPropertyDefinition 이 비었다)는 먼저 지운다:
+        API 가 같은 이름을 찾으며 빈 정의의 Name 을 읽다가 죽는다. 그 관계는 아무 정보도 담지 않는다."""
+        for r in list(getattr(e, "IsDefinedBy", None) or ()):
+            if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition is None:
+                self.f.remove(r)
+        return api_pset.add_pset(self.f, product=e, name=name)
+
     def set_prop(self, eid: str, pset: str, prop: str, value, measure: str | None = None) -> None:
         """속성 하나를 쓴다. 실패하면 원래 값으로 복원하고 예외를 다시 던진다(삭제 뒤 실패해도 속성이 사라지지 않는다).
         복원마저 실패하면 삼키지 않고 self.tainted 에 남긴다(엔진이 로그에서 투영을 다시 만든다).
@@ -1810,7 +1827,7 @@ class IfcModel:
         if cur is None:
             if value is None:
                 return
-            ps = api_pset.add_pset(f, product=e, name=pset)
+            ps = self._add_pset(e, pset)
             old = None
         else:
             ps = f.by_id(cur["id"])
@@ -3587,7 +3604,7 @@ class IfcModel:
         for n, props in ue.get_psets(part, psets_only=True, should_inherit=False).items():
             api_pset.remove_pset(f, product=part, pset=f.by_id(props["id"]))
         for n, props in want:
-            ps = api_pset.add_pset(f, product=part, name=n)
+            ps = self._add_pset(part, n)
             api_pset.edit_pset(f, pset=ps, properties=dict(props))
 
     def _mirror_material(self, eid: str) -> None:
@@ -4434,7 +4451,7 @@ class IfcModel:
                 return d
         if not create:
             return None
-        ps = api_pset.add_pset(f, product=proj, name=DEFS_PSET)
+        ps = self._add_pset(proj, DEFS_PSET)
         ps.GlobalId = derived_guid(self.project_guid, "defs:pset")   # 무작위 GlobalId 면 같은 프로젝트를 세션마다 내보낼 때 ifcdiff 가 바뀐 것으로 센다
         for r in f.get_inverse(ps):
             if r.is_a("IfcRelDefinesByProperties"):
@@ -4551,7 +4568,7 @@ class IfcModel:
             return {"errors": 1, "warnings": 0, "samples": [f"검증기 예외: {ex!r}"]}
         errs = [s for s in lg.statements if s["level"] in ("error", "critical")]
         warns = [s for s in lg.statements if s["level"] == "warning"]
-        samples = [re.sub(r" object at 0x[0-9A-Fa-f]+", "", s["message"])[:200] for s in errs[:8]]   # 메모리 주소는 실행마다 달라 같은 파일의 응답이 달라진다
+        samples = [_steady(s["message"])[:200] for s in errs[:8]]   # 메모리 주소는 실행마다 달라 같은 파일의 응답이 달라진다
         return {"errors": len(errs), "warnings": len(warns), "samples": samples}
 
     def write(self, path: str) -> None:

@@ -12,6 +12,7 @@
 합성 데이터만 쓴다."""
 import hashlib
 import json
+import os
 import random
 import sys
 from math import degrees, hypot
@@ -749,7 +750,8 @@ def test_6_원본이_링크_뒤_바뀌면_그리지_않고_알린다_reload_가_
     rid = link(vb, text=rich())["id"]
     old = params(vb, rid)["sha256"]
     new = rich().replace("6000", "7000")
-    put(vb, "a.dxf", new)
+    at = (vb.path.parent / "a.dxf").stat().st_mtime_ns + 1_000_000_000
+    os.utime(put(vb, "a.dxf", new), ns=(at, at))   # 읽기 캐시는 (수정 시각, 크기)로 가른다: 크기가 같고 같은 시각 눈금 안에 덮어쓰면 옛 내용이 나온다
     s2 = reopen(vb)
     try:
         assert items(s2, rid) == [] and s2.eng.g.q(DR.cad_state, rid)[0] == "stale"
