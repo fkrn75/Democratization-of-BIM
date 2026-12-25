@@ -2,10 +2,16 @@
 """W2 백열 번째 PR(baseline.md 169절): 결함이 있거나 값이 이상한 채 받아들여진 IFC 로도 다른 명령이 내부 오류·프로세스 죽음·멈춤으로 끝나지 않는다.
 
 합성 좌표만 쓴다. 깨진 파일은 저작 모델을 내보낸 글의 한 인수를 바꿔 만든다(test_w2_import_robust 와 같은 방식)."""
+import os
+import subprocess
+import sys
+import time
+
 import ifcopenshell
 import pytest
 
 from dobim_core import drawing as D, fixture as F, foreign as FG, ifc_integrity as II, ifc_model as M
+from dobim_core.errors import DobimError
 from dobim_core.family import restore as FR
 from dobim_core.ifc_refs import Soundness
 from test_w2_import_robust import WALL, S, clean, edit, first, ok  # noqa: F401  (clean 은 픽스처)
@@ -131,3 +137,69 @@ def test_absurd_radius_is_not_passed_to_kernel(radius, sound):
     """반지름이 말이 안 되게 큰 원 단면은 커널의 분할이 끝나지 않는다: 형상 계산에 넘기지 않는다."""
     f = ifcopenshell.file(schema="IFC4")
     assert Soundness(f).ok(f.create_entity("IfcCircleProfileDef", ProfileType="AREA", Radius=radius)) is sound
+
+
+def test_orphaned_proof_child_ends_itself():
+    """부모가 먼저 끝난 확인 자식은 제한 시간이 지나면 스스로 끝난다(인터프리터 잠금을 쥔 C 반복 중에도)."""
+    code = "import itertools\nfrom dobim_core import ifc_integrity as II\nII._watchdog()\nsum(itertools.repeat(1, 10**13))"
+    env = dict(os.environ, **{II.LIMIT_ENV: "2", "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)})
+    r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, timeout=60)
+    assert r.returncode != 0
+
+
+_CHILD = """import itertools, os, sys
+from pathlib import Path
+from dobim_core import ifc_integrity as II, proofguard
+proofguard.enter()
+II._watchdog()
+(Path(sys.argv[1]) / II.STARTED).touch()
+"""
+
+
+def proof_env() -> dict:
+    return dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+
+
+def process_ended(pid: int, seconds: float) -> bool:
+    import ctypes
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x00100000, False, pid)   # SYNCHRONIZE
+    if not h:
+        return True
+    try:
+        return k.WaitForSingleObject(h, int(seconds * 1000)) == 0
+    finally:
+        k.CloseHandle(h)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="작업 개체는 Windows")
+def test_killed_parent_takes_the_proof_child_with_it(tmp_path):
+    """가져오기 도중 부모를 강제로 끝내면, 인터프리터 잠금을 쥔 채 도는 확인 자식도 몇 초 안에 사라진다."""
+    mark = tmp_path / "child.pid"
+    child = _CHILD + f"Path({str(mark)!r}).write_text(str(os.getpid()))\nsum(itertools.repeat(1, 10**13))\n"
+    parent = ("import sys\nfrom dobim_core import ifc_integrity as II\n"
+              f"II._child_command = lambda folder: [sys.executable, '-c', {child!r}, folder]\n"
+              "II.proof(b'x', II.Scan(defects=['d']))\n")
+    p = subprocess.Popen([sys.executable, "-c", parent], env=proof_env())
+    try:
+        end = time.time() + 60
+        while not (mark.exists() and mark.read_text()):
+            assert p.poll() is None and time.time() < end, "확인 자식이 뜨지 않았다"
+            time.sleep(0.05)
+        pid = int(mark.read_text())
+        assert not process_ended(pid, 0.5)
+    finally:
+        p.kill()
+        p.wait()
+    assert process_ended(pid, 10)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="작업 개체는 Windows")
+def test_proof_child_over_memory_limit_is_refused(monkeypatch):
+    """상한을 넘는 할당은 실패하고, 자식이 그것을 삼키고 0 으로 끝나도 거절한다."""
+    child = _CHILD + "try:\n    big = bytearray(2 << 30)\nexcept MemoryError:\n    sys.exit(0)\nsys.exit(0)\n"
+    monkeypatch.setattr(II, "PROOF_MEMORY_MIN", 1 << 30)
+    monkeypatch.setattr(II, "_child_command", lambda folder: [sys.executable, "-c", child, folder])
+    with pytest.raises(DobimError) as e:
+        II.proof(b"x", II.Scan(defects=["d"]))
+    assert e.value.code == "IMPORT_INVALID" and "메모리" in e.value.message, e.value.message

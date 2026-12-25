@@ -18,17 +18,21 @@
 from __future__ import annotations
 
 import contextlib
+import faulthandler
 import gc
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import ifcopenshell
 import ifcopenshell.ifcopenshell_wrapper as W
 
+from dobim_core import proofguard
 from dobim_core.errors import DobimError
 from dobim_core.ifc_refs import ANGLE_MAX, RefClass as _Class
 
@@ -37,6 +41,11 @@ PROOF_ENV = "DOBIM_IMPORT_PROOF"   # 확인용 자식 프로세스 표시: 자�
 PROOF_MIN_S = 180                  # 자식이 이 시간(초)과 파일 크기 비례분 중 큰 쪽을 넘기면 끝나지 않는 파일로 본다
 PROOF_BYTES_PER_S = 20_000
 CHILD_ARG = "--import-proof"       # 동결본 진입점(s7-packaging/freeze)이 확인 자식을 가르는 첫 인자. PROOF_ENV 가 있을 때만 듣는 내부 신호다
+LIMIT_ENV = "DOBIM_IMPORT_PROOF_LIMIT"   # 확인 자식이 스스로 끝나는 시각(초): 부모가 먼저 끝나도 남아 돌지 않는다
+ORPHAN_GRACE_S = 60.0              # 부모의 제한보다 이만큼 늦게 스스로 끝난다
+PROOF_MEMORY_MIN = 4 << 30         # 확인 자식의 메모리(커밋) 상한: 최소값과 원본 크기 비례분 중 큰 값
+PROOF_MEMORY_PER_BYTE = 100
+STALE_PROOF_S = 86_400.0           # 부모가 죽어 남은 확인 폴더를 지우는 나이
 STARTED = "started"                # 자식이 확인을 시작했다는 표시 파일: 없으면 파일 탓이 아니다
 
 @dataclass
@@ -148,6 +157,14 @@ def _bad_angles(f, out: Scan) -> None:
             out.bad(f"#{x.id()} {x.is_a()}.Angle 이 범위를 벗어났다")
 
 
+def _bad_angles(f, out: Scan) -> None:
+    """한 바퀴를 크게 넘는 회전 돌출 각은 형상 커널이 끝나지 않는다(1e200). 결함으로 세어 확인 프로세스를 거치게 한다(끝까지 가면 받는다)."""
+    for x in f.by_type("IfcRevolvedAreaSolid"):
+        a = x.get_argument(x.get_argument_index("Angle"))
+        if isinstance(a, float) and not abs(a) <= ANGLE_MAX:
+            out.bad(f"#{x.id()} {x.is_a()}.Angle 이 범위를 벗어났다")
+
+
 def _find_cycle(graph: dict) -> list | None:
     """반복(재귀 아닌) 깊이 우선 탐색. 고리가 있으면 그 번호들을 낸다."""
     done: set = set()
@@ -205,23 +222,41 @@ def proof(source: bytes, s: Scan) -> None:
     env = dict(os.environ, **{PROOF_ENV: "1", "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "PYTHONIOENCODING": "utf-8"})
     if getattr(sys, "frozen", False):
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"   # 같은 실행 파일을 따로 도는 프로세스로 띄운다
-    with tempfile.TemporaryDirectory(prefix="dobim-proof-", ignore_cleanup_errors=True) as d:
+    limit = max(PROOF_MIN_S, len(source) / PROOF_BYTES_PER_S)
+    env[LIMIT_ENV] = str(limit + ORPHAN_GRACE_S)
+    memory = max(PROOF_MEMORY_MIN, len(source) * PROOF_MEMORY_PER_BYTE)
+    _sweep_stale()
+    with tempfile.TemporaryDirectory(prefix="dobim-proof-", ignore_cleanup_errors=True) as d, proofguard.Guard(memory) as guard:
+        env.update(guard.env())
         (Path(d) / "s.ifc").write_bytes(source)
         started = Path(d) / STARTED
         try:
             r = subprocess.run(_child_command(d), env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                               timeout=max(PROOF_MIN_S, len(source) / PROOF_BYTES_PER_S))
+                               timeout=limit)
         except subprocess.TimeoutExpired as ex:
             if not started.exists():
                 _cannot_start("시간 안에 시작하지 않음", s, ex)
             _refuse(f"처리가 끝나지 않는다. {s.why()}", ex)
         except OSError as ex:
             _cannot_start(type(ex).__name__, s, ex)
+        if guard.over_memory():   # 상한에 걸린 뒤 0 으로 끝났어도 받지 않는다: 이 프로세스에는 그 상한이 없다
+            _refuse(f"처리에 메모리가 너무 많이 든다({memory >> 30}GiB 초과). {s.why()}")
         code = f"종료 {r.returncode & 0xffffffff:#x}"
         if not started.exists():
             _cannot_start(code, s)
     if r.returncode:
         _refuse(f"처리할 수 없다({code}). {s.why()}")
+
+
+def _sweep_stale() -> None:
+    """부모가 강제로 끝나 지우지 못한 확인 폴더를 다음 확인 때 지운다(하루 지난 것만: 지금 도는 확인은 건드리지 않는다)."""
+    old = time.time() - STALE_PROOF_S
+    for d in Path(tempfile.gettempdir()).glob("dobim-proof-*"):
+        try:
+            if d.is_dir() and d.stat().st_mtime < old:
+                shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
 
 
 # 깨진 값을 만났을 때 코어·ifcopenshell 이 내는 예외. 이 밖의 것(메모리 부족·입출력 등)은 파일 탓으로 돌리지 않는다
@@ -283,9 +318,20 @@ def _describe(f, cyc: list | None) -> str | None:
     return shown + (f" -> ... ({len(cyc)}개)" if len(cyc) > SHOWN else f" -> #{cyc[0]}")
 
 
+def _watchdog() -> None:
+    """LIMIT_ENV 초 뒤에 이 프로세스를 끝낸다. 부모(CLI·MCP 서버)가 강제로 끝나면 제한 시간을 재는 쪽이 없어 자식이 형상 커널 안에서
+    끝없이 돌 수 있다. faulthandler 의 감시 스레드는 인터프리터 잠금을 기다리지 않아 C++ 안에서 멈춰 있어도 끝낸다."""
+    try:
+        faulthandler.dump_traceback_later(float(os.environ[LIMIT_ENV]), exit=True)
+    except (KeyError, ValueError, OSError, RuntimeError, AttributeError):   # 표시가 없거나 표준 오류가 없는 실행 형태
+        pass
+
+
 def _proof_main(folder: str) -> int:
     """자식 프로세스: folder/s.ifc 를 가져와 검증·해시·내보내기까지 한다. 내부 오류가 있으면 1, 정상 거절(구조화 오류)은 0(부모가 같은 거절을 낸다)."""
     from dobim_core import dispatch
+    proofguard.enter()
+    _watchdog()
     (Path(folder) / STARTED).touch()
     env = dispatch.Env(Path(folder), "proof")
     try:
