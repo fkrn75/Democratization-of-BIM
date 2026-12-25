@@ -2,7 +2,10 @@
 """W2 백아홉 번째 PR(baseline.md 168절): 깨진 IFC 가져오기는 INTERNAL 로 끝나거나 프로세스를 죽이지 않는다.
 
 합성 좌표만 쓴다. 깨진 파일은 저작 모델을 내보낸 글의 한 인수를 바꿔 만든다."""
+import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -124,15 +127,30 @@ def test_self_reference_is_refused(tmp_path, clean, cls, index, value):
     load(tmp_path, edit(clean, num, index, value.format(n=num)))
 
 
-def test_element_decomposition_loop_is_refused_without_proof(tmp_path, clean, monkeypatch):
-    """요소끼리의 분해 고리는 끝나지 않으므로 확인 프로세스 없이 바로 거절한다."""
-    monkeypatch.setattr(II, "proof", lambda *a: pytest.fail("proof"))
+def looped(clean: str) -> str:
+    """벽 두 개가 서로를 분해 부분으로 갖는 파일."""
     a, b = first(clean, "IFCWALL", 0), first(clean, "IFCWALL", 1)
     text = clean.replace("ENDSEC;\nEND-ISO", f"#900001=IFCRELAGGREGATES('0000000000000000000001',$,$,$,#{a},(#{b}));\n"
                          f"#900002=IFCRELAGGREGATES('0000000000000000000002',$,$,$,#{b},(#{a}));\nENDSEC;\nEND-ISO")
     assert "#900002=" in text
-    r, _ = load(tmp_path, text)
-    assert not r["ok"] and r["error"]["code"] == "IMPORT_INVALID" and "분해" in r["error"]["message"], r
+    return text
+
+
+def test_element_decomposition_loop_goes_through_the_proof(tmp_path, clean, monkeypatch):
+    """분해 고리는 끝나지 않는 것도 끝까지 가는 것도 있어 확인 프로세스가 가린다(끝까지 가는 파일은 main 처럼 받는다)."""
+    seen, real = [], II.proof
+    monkeypatch.setattr(II, "proof", lambda source, s: (seen.append(s.loop), real(source, s))[1])
+    r, _ = load(tmp_path, looped(clean))
+    ok(r)
+    assert seen and seen[0], seen
+
+
+def test_proof_that_never_ends_is_refused(tmp_path, clean, monkeypatch):
+    """확인이 시작하고 끝나지 않으면 고리를 이유로 거절한다."""
+    monkeypatch.setattr(II, "PROOF_MIN_S", 20)
+    monkeypatch.setattr(II, "_child_command", lambda folder: [sys.executable, "-c", "import sys,time,pathlib; pathlib.Path(sys.argv[1],'started').touch(); time.sleep(600)", folder])
+    r, _ = load(tmp_path, looped(clean))
+    assert not r["ok"] and r["error"]["code"] == "IMPORT_INVALID" and "끝나지 않는다" in r["error"]["message"] and "분해" in r["error"]["message"], r
 
 
 def test_wrong_value_in_number_is_refused(tmp_path, clean):
@@ -197,3 +215,103 @@ def test_opening_name_that_is_not_text_is_still_accepted(tmp_path, clean, value)
     assert bad != clean
     r, _ = load(tmp_path, bad)
     ok(r)
+
+
+FREEZE = ROOT.parent / "s7-packaging" / "freeze"
+
+
+def as_frozen(monkeypatch, entry: str) -> list:
+    """동결본 흉내: sys.frozen 을 켜고, 확인 자식의 실행 파일(dobim.exe·dobim-mcp.exe) 자리에 그 진입점 스크립트를 둔다. 부른 명령을 돌려준다."""
+    calls, real = [], subprocess.run
+
+    def run(cmd, **kw):
+        calls.append(cmd[1:])
+        return real([sys.executable, str(FREEZE / entry), *cmd[1:]], **kw)
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(II.subprocess, "run", run)
+    return calls
+
+
+@pytest.mark.parametrize("entry", ["entry_dobim.py", "entry_mcp.py"])
+def test_frozen_entry_runs_the_proof_child(tmp_path, clean, monkeypatch, entry):
+    """배포본에는 -m 이 없다: 두 진입점이 확인 자식을 돌려 무해한 결함 파일은 받고 죽이는 파일은 거절한다."""
+    calls = as_frozen(monkeypatch, entry)
+    num = first(clean, "IFCOPENINGELEMENT")
+    r, _ = load(tmp_path / "harmless", edit(clean, num, 7, f"#{num}"))
+    ok(r)
+    r, _ = load(tmp_path / "bad", edit(clean, first(clean, "IFCSITE"), 9, f"#{first(clean, 'IFCDIRECTION')}"))
+    assert not r["ok"] and r["error"]["code"] == "IMPORT_INVALID" and "처리할 수 없다" in r["error"]["message"], r
+    assert len(calls) == 2 and all(c[0] == II.CHILD_ARG for c in calls), calls
+
+
+@pytest.mark.parametrize("command", [["-c", "import sys; sys.exit(2)"], None])
+def test_proof_that_cannot_start_does_not_blame_the_file(tmp_path, clean, monkeypatch, command):
+    """자식이 시작도 못 하면(진입점이 인자를 거절함·실행 파일이 없음) 파일이 깨졌다고 말하지 않고, 확인 없이 받지도 않는다."""
+    exe = [sys.executable, *command] if command else [str(tmp_path / "none.exe")]
+    monkeypatch.setattr(II, "_child_command", lambda folder: exe)
+    num = first(clean, "IFCOPENINGELEMENT")
+    r, _ = load(tmp_path, edit(clean, num, 7, f"#{num}"))
+    assert not r["ok"] and r["error"]["code"] == "IO_ERROR", r
+    assert "띄우지 못해" in r["error"]["message"] and "깨졌" not in r["error"]["message"] + r["error"]["hint"], r
+
+
+def test_entry_without_the_internal_signal_is_the_ordinary_cli(tmp_path):
+    """표시 환경 변수가 없으면 진입점의 그 인자는 그냥 모르는 인자다(공개 인자가 아니다)."""
+    env = {k: v for k, v in os.environ.items() if k != II.PROOF_ENV}
+    env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
+    p = subprocess.run([sys.executable, str(FREEZE / "entry_dobim.py"), II.CHILD_ARG, str(tmp_path)], env=env, capture_output=True, timeout=120)
+    assert p.returncode == 2 and not (tmp_path / II.STARTED).exists(), p
+
+
+def test_packaging_spec_carries_the_module():
+    spec = (FREEZE / "dobim.spec").read_text(encoding="utf-8")
+    assert 'hidden += collect_submodules("dobim_core")' in spec
+    assert Path(II.__file__).parent.name == "dobim_core"
+
+
+def revit_like(clean: str, value: str) -> str:
+    """Revit 이 쓰는 모양의 객체를 더한다: 안쪽 경계가 빈 곡면, 요소가 빈 공간 경계(기본·1단계·2단계). value = 그 두 자리의 값."""
+    f = ifcopenshell.file.from_string(clean)
+    space = f.create_entity("IfcSpace", GlobalId="0000000000000000000009", CompositionType="ELEMENT")
+    f.create_entity("IfcRelAggregates", GlobalId="000000000000000000000A", RelatingObject=f.by_type("IfcBuildingStorey")[0], RelatedObjects=[space])
+    text = f.to_string()
+    top = max(int(n) for n in re.findall(r"^#(\d+)=", text, re.M))
+    sp, a = space.id(), top + 1
+    more = [f"#{a}=IFCCARTESIANPOINT((0.,0.,0.));", f"#{a+1}=IFCAXIS2PLACEMENT3D(#{a},$,$);", f"#{a+2}=IFCPLANE(#{a+1});",
+            f"#{a+3}=IFCCARTESIANPOINT((0.,0.));", f"#{a+4}=IFCCARTESIANPOINT((1000.,0.));", f"#{a+5}=IFCCARTESIANPOINT((0.,1000.));",
+            f"#{a+6}=IFCPOLYLINE((#{a+3},#{a+4},#{a+5},#{a+3}));", f"#{a+7}=IFCCURVEBOUNDEDPLANE(#{a+2},#{a+6},{value});",
+            f"#{a+8}=IFCCONNECTIONSURFACEGEOMETRY(#{a+7},$);",
+            f"#{a+9}=IFCRELSPACEBOUNDARY('000000000000000000000B',$,$,$,#{sp},{value},#{a+8},.PHYSICAL.,.EXTERNAL.);",
+            f"#{a+10}=IFCRELSPACEBOUNDARY1STLEVEL('000000000000000000000C',$,$,$,#{sp},{value},#{a+8},.VIRTUAL.,.INTERNAL.,$);",
+            f"#{a+11}=IFCRELSPACEBOUNDARY2NDLEVEL('000000000000000000000D',$,$,$,#{sp},{value},#{a+8},.PHYSICAL.,.INTERNAL.,$,$);"]
+    return text.replace("ENDSEC;\nEND-ISO", "\n".join(more) + "\nENDSEC;\nEND-ISO")
+
+
+def test_values_revit_leaves_empty_need_no_proof(tmp_path, clean, monkeypatch):
+    monkeypatch.setattr(II, "proof", lambda *a: pytest.fail("proof"))
+    text = revit_like(clean, "$")
+    assert "IFCRELSPACEBOUNDARY2NDLEVEL" in text
+    s = II.scan(ifcopenshell.file.from_string(text))
+    assert not s.suspect, s.why()
+    r, _ = load(tmp_path, text)
+    ok(r)
+
+
+def test_wrong_values_in_those_slots_are_still_defects(clean):
+    text = revit_like(clean, f"#{first(clean, 'IFCDIRECTION')}")
+    s = II.scan(ifcopenshell.file.from_string(text))
+    assert s.count >= 4, s.why()
+
+
+def test_validate_messages_have_no_memory_address(tmp_path, clean, monkeypatch):
+    """검증 문구의 메모리 주소는 실행마다 달라 같은 파일의 응답이 달라진다."""
+    r, w = load(tmp_path, clean)
+    ok(r)
+
+    class Log:
+        statements = [{"level": "error", "message": "x in <indeterminate_type object at 0x000001A2B3C4D5E0> y"}]
+
+    monkeypatch.setattr(VF, "run", lambda *a, **k: Log)
+    res = ok(w.run("model.validate", {}, project="p.dobim"))
+    assert "<indeterminate_type>" in json.dumps(res) and "0x0000" not in json.dumps(res), res

@@ -19,6 +19,7 @@ import json
 import math
 import operator
 import os
+import re
 import tempfile
 import uuid
 from typing import Any
@@ -4550,7 +4551,8 @@ class IfcModel:
             return {"errors": 1, "warnings": 0, "samples": [f"검증기 예외: {ex!r}"]}
         errs = [s for s in lg.statements if s["level"] in ("error", "critical")]
         warns = [s for s in lg.statements if s["level"] == "warning"]
-        return {"errors": len(errs), "warnings": len(warns), "samples": [s["message"][:200] for s in errs[:8]]}
+        samples = [re.sub(r" object at 0x[0-9A-Fa-f]+", "", s["message"])[:200] for s in errs[:8]]   # 메모리 주소는 실행마다 달라 같은 파일의 응답이 달라진다
+        return {"errors": len(errs), "warnings": len(warns), "samples": samples}
 
     def write(self, path: str) -> None:
         self.f.write(path)
