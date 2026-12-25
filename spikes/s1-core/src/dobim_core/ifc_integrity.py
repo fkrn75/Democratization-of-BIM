@@ -104,22 +104,22 @@ def _walk(f, classes: dict, keep: set | None, out: Scan) -> tuple[dict, bool]:
         attrs, rooted = info.attrs, info.rooted
         if not attrs and not rooted:
             continue
+        # 객체 번호(inst.id()·x.id())는 SWIG 호출이라 5만 요소에서 수백만 번이면 몇 초다. 결함을 적거나 참조를 담을 때만 묻는다
         for inst in f.by_type(c, include_subtypes=False):
-            me = inst.id()
             get = inst.get_argument
             if rooted and not isinstance(get(0), str):
-                out.bad(f"#{me} {info.name}.GlobalId 가 글이 아니다")
+                out.bad(f"#{inst.id()} {info.name}.GlobalId 가 글이 아니다")
             for i, name, optional, names, low, unique in attrs:
                 v = get(i)
                 if v is None:
                     if not optional:
-                        out.bad(f"#{me} {info.name}.{name} 이 비어 있다")
+                        out.bad(f"#{inst.id()} {info.name}.{name} 이 비어 있다")
                     continue
                 if type(v) is tuple:
                     if len(v) < low:
-                        out.bad(f"#{me} {info.name}.{name} 목록이 {low}개보다 적다")
+                        out.bad(f"#{inst.id()} {info.name}.{name} 목록이 {low}개보다 적다")
                     if unique and len(v) > 1 and len({x.id() if type(x) is entity and x.id() else k for k, x in enumerate(v, 1 << 62)}) < len(v):
-                        out.bad(f"#{me} {info.name}.{name} 에 같은 객체가 두 번 있다")
+                        out.bad(f"#{inst.id()} {info.name}.{name} 에 같은 객체가 두 번 있다")
                     if not names and v and type(v[0]) is not tuple and entity not in map(type, v):   # 좌표처럼 값만 든 목록
                         continue
                     items = v
@@ -132,29 +132,24 @@ def _walk(f, classes: dict, keep: set | None, out: Scan) -> tuple[dict, bool]:
                 for x in items:
                     if not isinstance(x, entity):
                         if names:
-                            out.bad(f"#{me} {info.name}.{name} 이 객체 참조가 아니다")
+                            out.bad(f"#{inst.id()} {info.name}.{name} 이 객체 참조가 아니다")
                             wrong = True
-                        continue
-                    n = x.id()
-                    if not n:   # 번호 없는 값 래퍼(IfcLabel 등)
                         continue
                     t = x.is_a()
                     tc, ti = by_name.get(t, (None, None))
                     if ti is None or names.isdisjoint(ti.chain):
+                        n = x.id()
+                        if not n:   # 번호 없는 값 래퍼(IfcLabel 등)
+                            continue
+                        me = inst.id()
                         out.bad(f"#{me} {info.name}.{name} 이 {t} (#{n})를 가리킨다")
                         wrong = True
                         graph.setdefault(me, []).append(n)   # 잘못 든 참조는 무엇이 따라갈지 알 수 없어 제품·타입이어도 담는다
                     elif not ti.folded and (keep is None or (c, tc) in keep):
-                        graph.setdefault(me, []).append(n)
+                        n = x.id()
+                        if n:
+                            graph.setdefault(inst.id(), []).append(n)
     return graph, wrong
-
-
-def _bad_angles(f, out: Scan) -> None:
-    """한 바퀴를 크게 넘는 회전 돌출 각은 형상 커널이 끝나지 않는다(1e200). 결함으로 세어 확인 프로세스를 거치게 한다(끝까지 가면 받는다)."""
-    for x in f.by_type("IfcRevolvedAreaSolid"):
-        a = x.get_argument(x.get_argument_index("Angle"))
-        if isinstance(a, float) and not abs(a) <= ANGLE_MAX:
-            out.bad(f"#{x.id()} {x.is_a()}.Angle 이 범위를 벗어났다")
 
 
 def _bad_angles(f, out: Scan) -> None:

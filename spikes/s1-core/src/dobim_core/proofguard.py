@@ -114,6 +114,8 @@ def enter() -> None:
         job = k.OpenJobObjectW(_ASSIGN, 0, name)
         if not job:
             os._exit(ORPHANED)
+        # 들어가지 못해도(작업 개체 중첩을 막는 환경 등) 확인은 이어 간다. 그때는 메모리 상한과 부모 종료 때의 즉시 종료가 없고,
+        # 부른 쪽이 이어서 거는 자기 종료 시계(ifc_integrity._watchdog: 부모 제한 + 60초)만 남는다
         k.AssignProcessToJobObject(job, k.GetCurrentProcess())
         k.CloseHandle(job)   # 핸들을 쥐고 있으면 부모가 끝나도 작업 개체가 닫히지 않는다
         return

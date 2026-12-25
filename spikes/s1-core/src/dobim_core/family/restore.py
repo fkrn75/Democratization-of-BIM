@@ -42,6 +42,12 @@ def claimed_kind(text: str) -> str | None:
     return k if isinstance(k, str) else None
 
 
+def may_claim(text: str, kinds) -> bool:
+    """의도의 kind 가 kinds 중 하나일 수 있는가. 글에 그 낱말이 없고 이스케이프(\\)도 없으면 kind 는 그 어느 것도 아니라
+    claimed_kind(JSON 전체를 읽고 검사한다: 요소 수만큼이면 몇 초)를 부를 필요가 없다. kinds 밖의 종류는 호출자에게 None 과 같아야 한다."""
+    return "\\" in text or any(k in text for k in kinds)
+
+
 def _finite_pos(v, name) -> float | int:
     if not K.num_ok(v) or abs(v) > MAX_MM:
         raise ValueError(f"{name} 값이 범위(±1e9)를 벗어났거나 숫자가 아니다")

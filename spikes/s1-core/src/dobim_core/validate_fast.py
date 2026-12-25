@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import ast
+import contextlib
+import gc
 import hashlib
 import math
 import os
@@ -183,6 +185,18 @@ class _Plan:
 
 # ---------------------------------------------------------------- express 규칙
 
+@contextlib.contextmanager
+def _rare_gc():
+    """규칙 파일 컴파일(assert 다시 쓰기)은 구문 트리 객체를 수백만 개 만들어 순환 수집기가 도는 데 시간의 절반이 든다. 끄지 않고 드물게만 돌린다
+    (결과와 무관, 속도만)."""
+    old = gc.get_threshold()
+    gc.set_threshold(max(old[0], 100_000) if old[0] else 0, *old[1:])
+    try:
+        yield
+    finally:
+        gc.set_threshold(*old)
+
+
 def _load_rules(schema_id: str):
     """설치본 rule_executor.run 과 같은 방법으로 규칙 파일을 적재한다(내용이 같으면 다시 컴파일하지 않는다)."""
     from _pytest import assertion
@@ -192,10 +206,11 @@ def _load_rules(schema_id: str):
     key = (path, hashlib.sha256(source.encode("utf-8", "surrogatepass")).hexdigest())
     hit = _rules_cache.get(key)
     if hit is None:
-        tree = ast.parse(source)
-        assertion.rewrite.rewrite_asserts(mod=tree, source=source)
         scope: dict = {}
-        exec(compile(tree, f"{schema_id}.py", "exec"), scope)
+        with _rare_gc():
+            tree = ast.parse(source)
+            assertion.rewrite.rewrite_asserts(mod=tree, source=source)
+            exec(compile(tree, f"{schema_id}.py", "exec"), scope)
         rules = [x for x in scope.values() if isinstance(getattr(x, "SCOPE", None), str)]
         hit = _rules_cache[key] = (rules, _MEMO_RULES_SHA.get(schema_id) == _sha(path))
     return hit
@@ -669,7 +684,8 @@ def _official_subset(f, insts: list, express: bool):
     if express:
         lg.set_state("instance", None)
         lg.set_state("attribute", None)
-        RX.run(_Subset(f, insts, ids), lg)
+        with _rare_gc():   # 공식 실행기는 부를 때마다 규칙 파일을 다시 컴파일한다
+            RX.run(_Subset(f, insts, ids), lg)
     return lg
 
 
