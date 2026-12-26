@@ -767,6 +767,12 @@ def _broken_value(ex: BaseException) -> bool:
     return ("does not match actual type" in text or ("Instance #" in text and "not found" in text)) if isinstance(ex, RuntimeError) else "'NoneType' object has no attribute" in text
 
 
+def _foreign_history(r) -> bool:
+    """관계의 OwnerHistory 자리에 IfcOwnerHistory 가 아닌 개체가 들어 있는가(파일 결함)."""
+    owner = r.OwnerHistory
+    return isinstance(owner, ifcopenshell.entity_instance) and not owner.is_a("IfcOwnerHistory")
+
+
 def _odd_rel(r) -> bool:
     """관계의 머리 속성(GlobalId·OwnerHistory·Name·Description)에 그 자리의 종류가 아닌 것이 들어 있는가(파일 결함)."""
     owner = r.OwnerHistory
@@ -1149,6 +1155,7 @@ class IfcModel:
                 if r.is_a("IfcRelationship") and not _is_core_rel(r):
                     rels.append((r.id(), [k for k in _single_attrs(f.schema_identifier, r.is_a()) if getattr(r, k) == e]))   # 집합 속성은 읽지 않는다(대상이 수만 개인 관계도 있다)
         named = _named_profiles(e)
+        self._drop_foreign_history(e)
         try:
             api_root.remove_product(f, product=e)
         except (RuntimeError, AttributeError) as ex:   # 결함 파일: 속성셋·재료 값이 틀리거나 비었으면 라이브러리가 그것을 치우다 멈춘다. 그 지정만 먼저 떼고 다시 지운다
@@ -1175,6 +1182,14 @@ class IfcModel:
             if (any(isinstance(v, tuple) and not v and k.startswith("Related") for k, v in info.items())
                     or any(info.get(k) is None and not _attr_optional(f.schema_identifier, r.is_a(), k) for k in held)):
                 ue.remove_deep2(f, r)
+
+    def _drop_foreign_history(self, e) -> None:
+        """결함 파일: 속성·재료 지정 관계의 OwnerHistory 자리에 다른 개체가 들어 있으면 그 자리를 비운다. 라이브러리는 대상이 비게 된 관계의 '이력'을
+        깊게 지우므로, 자리에 든 것이 자기 자신이면 지우던 제품까지 없애고 멈추고, 다른 속성 관계면 그 속성을 잃는다.
+        제품을 지우는 길과 재료를 떼는 길(element.delete 는 재료를 먼저 뗀다)이 모두 지나야 살아 있는 세션과 다시 연 세션이 같다."""
+        for r in self.f.get_inverse(e):
+            if (r.is_a("IfcRelDefinesByProperties") or r.is_a("IfcRelAssociatesMaterial")) and _foreign_history(r):
+                r.OwnerHistory = None
 
     def _detach_defs(self, e) -> None:
         """요소를 속성 정의·재료 지정 관계에서만 뺀다(대상이 비면 관계를 지운다). 속성셋·재료 개체는 읽지 않는다(값이 깨져 있을 수 있다)."""
@@ -1917,6 +1932,7 @@ class IfcModel:
         e = self.ents[eid]
         cur = ue.get_material(e, should_inherit=False)
         if name is None:
+            self._drop_foreign_history(e)
             if cur is not None and not our_usage(cur):   # 코어가 투영한 층 구성은 재료 이름을 뗀다고 떼지 않는다(투영이 정한다)
                 api_material.unassign_material(f, products=[e])
                 self._gc_material(cur)

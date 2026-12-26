@@ -129,6 +129,19 @@ def test_재료_지정_관계의_이력이_자기_자신이어도_지운_상태�
     w = imported(tmp_path, edit(with_material, rel, 1, f"#{rel}"))
     check_delete_undo_redo(w, _wall_of(with_material, rel))
 
+def test_부속_여럿을_거는_재료_지정의_이력이_자기_자신이어도_지운_상태를_다시_만들_수_있다(tmp_path_factory, tmp_path):
+    """커튼월 판 여럿이 한 재료 지정을 함께 쓰는 파일: 지운 뒤 로그에서 다시 만들 때 라이브러리가 그 지정을 '이력'으로 알고 판까지 지워 열 수 없었다."""
+    src = S.Bench(tmp_path_factory.mktemp("cw"))
+    S.build_authored(src)
+    ok(src.run("curtain.create", {"id": "0" * 21 + "9", "level": F.LV1, "axis": [0, -8000, 6000, -8000], "height": 3000, "u_grid": {"rule": "count", "value": 3},
+                                  "v_grid": {"rule": "count", "value": 2}}))
+    text = src.export("a.ifc").read_text(encoding="utf-8")
+    f = ifcopenshell.file.from_string(text)
+    rel = next(r for r in f.by_type("IfcRelAssociatesMaterial") if len(r.RelatedObjects) > 1 and r.RelatedObjects[0].is_a("IfcPlate"))
+    curtain = f.by_type("IfcCurtainWall")[0].GlobalId
+    w = imported(tmp_path, edit(text, str(rel.id()), 1, f"#{rel.id()}"))
+    check_delete_undo_redo(w, curtain)
+
 @pytest.mark.parametrize("index,value", [(5, "$"), (0, ".T.")])
 def test_깨진_재료_지정이_있어도_지우기와_되돌리기가_된다(tmp_path, with_material, index, value):
     """재료가 빈 지정·GlobalId 자리에 불리언: 고치기 전에는 element.delete 가 INTERNAL 이었다."""
