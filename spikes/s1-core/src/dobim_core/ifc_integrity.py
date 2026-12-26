@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +52,7 @@ ORPHAN_GRACE_S = 60.0              # 부모의 제한보다 이만큼 늦게 스
 PROOF_MEMORY_MIN = 4 << 30         # 확인 자식의 메모리(커밋) 상한: 최소값과 원본 크기 비례분 중 큰 값
 PROOF_MEMORY_PER_BYTE = 100
 STALE_PROOF_S = 86_400.0           # 부모가 죽어 남은 확인 폴더를 지우는 나이
+FRESH_STACK = 16 << 20              # on_fresh_stack 스레드의 스택 크기(주 스레드보다 작지 않게)
 STARTED = "started"                # 자식이 확인을 시작했다는 표시 파일: 없으면 파일 탓이 아니다
 ARGS = "args.json"                 # 부모 -> 자식: 가져오기 인자(있으면 자식이 결과를 넘겨 준다)
 RESULT = "result.json"             # 자식 -> 부모: 가져오기 응답과 원본·프로젝트 파일의 해시
@@ -294,6 +296,31 @@ def _sweep_stale() -> None:
 
 # 깨진 값을 만났을 때 코어·ifcopenshell 이 내는 예외. 이 밖의 것(메모리 부족·입출력 등)은 파일 탓으로 돌리지 않는다
 _BROKEN = (AttributeError, TypeError, ValueError, KeyError, IndexError, ArithmeticError, RecursionError, RuntimeError, SystemError)
+
+
+def on_fresh_stack(fn, *args):
+    """fn 을 새 스레드에서 돌린다: 재귀 깊이를 0 에서 센다. 스키마 올리기·내리기(ifcopenshell 의 Migrator)는 참조를 따라 재귀하고 실패한 개체를 건너뛰므로,
+    깨진 참조(고리·아주 긴 사슬)를 만나면 결과가 부른 쪽의 호출 깊이에 달렸다. 여기를 거치면 같은 파일은 어디서 불러도 같은 결과다(W2 백열두 번째 PR).
+    fn 의 예외는 그대로 낸다."""
+    box: dict = {}
+
+    def run():
+        try:
+            box["value"] = fn(*args)
+        except BaseException as ex:   # 부른 쪽에서 다시 낸다
+            box["error"] = ex
+
+    before = threading.stack_size()
+    threading.stack_size(FRESH_STACK)
+    try:
+        t = threading.Thread(target=run, name="dobim-fresh-stack")
+        t.start()
+    finally:
+        threading.stack_size(before)
+    t.join()
+    if "error" in box:
+        raise box.pop("error")
+    return box["value"]
 
 
 @contextlib.contextmanager
