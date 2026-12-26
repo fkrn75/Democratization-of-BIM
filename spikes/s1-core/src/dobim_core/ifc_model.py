@@ -756,8 +756,28 @@ def _is_core_rel(r) -> bool:
         d = r.RelatingPropertyDefinition
         return isinstance(d, ifcopenshell.entity_instance) and d.is_a("IfcPropertySet")
     if r.is_a("IfcRelAssociatesMaterial"):
-        return r.RelatingMaterial.is_a("IfcMaterial") or our_usage(r.RelatingMaterial)
+        m = r.RelatingMaterial   # 비었으면(파일 결함) 떠 둘 것이 없다
+        return m is None or m.is_a("IfcMaterial") or our_usage(m)
     return False
+
+
+def _broken_value(ex: BaseException) -> bool:
+    """ifcopenshell 이 파일의 틀린 값·빈 참조를 만났을 때의 예외인가(그 밖의 실패는 그대로 올려 되돌리고 로그에서 다시 만들게 한다)."""
+    text = str(ex)
+    return ("does not match actual type" in text or ("Instance #" in text and "not found" in text)) if isinstance(ex, RuntimeError) else "'NoneType' object has no attribute" in text
+
+
+def _foreign_history(r) -> bool:
+    """관계의 OwnerHistory 자리에 IfcOwnerHistory 가 아닌 개체가 들어 있는가(파일 결함)."""
+    owner = r.OwnerHistory
+    return isinstance(owner, ifcopenshell.entity_instance) and not owner.is_a("IfcOwnerHistory")
+
+
+def _odd_rel(r) -> bool:
+    """관계의 머리 속성(GlobalId·OwnerHistory·Name·Description)에 그 자리의 종류가 아닌 것이 들어 있는가(파일 결함)."""
+    owner = r.OwnerHistory
+    return (not isinstance(r.GlobalId, str) or not all(v is None or isinstance(v, str) for v in (r.Name, r.Description))
+            or (owner is not None and not (isinstance(owner, ifcopenshell.entity_instance) and owner.is_a("IfcOwnerHistory"))))
 
 
 @functools.lru_cache(maxsize=None)
@@ -973,6 +993,7 @@ class IfcModel:
         # 복원까지 실패해 IFC 쪽이 로그와 어긋났을 수 있으면 그 이유가 들어간다. 엔진이 이 표시를 보고 로그에서
         # 투영을 다시 만든다(만들지 못하면 쓰기를 거부한다). 예외를 삼키고 넘어가는 일은 없어야 한다.
         self.tainted: str | None = None
+        self.detached_broken = False   # 깨진 지정 관계를 떼며 지웠다: 살아 있는 투영이 다시 연 것과 다를 수 있다(엔진이 IFC 를 내기 전에 다시 만든다)
         self.infra: set[str] = set()            # 코어가 만든 뼈대(site/building)의 GlobalId: 요소가 아니다
         self.base_ents: set[str] = set()        # 가져온 파일의 엔티티를 그대로 이어받은 요소 id (아직 이 세션에서 다시 만들지 않은 것)
         self._opening_gid: dict[str, str] = {}  # 문 id -> 개구부 GlobalId (가져온 파일의 값을 다시 투영해도 유지한다)
@@ -1134,7 +1155,14 @@ class IfcModel:
                 if r.is_a("IfcRelationship") and not _is_core_rel(r):
                     rels.append((r.id(), [k for k in _single_attrs(f.schema_identifier, r.is_a()) if getattr(r, k) == e]))   # 집합 속성은 읽지 않는다(대상이 수만 개인 관계도 있다)
         named = _named_profiles(e)
-        api_root.remove_product(f, product=e)
+        self._drop_foreign_history(e)
+        try:
+            api_root.remove_product(f, product=e)
+        except (RuntimeError, AttributeError) as ex:   # 결함 파일: 속성셋·재료 값이 틀리거나 비었으면 라이브러리가 그것을 치우다 멈춘다. 그 지정만 먼저 떼고 다시 지운다
+            if not _broken_value(ex):
+                raise
+            self._detach_defs(e)
+            api_root.remove_product(f, product=e)
         for i in named:   # 이름 있는 프로필은 ifcopenshell 이 프로필 라이브러리로 보고 남긴다: 이 요소만 쓰던 것이면 고아로 남지 않게 치운다(새로 연 엔진에는 없다)
             try:
                 pr = f.by_id(i)
@@ -1154,6 +1182,29 @@ class IfcModel:
             if (any(isinstance(v, tuple) and not v and k.startswith("Related") for k, v in info.items())
                     or any(info.get(k) is None and not _attr_optional(f.schema_identifier, r.is_a(), k) for k in held)):
                 ue.remove_deep2(f, r)
+
+    def _drop_foreign_history(self, e) -> None:
+        """결함 파일: 속성·재료 지정 관계의 OwnerHistory 자리에 다른 개체가 들어 있으면 그 자리를 비운다. 라이브러리는 대상이 비게 된 관계의 '이력'을
+        깊게 지우므로, 자리에 든 것이 자기 자신이면 지우던 제품까지 없애고 멈추고, 다른 속성 관계면 그 속성을 잃는다.
+        제품을 지우는 길과 재료를 떼는 길(element.delete 는 재료를 먼저 뗀다)이 모두 지나야 살아 있는 세션과 다시 연 세션이 같다."""
+        for r in self.f.get_inverse(e):
+            if (r.is_a("IfcRelDefinesByProperties") or r.is_a("IfcRelAssociatesMaterial")) and _foreign_history(r):
+                r.OwnerHistory = None
+
+    def _detach_defs(self, e) -> None:
+        """요소를 속성 정의·재료 지정 관계에서만 뺀다(대상이 비면 관계를 지운다). 속성셋·재료 개체는 읽지 않는다(값이 깨져 있을 수 있다)."""
+        f = self.f
+        self.detached_broken = True
+        for r in list(f.get_inverse(e)):
+            # GlobalId 자리에 다른 개체·값이 든 관계는 라이브러리가 지우지 못한다: 요청받은 지우기에 걸린 것만 번호에서 만든 값으로 바꾼다
+            if r.is_a("IfcRelationship") and not isinstance(r.GlobalId, str):
+                r.GlobalId = part_guid(str(e.GlobalId), f"guid:{r.id()}")
+            if r.is_a("IfcRelDefinesByProperties") or r.is_a("IfcRelAssociatesMaterial"):
+                rest = [x for x in (r.RelatedObjects or ()) if x != e]
+                if rest:
+                    r.RelatedObjects = rest
+                else:
+                    f.remove(r)
 
     # ------------------------------------------------------------ 저수준 도우미
     def _placement(self, rel_to, origin=(0.0, 0.0, 0.0), xdir=(1.0, 0.0, 0.0)):
@@ -1481,12 +1532,18 @@ class IfcModel:
         # 패밀리 인스턴스의 타입 지정 관계와 패밀리 타입 자신의 지정 관계(인스턴스를 모은 것)는 투영 소유다
         own_type_rel = self.typerels.get(self.type_of.get(eid)) if kind == "finst" else self.typerels.get(eid) if kind == "ftype" else None
         own_parts = {p.id() for p in (self.parts.get(eid) or {}).values()}   # 투영 소유 부속(벽 스윕 덮개 등): 요소를 지울 때 부속과 그 관계가 먼저 사라지고 되돌리면 투영이 다시 만든다
-        rels = [_tree(f, r, e, top=True) for r in f.get_inverse(e)
-                if r.is_a("IfcRelationship") and not _is_core_rel(r) and (own_type_rel is None or r.id() != own_type_rel.id())
-                and not _part_rel(r, own_parts)]
+        rels = []
+        for r in f.get_inverse(e):
+            if (r.is_a("IfcRelationship") and not _is_core_rel(r) and (own_type_rel is None or r.id() != own_type_rel.id())
+                    and not _part_rel(r, own_parts)):
+                t = _tree(f, r, e, top=True)
+                try:   # 결함 파일의 관계(GlobalId·값 자리에 다른 개체가 든 것)는 글로 뜰 수 없다: 건너뛴다(다시 열 때는 원본 개체를 쓴다)
+                    rels.append((json.dumps(t, sort_keys=True), t))
+                except (TypeError, ValueError):
+                    continue
         out: dict = {}
         if rels:
-            out["rels"] = sorted(rels, key=lambda t: json.dumps(t, sort_keys=True))
+            out["rels"] = [t for _, t in sorted(rels, key=lambda x: x[0])]
         styles = []
         if not e.is_a("IfcTypeObject") and e.Representation is not None:   # 타입 객체는 몸체 표현이 아니라 표현 지도를 가진다(투영이 다시 만든다)
             for shape in e.Representation.Representations or ():
@@ -1862,15 +1919,32 @@ class IfcModel:
             api_pset.remove_pset(self.f, product=e, pset=ps)
 
     def set_material(self, eid: str, name: str | None) -> None:
+        try:
+            self._set_material(eid, name)
+        except (RuntimeError, AttributeError) as ex:   # 결함 파일: 기존 재료 지정·값이 깨져 라이브러리가 떼다 멈춘다. 지정만 먼저 떼고 다시 한다
+            if not _broken_value(ex):
+                raise
+            self._detach_defs(self.ents[eid])
+            self._set_material(eid, name)
+
+    def _set_material(self, eid: str, name: str | None) -> None:
         f = self.f
         e = self.ents[eid]
         cur = ue.get_material(e, should_inherit=False)
         if name is None:
+            self._drop_foreign_history(e)
             if cur is not None and not our_usage(cur):   # 코어가 투영한 층 구성은 재료 이름을 뗀다고 떼지 않는다(투영이 정한다)
                 api_material.unassign_material(f, products=[e])
                 self._gc_material(cur)
                 if eid in self.parts:
                     self._mirror_material(eid)
+            return
+        # 결함 파일: 이미 같은 재료인데 지정 관계의 이름·소유 이력 자리에 다른 것이 들어 있으면 다시 지정하지 않는다. 관계를 새로 만들면 원본의 그 값이 사라지고,
+        # 옛 관계를 지울 때 그 자리가 가리키던 다른 개체(층의 속성 관계 등)까지 함께 지워진다(지우기를 되돌리면 다시 열 때 여기를 지난다)
+        if (cur is not None and cur.is_a("IfcMaterial") and cur.Name == name
+                and any(_odd_rel(r) for r in (getattr(e, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial"))):
+            if eid in self.parts:
+                self._mirror_material(eid)
             return
         mat = self._named_material(name)
         ls = usage_set(cur) if our_usage(cur) else None
@@ -2014,6 +2088,8 @@ class IfcModel:
 
     def _gc_material(self, mat) -> None:
         """사용처가 없는 재료는 지운다. 재료 목록이 상태의 함수가 되어야 취소 후 해시가 복원된다."""
+        if mat is None:   # 결함 파일: 재료 지정 관계에 재료가 비어 있다
+            return
         if mat.is_a("IfcMaterial") and not [x for x in self.f.get_inverse(mat) if not x.is_a("IfcMaterialDefinitionRepresentation")]:
             self._mats.pop(mat.Name, None)
             # 재료의 표면 스타일(18단계)도 함께 치운다(취소 후 해시 복원): 표현·스타일 항목은 remove_material 이 지우고, 스타일 자체는 여기서 지운다
@@ -3535,7 +3611,8 @@ class IfcModel:
             api_feature.remove_feature(self.f, feature=part)
         else:
             if part.is_a("IfcCovering"):   # 벽 스윕(W2 서른한 번째 PR): 호스트에 잇는 관계에서 먼저 뺀다(빈 관계가 남지 않게). 다른 도구가 같은 관계에 더한 마감재가 있으면 관계는 그것만 이어 둔다
-                for r in list(getattr(part, "CoversElements", None) or ()):
+                # 같은 관계가 역참조에 두 번 나올 수 있다(결함 파일의 중복 참조): 번호로 한 번만 본다
+                for r in list({r.id(): r for r in (getattr(part, "CoversElements", None) or ())}.values()):
                     rest = [c for c in (r.RelatedCoverings or ()) if c != part]
                     if rest:
                         r.RelatedCoverings = rest

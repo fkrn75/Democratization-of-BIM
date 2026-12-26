@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import bisect
 import gc
+import hashlib
 import json
 from pathlib import Path
 from math import sqrt
@@ -7007,6 +7008,29 @@ def _adopt_phases_on_import(eng, pset: str | None, order) -> tuple[dict, list]:
     return info, warns
 
 
+class _Handed(Exception):
+    """확인 자식의 결과를 넘겨받았다: 분류를 멈춘다."""
+
+
+def _take_import(dst: Path, handover: dict) -> dict:
+    """확인 자식이 가져온 프로젝트 파일을 dst 에 새로 쓴다(있으면 덮지 않는다). 쓰다 실패하면 남기지 않는다."""
+    try:
+        fh = open(dst, "xb")
+    except FileExistsError:
+        raise DobimError("FILE_EXISTS", f"이미 있는 파일이다: {dst.name}", path="/path") from None
+    except OSError as ex:
+        raise _io_error(dst, ex, write_only=True) from ex
+    try:
+        with fh:
+            fh.write(handover["project"])
+    except BaseException as ex:
+        _cleanup(dst)
+        if isinstance(ex, OSError):
+            raise _io_error(dst, ex, write_only=True) from ex
+        raise
+    return {**handover["result"], "path": dst.name}
+
+
 @command("ifc.import", kind="session", risk="write", group="io", summary="외래 IFC4(IFC2x3 는 올려서, IFC4X3_ADD2 는 낮춰서)를 새 프로젝트로 가져온다: 요소를 authored·foreign·detached 로 분류하고 원본을 외래 기반으로 보존. IFC4X3 전용 개체는 건너뛰고 경고. adopt_georef 로 외래 지리 참조(IfcMapConversion·IfcSite 위경도)를 공유 좌표로 채택",
          args=IfcImport, needs_project=False,
          examples=[{"source": "import-example.ifc", "path": "imported-example.dobim", "guid": "5d0b1a50-0000-4a00-8000-0d0b1a5000f3"},
@@ -7028,6 +7052,21 @@ def ifc_import(env, a: IfcImport):
         data = src.read_bytes()
     except OSError as ex:
         raise _io_error(src, ex) from ex
+    original = data
+
+    def reread(want: str | None):
+        """가져오기가 읽은 원본 바이트를 다시 낸다(그 사이 파일이 바뀌었으면 None). 원본을 그대로 쓰면 다시 읽지 않는다(want=None)."""
+        if want is None:
+            return data
+        try:
+            again = src.read_bytes()
+        except OSError:
+            return None
+        return again if hashlib.sha256(again).hexdigest() == want else None
+    # 결함이 있어 확인 자식을 거치는 IFC4 파일은 자식이 가져온 것을 그대로 쓴다(ifc_integrity: handover). 결함이 없는 파일에는 쓰이지 않는다.
+    # 올리거나 낮추는 파일(2x3·4x3)은 넘겨받지 않는다: 변환은 참조를 따라 재귀해 결함에 따라 결과가 호출 깊이에 달려, 자식의 것과 다를 수 있다
+    handover = {"args": {**a.model_dump(mode="json", by_alias=True, exclude={"source", "path"}, exclude_unset=True), "actor": env.actor},
+                "source": lambda: reread(None)}
     converted = None
     src_schema = None   # 낮추거나 올려서 가져온 파일의 원래 스키마 이름(응답 schema 키)
     from dobim_core import ifc4x3 as X3
@@ -7071,7 +7110,20 @@ def ifc_import(env, a: IfcImport):
     with II.refusing(scanned):
         data = GI.prepare_import(data)   # DoBIM_IdMap 이 있으면 GlobalId 를 원래 id 로, 옛 'SweptSolid' 난간 표현은 'AdvancedSweptSolid' 로(그 밖에는 그대로)
     # 깨진 파일 가리기(ifc_integrity): 올리거나 낮춘 파일은 위에서 원본을 이미 확인했다
-    plan = plan_import(data, on_open=None if converted is not None else (lambda f: II.gate(f, data)))
+    if converted is None and data is not original:   # GlobalId 되돌리기가 바이트를 바꿨다: 원본은 놓고 해시만 둔다(확인할 때 다시 읽는다)
+        want = hashlib.sha256(original).hexdigest()
+        handover["source"] = lambda: reread(want)
+    del original
+
+    def on_open(f):
+        II.gate(f, data, handover)
+        if "project" in handover:
+            raise _Handed
+
+    try:
+        plan = plan_import(data, on_open=None if converted is not None else on_open)
+    except _Handed:
+        return _take_import(dst, handover)
     gc.collect()   # 분류가 남긴 순환 쓰레기(원본·임시 모델)를 여기서 거둔다. 남으면 프로젝트를 만드는 동안(수집기를 끈다) 최대 메모리에 더해지는지가 우연에 맡겨진다
     if converted is not None:
         head = ("IFC2x3 파일을 IFC4 로 올려 가져왔다(외래 기반은 올린 IFC4)" if src_schema == "IFC2X3" else
