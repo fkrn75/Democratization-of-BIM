@@ -743,15 +743,23 @@ class Engine:
         self.ifc.index_ok = meta.get("base_index") != "stale"   # 표시가 없는(이 확인 전에 가져온) 프로젝트는 이전처럼 색인을 믿는다
         self._rebuild_ifc(log)
         self.ifc.detached_broken = False   # 로그에서 만든 것이 기준이다(다시 열기 중의 떼기는 다시 만들 이유가 아니다)
-        self._proj_stamp: dict[str, int] = {}
         self._pending: set = set()
+        self._dead_views: set = set()   # 지워진 뷰: 그래프에 남은 그 뷰의 노드를 다음 갱신 때 정리한다
+        self._reset_projection()
+        inputs = _Inputs(self)
+        self.g = Graph(inputs)
+        self.g.on_mark = self._spec_mark
+        inputs.graph = self.g   # 일괄로 읽은 입력을 이 그래프에 심는다(_Inputs.warm_rows)
+
+    def _reset_projection(self) -> None:
+        """IFC 투영 장부를 처음 상태로: 다음 flush 가 모든 요소의 명세를 다시 보고 정의·벽 조인을 처음부터 맞춘다(열기·복구·다시 투영)."""
+        self._proj_stamp: dict[str, int] = {}
         self._defs_cache: dict[str, tuple] = {}   # 뷰·주석 id -> (행 객체, IFC 에 적을 정의 텍스트). 행은 불변이라 같은 객체면 텍스트도 같다
         self._wc_memo: dict[tuple, tuple] = {}   # 벽 조인 (작은 id, 큰 id) -> (작은 벽 행, 큰 벽 행, 연결 끝 종류 또는 None). 행은 불변이라 같은 객체면 결과도 같다(W2 아흔두 번째 PR)
         self._wc_res: dict | None = None   # 마지막으로 맞춘 벽 조인 표(wallconn_map 과 같은 꼴). None = 아직 전체를 계산하지 않았다(열기·복구 뒤 첫 flush 는 전체를 계산한다, W2 아흔네 번째 PR)
         self._wc_dirty: set = set()   # 마지막 flush 뒤 행이 바뀐(만들어지거나 지워진 것 포함) 벽 id
         self._wc_touch: set = set()   # 마지막 flush 뒤 조인(joins)·접합 순서(join_through) 관계가 바뀐 쌍 (작은 id 쪽 src, 큰 id 쪽 dst)
         self._wc_mode = "none"   # 마지막 flush 의 벽 조인 연결 맞추기 방식: none(벽 없음)·full(전체 계산)·delta(바뀐 벽·쌍만): 시험이 증분 길을 탔는지 본다
-        self._dead_views: set = set()   # 지워진 뷰: 그래프에 남은 그 뷰의 노드를 다음 갱신 때 정리한다
         # flush 의 요소별 IFC 명세 질의를 바뀐 요소로 좁히는 장부(W2 아흔다섯 번째 PR, baseline.md 154절).
         # _spec_dirty: 그래프가 "확인 필요"로 표시한 ifc_spec 노드의 요소 id(on_mark 훅이 쌓는다) — 명세 값이 달라질 수 있는 요소는 이 안에만 있다.
         # _spec_todo: 요소 효과(만듦·지움·행 변경)가 건드렸거나 투영 스탬프를 지운 요소 — 그래프 표시와 무관하게 투영 여부를 다시 봐야 하는 요소.
@@ -761,10 +769,6 @@ class Engine:
         self._spec_full = True
         self._spec_mode = "none"   # 마지막 flush 의 명세 질의 방식: full(전체 순회)·delta(바뀐 요소만). 시험이 증분 길을 탔는지 본다
         self._spec_seen = 0   # 마지막 flush 가 ifc_spec 을 물은 요소 수
-        inputs = _Inputs(self)
-        self.g = Graph(inputs)
-        self.g.on_mark = self._spec_mark
-        inputs.graph = self.g   # 일괄로 읽은 입력을 이 그래프에 심는다(_Inputs.warm_rows)
 
     def _spec_mark(self, node) -> None:
         """그래프 훅(Graph.on_mark): ifc_spec 노드가 "확인 필요"가 되면 그 요소를 다음 flush 가 볼 요소로 적는다.
@@ -1145,6 +1149,53 @@ class Engine:
         if self.has_base:
             self._ifc_stale = True
 
+    def _refresh_projection(self) -> None:
+        """되돌리기 뒤의 IFC 투영을 로그에서 다시 만든다. 상태·그래프(도면 캐시)는 두고 IFC 만 새로 만든다.
+        만들다 실패하면 전체 복구(_heal: 상태까지 다시 읽기)로 넘어가고, 그것도 실패하면 ENGINE_TAINTED 다. 트랜잭션 밖에서만 부른다."""
+        self._tainted = self._tainted or "되돌리기 뒤 투영 다시 만들기"   # 도중에 끊겨도(KeyboardInterrupt) 다음 호출이 전체 복구를 한다
+        try:
+            self._reproject()
+        except KeyboardInterrupt:
+            raise
+        except BaseException as ex:
+            internal_error(ex)   # 트레이스백은 stderr 로만 남긴다
+            self._heal()
+        else:
+            self._tainted = None
+
+    def _reproject(self) -> None:
+        """다시 여는 것과 같은 방법(원본 기반 + 로그)으로 IfcModel 만 새로 만든다. 메모리 상태는 방금 sync 로 디스크(self.head)와 같다.
+        그래프의 입력 가운데 IFC 에서 읽는 값(속성·재료·위상·옵션)은 달라진 것만 알려 나머지 계산(도면 캐시)을 살린다.
+        외래 형상(fgeom·fopen)은 바뀌지 않는 원본에서 온 것이라 그대로 두고, 계산해 둔 정리 메시는 새 모델에 이어 붙인다."""
+        log = self.conn.execute("SELECT seq, txn_id, op, inverse FROM op_log WHERE seq <= ? ORDER BY seq", (self.head,)).fetchall()
+        row = self.conn.execute("SELECT data FROM foreign_base WHERE id=1").fetchone()
+        old = self.ifc
+        ifc = IfcModel(self.project_guid_uuid, zlib.decompress(row[0]))
+        ifc.index_ok = old.index_ok
+        self.ifc = ifc
+        self._rebuild_ifc(log)
+        ifc.detached_broken = False
+        store = getattr(old, FG._STORE, None)
+        if store is not None:
+            FG.attach(ifc, store)
+        self._reset_projection()
+        self._retouch_ifc_inputs()
+        self._ifc_stale = False
+
+    def _retouch_ifc_inputs(self) -> None:
+        """그래프에 있는 IFC 입력 노드를 새 모델의 값과 견줘 달라진 것만 touch 한다. 속성·재료는 일괄 읽기로 견준다(요소마다 읽지 않는다)."""
+        nodes = self.g.nodes
+        for tag, bulk in (("pset", self.ifc.psets_bulk), ("mat", self.ifc.materials_bulk)):
+            keys = [k for k in nodes if k[0] == tag]
+            if not keys:
+                continue
+            now = bulk([k[1] for k in keys])
+            for k in keys:
+                if now[k[1]] != nodes[k].value:
+                    self.g.touch(k)
+        for k in (("phasing",), ("dopts",)):
+            self.g.touch(k)   # 값이 같으면 아무것도 표시하지 않는다(Graph.touch)
+
     def _touch_pending(self) -> None:
         keys, self._pending = self._pending, set()
         for k in keys:
@@ -1334,9 +1385,6 @@ class Engine:
         투영하는 동안 파이썬 순환 쓰레기 수집(gc)을 멈추고 끝나면 원래대로 되돌린다(W2 백 번째 PR, baseline.md 159절). 5만 요소 모델은 살아 있는 파이썬 객체가
         수백만 개라 전체 수집(gen2) 한 번이 0.5~4초이고 투영은 그 객체를 쉼 없이 만들어 flush 하나에 여러 번 불린다. 언제 불리는지는 그때까지의 할당 이력에 달려 있어
         0.7초짜리 편집 flush 에 4초 정지가 얹히기도 했다(bench: 벽 200개를 옮긴 뒤 flush). flush 안에서는 멈춰 두면 정지가 flush 시간에 끼지 않는다."""
-        if (self._ifc_stale or self.ifc.detached_broken) and not self.conn.in_transaction:   # 되돌리기 뒤: 다시 연 것과 같은 투영을 로그에서 만든다(_mark_stale)
-            self._tainted = self._tainted or "되돌리기 뒤 투영 다시 만들기"
-            self._heal()
         gc_on = gc.isenabled()
         gc.disable()
         try:
@@ -1348,6 +1396,8 @@ class Engine:
     def _flush_ifc(self) -> int:
         self.sync()
         self._touch_pending()
+        if (self._ifc_stale or self.ifc.detached_broken) and not self.conn.in_transaction:   # 되돌리기 뒤: 다시 연 것과 같은 투영을 로그에서 만든다(_mark_stale)
+            self._refresh_projection()   # sync 뒤에 본다: 방금 따라잡은 다른 연결의 되돌리기까지 담는다
         n = 0
         # 어떤 요소를 볼 것인가(W2 아흔다섯 번째 PR, baseline.md 154절). 예전에는 투영 대상 요소 전부(5만 요소 모델에서 편집 1개 뒤에도 약 5만 2천 번)에
         # ifc_spec 을 물어 스탬프를 견줬다. 명세 값이 달라지려면 그 노드가 먼저 "확인 필요"로 표시돼야 하므로(Graph.on_mark -> _spec_dirty),
