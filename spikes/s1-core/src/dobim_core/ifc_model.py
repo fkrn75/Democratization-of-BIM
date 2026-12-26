@@ -764,7 +764,7 @@ def _is_core_rel(r) -> bool:
 def _broken_value(ex: BaseException) -> bool:
     """ifcopenshell 이 파일의 틀린 값·빈 참조를 만났을 때의 예외인가(그 밖의 실패는 그대로 올려 되돌리고 로그에서 다시 만들게 한다)."""
     text = str(ex)
-    return "does not match actual type" in text if isinstance(ex, RuntimeError) else "'NoneType' object has no attribute" in text
+    return ("does not match actual type" in text or ("Instance #" in text and "not found" in text)) if isinstance(ex, RuntimeError) else "'NoneType' object has no attribute" in text
 
 
 def _odd_rel(r) -> bool:

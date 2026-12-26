@@ -123,6 +123,12 @@ def test_재료_지정_관계의_깨진_이름은_지웠다_되돌려도_그대�
     check_delete_undo_redo(w, _wall_of(text, rel))
 
 
+def test_재료_지정_관계의_이력이_자기_자신이어도_지운_상태를_다시_열_수_있다(tmp_path, with_material):
+    """훑기가 결함으로 보지 않는 파일: 지우기(또는 지운 뒤 다시 열기)가 INTERNAL 이었다(Instance #n not found)."""
+    rel = _material_rel(with_material)
+    w = imported(tmp_path, edit(with_material, rel, 1, f"#{rel}"))
+    check_delete_undo_redo(w, _wall_of(with_material, rel))
+
 @pytest.mark.parametrize("index,value", [(5, "$"), (0, ".T.")])
 def test_깨진_재료_지정이_있어도_지우기와_되돌리기가_된다(tmp_path, with_material, index, value):
     """재료가 빈 지정·GlobalId 자리에 불리언: 고치기 전에는 element.delete 가 INTERNAL 이었다."""
