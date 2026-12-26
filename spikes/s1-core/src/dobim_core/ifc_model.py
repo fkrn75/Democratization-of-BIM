@@ -528,6 +528,10 @@ def make_norm(f=None):
         # 관계의 대상 목록은 집합이다. 삽입 순서가 해시에 새면 안 된다.
         if out and isinstance(out[0], dict) and all(isinstance(x, dict) and set(x) == {"ref"} for x in out):
             out.sort(key=ref_key)
+        elif len(out) > 1 and all(isinstance(x, dict) for x in out) and any(len(x) == 1 and "ref" in x for x in out):
+            # 결함 파일(W2 백열두 번째 PR): 층 담기 같은 관계의 대상에 제품이 아닌 객체가 섞이면 순서(라이브러리의 집합 반복 = STEP 번호에 달림)가 해시에 새어
+            # 편집 직후의 세션과 다시 연 세션이 갈렸다. 제품을 담은 객체 목록은 관계의 대상 집합이라 글로 정렬한다
+            out.sort(key=enc)
         return out
 
     def val(v):
@@ -1110,6 +1114,8 @@ class IfcModel:
                         if o.id() == op:
                             self._unproject_door(d)
                             self.base_ents.discard(d)
+                if e.is_a("IfcCurtainWall"):
+                    mats += self._drop_cw_material_rels(g)
                 m = ue.get_material(e, should_inherit=False)
                 if our_usage(m):
                     lsets.append(usage_set(m))
@@ -1139,6 +1145,21 @@ class IfcModel:
                 self.f.by_id(rel.id())
             except RuntimeError:
                 self.typerels.pop(tid, None)
+
+    def _drop_cw_material_rels(self, eid: str) -> list:
+        """지워진 커튼월의 부속 재료 지정 관계(GlobalId = part_guid)를 지우고 그 재료들을 돌려준다. 보통은 부속을 지울 때 함께 가지만, 대상이 빈 채 들어온
+        관계(결함 파일)는 남는다: 살아 있는 세션의 지우기(_cw_rels)는 GlobalId 로 찾아 지우므로 다시 열 때도 같게 지운다(W2 백열두 번째 PR)."""
+        mats = []
+        for c in sorted(self.CW_MATERIALS):
+            try:
+                r = self.f.by_guid(part_guid(eid, f"material:{c}"))
+            except RuntimeError:
+                continue
+            if r.is_a("IfcRelAssociatesMaterial") and not r.RelatedObjects:
+                if r.RelatingMaterial is not None:
+                    mats.append(r.RelatingMaterial)
+                self.f.remove(r)
+        return mats
 
     def _remove_product(self, e) -> None:
         """제품을 지우고, 그 때문에 대상이 비게 된 외래 관계(분류·문서·그룹 등)도 지운다(빈 관계는 IFC 로 유효하지 않다).
@@ -3009,6 +3030,12 @@ class IfcModel:
             self._wc_scanned = True
             for r in list(f.by_type("IfcRelConnectsPathElements")):
                 if not self._wc_owned(r):
+                    # 결함 파일(W2 백열두 번째 PR): 투영 표식이 있고 한쪽 끝이 빈 관계는 연결이 아니다. 그대로 두면 그 쌍이 조인인 동안의 세션은 같은 GlobalId 로
+                    # 새것을 만들며 지우지만, 벽을 지운 뒤 다시 연 세션에는 남아 같은 모델의 IFC 가 갈렸다. 남은 끝이 저작 벽이거나 없으면 처음 훑을 때 치운다
+                    if getattr(r, "Description", None) == WALLCONN_MARK and (r.RelatingElement is None or r.RelatedElement is None):
+                        gid = getattr(r.RelatingElement or r.RelatedElement, "GlobalId", None)
+                        if (r.RelatingElement is None and r.RelatedElement is None) or authored is None or authored(gid):
+                            f.remove(r)
                     continue
                 pair = (r.RelatingElement.GlobalId, r.RelatedElement.GlobalId)
                 if pair in self._wc or pair[0] not in self.ents or pair[1] not in self.ents:
