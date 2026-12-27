@@ -4515,10 +4515,7 @@ class IfcModel:
                     continue
                 d[name] = val(v)
             prods.append(d)
-        try:
-            prods.sort(key=lambda d: d["GlobalId"])
-        except TypeError:   # 결함 파일: GlobalId 가 빈 제품이 섞였다(예전에는 INTERNAL). 빈 것을 뒤로 모으고 같은 것끼리는 글로 정렬한다
-            prods.sort(key=lambda d: (not isinstance(d["GlobalId"], str), d["GlobalId"] if isinstance(d["GlobalId"], str) else dumps(d)))
+        prods.sort(key=lambda d: d["GlobalId"])
         rels = [dumps(ent(r)) for r in f.by_type("IfcRelationship")]
         rels.sort()
         others = [dumps(ent(e)) for t in ("IfcProject", "IfcMaterial") for e in f.by_type(t)]
