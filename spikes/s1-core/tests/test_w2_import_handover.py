@@ -9,6 +9,7 @@ import os
 import ifcopenshell
 import pytest
 
+from dobim_core import ifc2x3 as X2
 from dobim_core import ifc_integrity as II
 from dobim_core.engine import Engine
 from test_w2_defect_undo import edit, imported, ok, run
@@ -80,16 +81,52 @@ def parent_imports(monkeypatch) -> list:
     return calls
 
 
-def test_올려서_가져오는_2x3_파일은_결함이_있어도_부모가_가져온다(tmp_path, clean, monkeypatch):
-    """변환은 참조를 따라 재귀해 결과가 호출 깊이에 달릴 수 있다: 자식의 것을 넘겨받지 않는다."""
+@pytest.mark.parametrize("schema", ["IFC2X3", "IFC4X3_ADD2"])
+def test_올리거나_낮춰_가져오는_결함_파일도_부모가_다시_가져오지_않고_결과는_같다(tmp_path, clean, schema, monkeypatch):
+    """W2 백열두 번째 PR(baseline.md 171절): 변환이 호출 깊이에 달리지 않게 되어 2x3·4x3 도 확인 자식의 결과를 넘겨받는다."""
+    if schema == "IFC2X3":
+        src = imported(tmp_path, clean)
+        ok(src.destructive("ifc.export", {"path": "a3.ifc", "schema": schema}))
+        text = defective((src.ws / "a3.ifc").read_text(encoding="utf-8"))
+    else:
+        text = defective(clean).replace("FILE_SCHEMA(('IFC4'))", f"FILE_SCHEMA(('{schema}'))")
+        assert schema in text
+    direct = tmp_path / "direct"
+    direct.mkdir()
+    monkeypatch.setenv(II.PROOF_ENV, "1")
+    a = imported(direct, text)
+    want = run(a, "model.hash")
+    monkeypatch.delenv(II.PROOF_ENV)
+    handed = tmp_path / "handed"
+    handed.mkdir()
+    calls = parent_imports(monkeypatch)
+    b = imported(handed, text)
+    assert calls == []
+    assert {k: v for k, v in b.imported.items() if k != "path"} == {k: v for k, v in a.imported.items() if k != "path"}
+    assert b.imported["schema"] == schema
+    assert run(b, "model.hash") == want
+
+
+def test_스키마_변환은_부른_쪽의_호출_깊이에_달리지_않는다(tmp_path, clean):
+    """참조가 도는 2x3 파일: 변환기는 재귀가 바닥날 때까지 돌고 그 개체들을 건너뛴다. 새 스택에서 돌리므로 얕은 곳과 깊은 곳에서 불러도 같다."""
     src = imported(tmp_path, clean)
     ok(src.destructive("ifc.export", {"path": "a3.ifc", "schema": "IFC2X3"}))
-    text = defective((src.ws / "a3.ifc").read_text(encoding="utf-8"))
-    calls = parent_imports(monkeypatch)
-    other = tmp_path / "x3"
-    other.mkdir()
-    imported(other, text)
-    assert calls == [1]
+    f = ifcopenshell.open(str(src.ws / "a3.ifc"))
+    pl = f.by_type("IfcLocalPlacement")[0]
+    pl.PlacementRelTo = pl
+    text = f.to_string()
+
+    def convert():
+        out, warns = X2.to_ifc4(ifcopenshell.file.from_string(text))
+        return out.to_string().split("DATA;")[1], warns
+
+    def deep(n):
+        return deep(n - 1) if n else II.on_fresh_stack(convert)
+
+    shallow = deep(0)
+    assert any("RecursionError" in w for w in shallow[1])   # 재귀가 실제로 바닥나는 입력이어야 시험이 뜻이 있다
+    for n in (137, 600):
+        assert deep(n) == shallow
 
 
 def test_참조가_도는_파일은_부모가_가져온다(tmp_path, clean, monkeypatch):

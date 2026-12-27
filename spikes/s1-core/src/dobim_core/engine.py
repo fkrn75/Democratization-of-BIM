@@ -732,11 +732,19 @@ class Engine:
         self.rejudged: list[str] = []   # 해시 형식이 바뀌어 다시 판정하며 동결된 요소 id
         self.undo_stack: list[str] = []
         self.redo_stack: list[str] = []
+        # 논리 상태 번호(W2 백열두 번째 PR): 새 편집은 마지막 로그 번호, 되돌리기·다시 실행은 그 편집의 앞·뒤 상태 번호로 돌아간다
+        self._state = 0
+        self._txns: dict[str, list] = {}   # 트랜잭션 -> [앞 상태, 뒤 상태, 마지막으로 뒤집기 직전 리비전]
         for seq, txn, op, _ in log:
             if op != GENESIS_OP:   # 시작 상태 기록은 되돌리기 대상이 아니다
+                self._note_state(op, txn, seq)
                 self._note_entry(op, txn)
         self.has_base = base is not None
-        self._ifc_stale = False   # 되돌리기·다시 실행·롤백 뒤 살아 있는 IFC 투영이 다시 연 것과 다를 수 있다(가져온 프로젝트만, _mark_stale)
+        self._ifc_stale = None   # 되돌리기·다시 실행·롤백 뒤 살아 있는 IFC 투영이 다시 연 것과 다를 수 있다: None | "verify" | "reparse"(_mark_stale)
+        self._flush_mark = -1    # 마지막 flush 가 본 리비전(변경 커맨드 안의 flush 는 head+1). 열기 뒤 flush 가 없으면 -1
+        self._clean: dict[int, tuple] = {}   # 상태 번호 -> (낡지 않은 투영의 의미 해시, IFC 개체 수)
+        self._verify_off = False   # 살아 있는 투영이 한 번이라도 어긋난 세션은 견주지 않고 바로 다시 만든다
+        self._verified = None      # 방금 flush 가 견주며 계산한 의미 해시(ifc_hash 가 다시 계산하지 않게)
         if base is not None and meta.get("closure_format") != CLOSURE_FORMAT:
             self._rejudge_import(base)
         self.ifc = IfcModel(self.project_guid_uuid, base)
@@ -750,6 +758,9 @@ class Engine:
         self.g = Graph(inputs)
         self.g.on_mark = self._spec_mark
         inputs.graph = self.g   # 일괄로 읽은 입력을 이 그래프에 심는다(_Inputs.warm_rows)
+
+    _in_mutate = False   # 변경 커맨드(mutate) 안인가
+    _flushes = 0         # flush 횟수: dry_run·실패 롤백 도중에 투영이 있었는지 본다(복구로 다시 읽어도 이어 센다)
 
     def _reset_projection(self) -> None:
         """IFC 투영 장부를 처음 상태로: 다음 flush 가 모든 요소의 명세를 다시 보고 정의·벽 조인을 처음부터 맞춘다(열기·복구·다시 투영)."""
@@ -1140,14 +1151,74 @@ class Engine:
                              "프로젝트 파일(.dobim)의 로그는 온전하다: 다시 열면 복구된다") from ex
         self._tainted = None
 
-    def _mark_stale(self) -> None:
-        """가져온 프로젝트에서 되돌리기·다시 실행·롤백이 있었다고 적는다(W2 백열한 번째 PR, baseline.md 170절).
+    def _note_state(self, op: str, txn: str, seq: int) -> int:
+        """로그 항목 하나를 논리 상태 번호에 반영한다(_note_entry 로 스택을 바꾸기 **전에** 부른다).
+        되돌리기·다시 실행이면 뒤집는 대상이 마지막으로 적용되기 직전의 리비전을 돌려준다."""
+        if op in ("history.undo", "history.redo"):
+            t = self.undo_stack[-1] if op == "history.undo" else self.redo_stack[-1]
+            rec = self._txns[t]
+            since, rec[2] = rec[2], seq - 1
+            self._state = rec[0] if op == "history.undo" else rec[1]
+            return since
+        if self.undo_stack and self.undo_stack[-1] == txn:
+            self._txns[txn][1] = seq
+        else:
+            self._txns[txn] = [self._state, seq, seq - 1]
+        self._state = seq
+        return seq - 1
+
+    @staticmethod
+    def _ifc_untouched(effects: list) -> bool:
+        """이 효과들을 적용해도(거꾸로 적용해도) IFC 객체에는 아무것도 쓰지 않는가(_apply_effect 의 분기 그대로):
+        관계, 앞뒤가 모두 있는 행 값 변경, IFC 신원이 없는 요소(뷰·주석 등)의 만듦·지움. 속성·재료·부속·IFC 요소의 만듦·지움은 바로 쓴다."""
+        for e in effects:
+            if e[0] == "rel":
+                continue
+            if e[0] != "el":
+                return False
+            _, _, old, new = e
+            if (old is None or new is None) and (new or old)["kind"] not in Q.NON_IFC_KINDS:
+                return False
+        return True
+
+    def _after_history(self, effects: list, since: int) -> None:
+        """되돌리기·다시 실행 뒤(W2 백열두 번째 PR, baseline.md 171절). 뒤집는 대상이 적용된 뒤로 flush 가 없었고(_flush_mark <= since) 그 효과가 IFC 에 바로 쓰는 것이
+        없으면, IFC 객체는 그 편집 전 그대로다(한 번도 건드리지 않았다): 그 상태의 투영이므로 표시하지 않는다.
+        속성·재료 효과가 있으면 다시 열 때 로그에서 그 값을 다시 써(_rebuild_ifc) 같은 상태라도 결과가 달라질 수 있어 늘 다시 만든다."""
+        if not self.has_base or (self._flush_mark <= since and self._ifc_untouched(effects)):
+            return
+        self._mark_stale("reparse" if any(e[0] in ("pset", "mat") for e in effects) else "verify")
+
+    def _mark_stale(self, how: str = "reparse") -> None:
+        """가져온 프로젝트에서 되돌리기·다시 실행·롤백으로 살아 있는 투영이 다시 연 것과 달라졌을 수 있다고 적는다(W2 백열한 번째 PR, baseline.md 170절).
+
+        how="verify" 는 다시 연 결과의 의미 해시가 기록해 둔 그 상태의 해시와 같은 경우다: 다음 flush 가 살아 있는 투영을 먼저 견주고, 같으면 그대로 둔다.
 
         지운 요소를 되살리거나 다시 투영하면 새 IFC 개체가 만들어져, 파일에 있던 개체가 담은 것(분리된 벽과의 조인 관계, 덮개 형상, 개구부 분류,
         관계 이름 등)이 살아 있는 세션에서만 빠지거나 달라진다. 원본(foreign_base)과 로그는 온전해서 다시 열면 같아지므로, IFC 를 내놓기 전에
         (flush_ifc: 해시·내보내기·검증) 로그에서 다시 만든다. 편집과 되돌리기 자체는 느려지지 않는다. 가져온 것이 없는 프로젝트는 해당 없다."""
-        if self.has_base:
-            self._ifc_stale = True
+        if self.has_base and self._ifc_stale != "reparse":
+            self._ifc_stale = how
+
+    def _keeps_live(self) -> bool:
+        """낡음 표시가 "verify" 인 살아 있는 투영을 밀린 투영까지 한 뒤 기록해 둔 그 상태의 (의미 해시, 개체 수)와 견준다. 같으면 원본을 다시 파싱하지 않는다
+        (라이브러리가 파싱한 파일의 메모리를 돌려주지 않는다). 개체 수까지 보는 것은 의미 해시가 읽지 않는 남은 개체(고아)를 놓치지 않으려는 것이다.
+        다르거나 투영이 실패하면 False(호출 쪽이 다시 만든다)."""
+        want = self._clean.get(self._state)
+        if self._ifc_stale != "verify" or want is None or self._verify_off or self._in_mutate or self.ifc.detached_broken or self.conn.in_transaction:
+            return False
+        try:
+            self._project_pass()
+            got = (self.ifc.semantic_hash(), len(self.ifc.f.entity_names()))
+        except Exception as ex:   # 어긋난 투영 위의 투영은 실패할 수 있다: 다시 만든 모델에서 다시 한다(투영 실패 경로가 이미 다시 읽었을 수 있다)
+            internal_error(ex)
+            got = None
+        if got != want or self.ifc.detached_broken:
+            self._verify_off = True
+            return False
+        self._ifc_stale = None
+        self._verified = got[0]
+        return True
 
     def _refresh_projection(self) -> None:
         """되돌리기 뒤의 IFC 투영을 로그에서 다시 만든다. 상태·그래프(도면 캐시)는 두고 IFC 만 새로 만든다.
@@ -1180,7 +1251,7 @@ class Engine:
             FG.attach(ifc, store)
         self._reset_projection()
         self._retouch_ifc_inputs()
-        self._ifc_stale = False
+        self._ifc_stale = None
 
     def _retouch_ifc_inputs(self) -> None:
         """그래프에 있는 IFC 입력 노드를 새 모델의 값과 견줘 달라진 것만 touch 한다. 속성·재료는 일괄 읽기로 견준다(요소마다 읽지 않는다)."""
@@ -1213,12 +1284,14 @@ class Engine:
             "SELECT seq, txn_id, op, inverse FROM op_log WHERE seq > ? ORDER BY seq", (self.head,)).fetchall()
         try:
             for seq, txn, op, inv in rows:
-                for e in invert(json.loads(inv)):
+                effects = invert(json.loads(inv))
+                for e in effects:
                     self._apply_effect(e, persist=False)
+                since = self._note_state(op, txn, seq)
                 self._note_entry(op, txn)
                 self.head = seq
                 if op.startswith("history."):
-                    self._mark_stale()
+                    self._after_history(effects, since)
         except BaseException:
             if self.tainted and not self.conn.in_transaction:
                 self._heal()   # 다시 만들었으면 디스크 기준으로 최신이다
@@ -1266,6 +1339,8 @@ class Engine:
             except sqlite3.OperationalError as ex:
                 raise DobimError("LOCKED", f"프로젝트가 잠겨 있다: {ex}", hint="잠시 뒤 다시 시도하세요") from ex
         applied: list = []
+        flushes = self._flushes
+        self._in_mutate = True
         try:
             self.sync()
             t_sync = time.perf_counter()
@@ -1320,7 +1395,7 @@ class Engine:
             aff = affected_of(applied)
             if dry_run:
                 done, applied[:] = list(applied), []   # 되돌리는 도중 실패해도 실패 경로가 같은 효과를 또 되돌리지 않게
-                self._rollback(done)
+                self._rollback(done, flushes)
                 return {"rev": self.head, "results": results, "seqs": seqs, "affected": aff, "warnings": warnings,
                         "entries": len(entries), "dry_run": True}
             for seq, op, args, inv in entries:
@@ -1328,10 +1403,11 @@ class Engine:
                           "VALUES (?,?,?,?,?,?,?,?)", (seq, txn, self.actor, base, ts, op, args, canon(inv)))
             c.execute("COMMIT")
             for seq, op, _, _ in entries:
+                since = self._note_state(op, txn, seq)
                 self._note_entry(op, txn)
                 self.head = seq
-                if op.startswith("history."):
-                    self._mark_stale()
+                if op.startswith("history."):   # history.* 는 배치에 섞이지 않아 applied 가 곧 그 효과다
+                    self._after_history(applied, since)
             t_end = time.perf_counter()
             self.timing = {"sync_ms": (t_sync - t_start) * 1e3, "apply_ms": (t_apply - t_sync) * 1e3,
                            "t0_ms": (t_t0 - t_apply) * 1e3, "commit_ms": (t_end - t_t0) * 1e3,
@@ -1343,7 +1419,7 @@ class Engine:
                 c.execute("ROLLBACK")
             if applied and not self.tainted:   # 오염이면 되돌리기를 건너뛴다: 어긋난 IFC 에 더 쓰지 않고 바로 다시 만든다
                 try:
-                    self._rollback(applied)
+                    self._rollback(applied, flushes)
                 except BaseException:
                     pass   # 삼키는 것이 아니다: _rollback 이 이미 오염으로 표시했고, 바로 아래에서 로그로 다시 만든다
             if self.tainted:
@@ -1356,6 +1432,8 @@ class Engine:
             if isinstance(ex, sqlite3.OperationalError) and "locked" in str(ex):
                 raise DobimError("LOCKED", f"프로젝트가 잠겨 있다: {ex}") from ex
             raise internal_error(ex) from ex
+        finally:
+            self._in_mutate = False
 
     def _restamp_parent(self, row: dict) -> None:
         """보 시스템의 자식 보(W2 스물네 번째 PR)가 생기거나 사라지면 시스템의 투영을 다시 하게 한다: 집합 관계는 시스템 명세(자식 id 목록)가 그대로여도
@@ -1366,14 +1444,17 @@ class Engine:
                 if par is not None:
                     self._unstamp(par)
 
-    def _rollback(self, applied: list) -> None:
-        """적용한 효과를 거꾸로 되돌린다. 도중에 실패하면 오염으로 표시하고 예외를 올린다."""
+    def _rollback(self, applied: list, flushes: int | None = None) -> None:
+        """적용한 효과를 거꾸로 되돌린다. 도중에 실패하면 오염으로 표시하고 예외를 올린다. flushes = 커맨드를 시작할 때의 flush 횟수.
+
+        도중에 flush 가 없었고 효과가 IFC 에 바로 쓰는 것이 없으면 IFC 객체는 그대로라 낡음 표시를 하지 않는다. 아니면 "verify": 롤백은 상태·로그를
+        바꾸지 않아, 다시 연 결과의 해시는 기록해 둔 지금 상태의 해시 그대로다."""
         try:
             for e in invert(applied):
                 self._apply_effect(e, persist=False)
             self._touch_pending()
-            if applied:
-                self._mark_stale()
+            if applied and not (flushes == self._flushes and self._ifc_untouched(applied)):
+                self._mark_stale("verify")
         except BaseException as rb:
             self._tainted = self._tainted or f"롤백 실패({type(rb).__name__})"
             raise
@@ -1387,6 +1468,7 @@ class Engine:
         0.7초짜리 편집 flush 에 4초 정지가 얹히기도 했다(bench: 벽 200개를 옮긴 뒤 flush). flush 안에서는 멈춰 두면 정지가 flush 시간에 끼지 않는다."""
         gc_on = gc.isenabled()
         gc.disable()
+        self._flushes += 1
         try:
             return self._flush_ifc()
         finally:
@@ -1396,8 +1478,16 @@ class Engine:
     def _flush_ifc(self) -> int:
         self.sync()
         self._touch_pending()
+        self._flush_mark = max(self._flush_mark, self.head + (1 if self._in_mutate else 0))
         if (self._ifc_stale or self.ifc.detached_broken) and not self.conn.in_transaction:   # 되돌리기 뒤: 다시 연 것과 같은 투영을 로그에서 만든다(_mark_stale)
-            self._refresh_projection()   # sync 뒤에 본다: 방금 따라잡은 다른 연결의 되돌리기까지 담는다
+            if self._keeps_live():   # sync 뒤에 본다: 방금 따라잡은 다른 연결의 되돌리기까지 담는다
+                return 0
+            if self._ifc_stale or self.ifc.detached_broken:   # 견주다 전체 복구를 했으면 표시가 이미 없다
+                self._refresh_projection()
+        return self._project_pass()
+
+    def _project_pass(self) -> int:
+        """밀린 투영: 바뀐 요소의 명세와 정의를 IFC 에 맞춘다."""
         n = 0
         # 어떤 요소를 볼 것인가(W2 아흔다섯 번째 PR, baseline.md 154절). 예전에는 투영 대상 요소 전부(5만 요소 모델에서 편집 1개 뒤에도 약 5만 2천 번)에
         # ifc_spec 을 물어 스탬프를 견줬다. 명세 값이 달라지려면 그 노드가 먼저 "확인 필요"로 표시돼야 하므로(Graph.on_mark -> _spec_dirty),
@@ -1740,8 +1830,12 @@ class Engine:
         return digest(bundle)
 
     def ifc_hash(self) -> str:
+        self._verified = None
         self.flush_ifc()
-        return self.ifc.semantic_hash()
+        got, self._verified = self._verified or self.ifc.semantic_hash(), None
+        if self.has_base and not (self._ifc_stale or self.ifc.detached_broken or self._in_mutate or self.conn.in_transaction):
+            self._clean[self._state] = (got, len(self.ifc.f.entity_names()))   # 되돌아온 투영을 견줄 기준(_keeps_live)
+        return got
 
     def hashes(self) -> dict:
         return {"rev": self.head, "state": self.state_hash(), "derived": self.derived_hash(),

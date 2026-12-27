@@ -51,7 +51,7 @@ def fresh(w) -> tuple:
 
 
 def edit_and_undo(w):
-    run(w, "wall.set", {"id": F.W3, "height": 2900})
+    run(w, "pset.set", {"id": F.W3, "pset": "Note", "prop": "memo", "value": "x"})   # 속성 효과의 되돌리기는 늘 다시 만든다(171절)
     linework(w)
     run(w, "history.undo")
 
