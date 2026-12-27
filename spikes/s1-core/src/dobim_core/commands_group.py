@@ -32,6 +32,7 @@ from dobim_core import schedules as S
 from dobim_core import xform as X
 from dobim_core.commands import A, Id, Name, Num, Point2, command, row
 from dobim_core.errors import DobimError
+from dobim_core.names import name_key
 
 IDS_MAX = K.GROUP_MEMBERS_MAX
 ANS_IDS = 100
@@ -204,8 +205,8 @@ def _write_members(ctx, pairs: list, xf: X.Xf, lvl: tuple) -> list:
                     hi2, lo2 = max(t, idmap[so]), min(t, idmap[so])
                     ctx.rel("join_through", hi2, lo2, closer == hi2)
         sp, tp = ctx.psets(s), ctx.psets(t)
-        for pset in sorted(set(sp) | set(tp)):
-            for prop in sorted(set(sp.get(pset, {})) | set(tp.get(pset, {}))):
+        for pset in sorted(set(sp) | set(tp), key=name_key):
+            for prop in sorted(set(sp.get(pset, {})) | set(tp.get(pset, {})), key=name_key):
                 ctx.set_prop(t, pset, prop, sp.get(pset, {}).get(prop))
         ctx.set_material(t, ctx.material(s))
     return warn_top

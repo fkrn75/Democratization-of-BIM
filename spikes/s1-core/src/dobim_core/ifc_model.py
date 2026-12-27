@@ -526,9 +526,21 @@ def make_norm(f=None):
     def seq(v):
         out = [round(x, 6) + 0.0 if type(x) is float else val(x) for x in v]
         # 관계의 대상 목록은 집합이다. 삽입 순서가 해시에 새면 안 된다.
-        if out and isinstance(out[0], dict) and all(isinstance(x, dict) and set(x) == {"ref"} for x in out):
-            out.sort(key=ref_key)
-        elif len(out) > 1 and all(isinstance(x, dict) for x in out) and any(len(x) == 1 and "ref" in x for x in out):
+        # 대부분의 목록은 좌표(수)라 첫 항목만 보고 끝낸다(W2 백열세 번째 PR, baseline.md 172절: 목록마다 생성기를 두 번 만들던 것이 해시 시간의 몫이었다).
+        if not out or not isinstance(out[0], dict):
+            return out
+        refs = 0
+        for x in out:
+            if not isinstance(x, dict):
+                return out
+            if len(x) == 1 and "ref" in x:
+                refs += 1
+        if refs == len(out):
+            try:
+                out.sort(key=ref_key)
+            except TypeError:   # 결함 파일: GlobalId 가 빈 제품이 섞이면 빈 값과 글을 견줄 수 없다. 글로 정렬한다(예전에는 INTERNAL)
+                out.sort(key=enc)
+        elif refs and len(out) > 1:
             # 결함 파일(W2 백열두 번째 PR): 층 담기 같은 관계의 대상에 제품이 아닌 객체가 섞이면 순서(라이브러리의 집합 반복 = STEP 번호에 달림)가 해시에 새어
             # 편집 직후의 세션과 다시 연 세션이 갈렸다. 제품을 담은 객체 목록은 관계의 대상 집합이라 글로 정렬한다
             out.sort(key=enc)
@@ -554,26 +566,28 @@ def make_norm(f=None):
         return v
 
     def ent(e):
+        k = e.id()   # 0 이면 파일에 독립 번호가 없는 값 래퍼(IfcLabel 등)다. 캐시하면 값이 섞인다
+        if k:   # 제품·타입은 캐시에 넣지 않으므로 캐시를 먼저 봐도 값이 같고, 다시 보는 객체에는 클래스를 묻지 않는다
+            o = memo.get(k)
+            if o is not None:
+                return o
         ty = e.is_a()
         gi = ref_idx.get(ty)
         if gi is None:
             gi = ref_idx[ty] = e.get_argument_index("GlobalId") if (e.is_a("IfcProduct") or e.is_a("IfcTypeObject")) else -1
         if gi >= 0:
             return {"ref": e.get_argument(gi)}
-        k = e.id()   # 0 이면 파일에 독립 번호가 없는 값 래퍼(IfcLabel 등)다. 캐시하면 값이 섞인다
-        if k:
-            o = memo.get(k)
-            if o is not None:
-                return o
         info = cpp(e, False, False) if cpp is not None else info_of(e)
         out = {"t": info.pop("type")}
         for name, v in info.items():
             if name == "GlobalId" or name == "OwnerHistory":
                 continue
             out[name] = val(v)
-        for setattr_ in ("HasProperties", "Units"):  # IFC 에서 집합인 속성: 순서는 부산물이다
-            if type(out.get(setattr_)) is list:   # 깨진 파일은 집합 자리가 비어(None) 있거나 다른 값일 수 있다
-                out[setattr_].sort(key=enc)
+        # HasProperties·Units 는 IFC 에서 집합인 속성이라 순서가 부산물이다. 대부분의 객체에는 없어 이름이 있는지만 먼저 본다
+        if "HasProperties" in out and type(out["HasProperties"]) is list:   # 깨진 파일은 집합 자리가 비어(None) 있거나 다른 값일 수 있다
+            out["HasProperties"].sort(key=enc)
+        if "Units" in out and type(out["Units"]) is list:
+            out["Units"].sort(key=enc)
         if k:
             memo[k] = out
         return out
@@ -4501,7 +4515,10 @@ class IfcModel:
                     continue
                 d[name] = val(v)
             prods.append(d)
-        prods.sort(key=lambda d: d["GlobalId"])
+        try:
+            prods.sort(key=lambda d: d["GlobalId"])
+        except TypeError:   # 결함 파일: GlobalId 가 빈 제품이 섞였다(예전에는 INTERNAL). 빈 것을 뒤로 모으고 같은 것끼리는 글로 정렬한다
+            prods.sort(key=lambda d: (not isinstance(d["GlobalId"], str), d["GlobalId"] if isinstance(d["GlobalId"], str) else dumps(d)))
         rels = [dumps(ent(r)) for r in f.by_type("IfcRelationship")]
         rels.sort()
         others = [dumps(ent(e)) for t in ("IfcProject", "IfcMaterial") for e in f.by_type(t)]

@@ -40,6 +40,7 @@ from dobim_core import viewdefs as VD
 from dobim_core.errors import DobimError, internal_error
 from dobim_core.graph import Graph, RefGraph
 from dobim_core.ifc_model import CLOSURE_FORMAT, IfcModel
+from dobim_core.names import name_key
 from dobim_core import kinds as K
 from dobim_core.kinds import EFFECTS, ELEMENT_KINDS, PROJECTED_KINDS, REL_KINDS, layers_label
 from dobim_core.registry import Command
@@ -82,7 +83,21 @@ def invert(effects: list) -> list:
 
 
 def canon(obj: Any) -> str:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    try:
+        return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except TypeError:
+        # 결함 파일의 값은 사전 열쇠가 빈 값(이름 없는 속성셋·속성)과 글이 섞일 수 있어 정렬이 실패한다(W2 백열세 번째 PR, baseline.md 172절).
+        # 그때만 글이 아닌 열쇠를 글로 바꿔 다시 쓴다. 섞이지 않은 값은 위에서 이전과 같은 글이 된다
+        return json.dumps(_str_keys(obj), sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _str_keys(obj: Any) -> Any:
+    """사전 열쇠를 모두 글로 바꾼 사본. 글이 아닌 열쇠는 앞에 NUL 을 붙여 같은 모양의 글 열쇠(예: 이름이 "None" 인 속성셋)와 겹치지 않게 한다."""
+    if isinstance(obj, dict):
+        return {k if isinstance(k, str) else "\x00" + repr(k): _str_keys(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_str_keys(v) for v in obj]
+    return obj
 
 
 def log_args(model) -> str:
@@ -995,7 +1010,7 @@ class Engine:
         self.ifc.set_appearance(self.appearance_map(), restyle=False)   # 재료를 만들기 전에 외관 정의 표를 놓는다(처음부터 맞는 스타일로 만든다)
         # 속성 효과는 (요소, 속성셋) 단위로 묶어 쓴다. 새 속성셋은 일괄 쓰기기(IfcModel.pset_writer)가 같은 엔티티를 같은 순서로 직접 만들어
         # 속성 하나마다 API 를 도는 시간(위상 모델 열기 +16s)을 줄인다. 쓰기기가 맡지 못하는 묶음(측정 형식·템플릿 속성셋·이미 있는 속성셋·삭제 등)은 예전 경로 그대로다
-        items = sorted(psets.items(), key=lambda kv: kv[0])
+        items = sorted(psets.items(), key=lambda kv: (kv[0][0], name_key(kv[0][1]), name_key(kv[0][2])))   # 결함 파일: 이름 없는 속성셋·속성이 섞인다
         writer = self.ifc.pset_writer()
         n, i = len(items), 0
         while i < n:
@@ -1803,11 +1818,25 @@ class Engine:
     def state_dump(self) -> dict:
         self.sync()
         ids = sorted(self.st.el)
+        real = [i for i in ids if self.st.el[i]["kind"] not in Q.NON_IFC_KINDS]
+        # 속성·재료는 관계를 한 번 훑는 일괄 읽기로 읽는다(값은 요소마다 get_psets·get_material 을 부른 것과 같다, W2 백열세 번째 PR).
+        # IFC 에 없는 요소는 요소마다 읽을 때 실패했으므로(투영이 어긋난 것) 일괄 읽기가 빈 값으로 감추지 않게 먼저 확인한다
+        for i in real:
+            self.ifc.ents[i]
+        layered = {i for i in real if self.st.el[i]["kind"] in ("wall", "slab", "roof") and "layers" in self.st.el[i]["params"]}
+        plain_ids = [i for i in real if i not in layered]
+        try:
+            psets = self.ifc.psets_bulk(real)
+            mats = self.ifc.materials_bulk(plain_ids)
+        except Exception:   # noqa: BLE001  결함 파일(관계 대상이 객체 목록이 아님 등): 일괄 훑기가 못 읽는 모양이면 요소마다 읽는다(이전과 같은 결과·같은 실패)
+            psets = {i: self.ifc.get_psets(i) for i in real}
+            mats = {i: self.ifc.get_material(i) for i in plain_ids}
+        mats.update((i, self._material_label(i)) for i in layered)
         return {
             "elements": [[i, self.st.el[i]] for i in ids],
             "relations": self.st.relations(),
-            "psets": {i: p for i in ids if self.st.el[i]["kind"] not in Q.NON_IFC_KINDS and (p := self.ifc.get_psets(i))},
-            "materials": {i: m for i in ids if self.st.el[i]["kind"] not in Q.NON_IFC_KINDS and (m := self._material_label(i)) is not None},
+            "psets": {i: p for i in real if (p := psets[i])},
+            "materials": {i: m for i in real if (m := mats[i]) is not None},
         }
 
     def _material_label(self, eid: str):

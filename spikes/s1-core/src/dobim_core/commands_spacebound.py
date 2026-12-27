@@ -29,6 +29,7 @@ from dobim_core import spacebound as SB
 from dobim_core import spacesep as SS
 from dobim_core import spaceredund as SR
 from dobim_core.commands import A, Id, command
+from dobim_core.names import by_name
 
 IDS_MAX = 2000
 LIST_MAX = 200   # 응답에 싣는 개수 상한(넘으면 앞에서부터 싣고 *_count 로 전체 수를 알린다)
@@ -463,7 +464,7 @@ def fill_new(ctx, res, keep, old) -> tuple:
             ctx.put_el(sid, C.row("space", "IfcSpace", "space.basic", sp))
             ctx.rel("on_level", sid, lv, True)
             for pset in (PH.PSET, DO.PSET):   # 원래 실의 위상·옵션 소속을 이어받는다(작업 위상으로 표시하지 않는다)
-                for prop, val in sorted(ctx.psets(origin).get(pset, {}).items()):
+                for prop, val in by_name(ctx.psets(origin).get(pset, {}).items()):
                     ctx.set_prop(sid, pset, prop, val)
             cover.append((sid, sp["boundary"], sp.get("holes", ())))
             grid_cov = SB.Grid((e, b) for e, b, _h in cover)   # 겹치는 새 영역이 둘 이상 생기지 않게 다시 색인한다(드물다)

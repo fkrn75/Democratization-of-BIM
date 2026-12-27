@@ -14,6 +14,7 @@ from math import sqrt
 
 from dobim_core import beams as BM
 from dobim_core import kinds as K
+from dobim_core.names import name_key
 from dobim_core import padq as PQ
 from dobim_core import punits as PU
 from dobim_core import queries as Q
@@ -221,8 +222,8 @@ def _level_of(g, e, kind):
 def _pset_any(g, e, prop):
     """Pset_*Common 중 prop 값(처음 찾은 것). 일람표의 내화 등급·외부 여부 칸."""
     ps = Q.psets(g, e) or {}
-    for name in sorted(ps):
-        if name.endswith("Common") and prop in ps[name]:
+    for name in sorted(ps, key=name_key):
+        if isinstance(name, str) and name.endswith("Common") and prop in ps[name]:
             return ps[name][prop]
     return None
 
