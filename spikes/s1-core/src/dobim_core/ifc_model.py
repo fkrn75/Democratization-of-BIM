@@ -1080,6 +1080,7 @@ class IfcModel:
         # 패밀리 타입(IfcTypeObject): 가져오기가 의도를 복원한 타입(ftype)만 요소가 된다. 요소가 아닌 타입은 파일에 그대로 남아야 하므로
         # 제품 색인(_by_gid, prune 이 요소 아닌 것을 지운다)과 따로 둔다
         self._types_by_gid = {e.GlobalId: e for e in self.f.by_type("IfcTypeObject") if getattr(e, "GlobalId", None)}
+        self._orig_ids = frozenset(self._by_gid) | frozenset(self._types_by_gid)   # 파일을 열 때 있던 것: 지웠다가 되살릴 때는 새 저작이 아니다
         for m in self.f.by_type("IfcMaterial"):
             self._mats.setdefault(m.Name, m)
         # 평면 기호 문맥('Plan' 하위 문맥 FootPrint): 파일에 이미 있으면 그것을 쓴다(패밀리 투영이 중복해서 만들지 않게)
@@ -1465,11 +1466,13 @@ class IfcModel:
                 return
             if kind == "foreign":
                 raise DobimError("INTERNAL", f"가져온 파일에 외래 요소가 없다: {eid}")
-            self.require_authoring()
+            # 가져온 파일에 있던 요소를 되살리는 것(지우기 되돌리기)은 새 저작이 아니다: 다시 연 세션은 그 요소를 이어받으므로 같게 만든다
+            if eid not in self._orig_ids:
+                self.require_authoring()
         e = api_root.create_entity(f, ifc_class=IFC_CLASS.get(kind) or ifc_class)
         self.kinds[eid] = kind
         e.GlobalId = eid
-        if kind == "level":
+        if kind == "level" and self.building is not None:   # 건물이 없는 파일의 층은 되살릴 때만 여기에 온다
             api_aggregate.assign_object(f, products=[e], relating_object=self.building)
             e.ObjectPlacement = self._placement(self.building.ObjectPlacement)
         self.ents[eid] = e
@@ -1510,6 +1513,20 @@ class IfcModel:
                 continue
             self.create_identity(eid, kind, ifc_class)
 
+    def _mapped_by_others(self, t) -> bool:
+        """타입 t 의 표현 지도를 패밀리 인스턴스가 아닌 제품(다른 도구가 만든 요소)의 매핑 항목이 쓰는가."""
+        f = self.f
+        for m in t.RepresentationMaps or ():
+            for it in f.get_inverse(m):
+                if not it.is_a("IfcMappedItem"):
+                    continue
+                for rep in f.get_inverse(it):
+                    for shape in (getattr(rep, "OfProductRepresentation", None) or ()) if rep.is_a("IfcRepresentation") else ():
+                        for owner in getattr(shape, "ShapeOfProduct", None) or ():
+                            if self.kinds.get(owner.GlobalId) != "finst":
+                                return True
+        return False
+
     def remove_identity(self, eid: str) -> list:
         """요소의 IFC 신원을 지운다. 벽이면 그 벽에 뚫린 개구부가 (ifcopenshell 의 remove_product 로) 함께 사라지므로,
         그 개구부를 투영 상태(self.openings)에서도 먼저 뺀다: 안 그러면 다음 투영이 이미 없는 개구부를 또 지우려다 터진다
@@ -1545,7 +1562,9 @@ class IfcModel:
             for d in users:
                 self.base_ents.discard(d)
             lost += users
-            fp.unproject_type(self, eid)
+            # 다른 도구가 만든 요소가 이 타입의 표현 지도를 매핑해 그리면 지도를 여기서 먼저 지우지 않는다: 지도만 지우면 그 매핑 항목의 MappingSource 가
+            # 빈 채 남아(무효 IFC) 다시 연 결과와 갈라진다. 아래 _remove_product 가 다시 열 때(prune)와 같은 길로 지도와 그 매핑 표현을 함께 치운다
+            fp.unproject_type(self, eid, keep_maps=self.base_mode and self._mapped_by_others(e))
         cur_mat = ue.get_material(e, should_inherit=False)
         lset = usage_set(cur_mat) if our_usage(cur_mat) else None
         self._remove_product(e)   # 실패하면 ents 가 그대로라 상태가 설명 가능하다(순서: 지운 뒤에 목록에서 뺀다)

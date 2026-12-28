@@ -196,3 +196,36 @@ def test_이름_없는_속성이_있는_요소를_지우고_되돌린다(tmp_pat
     ok(w.run("history.undo", {}))
     assert model_hash(w) == before
     assert reopened(w) == before
+
+
+# ---------------------------------------------------------------- 결함 파일: 편집 직후 = 다시 연 세션
+def test_건물이_없는_파일에서_지우기를_되돌릴_수_있다(tmp_path, clean):
+    f = parse(clean)
+    f.remove(f.by_type("IfcBuilding")[0])
+    w = load(tmp_path, f)
+    items = ok(w.run("element.query", {"limit": 500}))["items"]
+    targets = [next(x["id"] for x in items if x["kind"] == k and "origin" not in x) for k in ("door", "wall")]
+    for eid in targets:
+        before = model_hash(w)
+        ok(run_confirm(w, "element.delete", {"id": eid}))
+        ok(w.run("history.undo", {}))
+        assert model_hash(w) == before, eid
+        assert reopened(w) == before, eid
+
+
+def test_외래_요소가_표현_지도를_쓰는_타입을_지워도_다시_연_것과_같다(tmp_path):
+    src = S.Bench(tmp_path / "src")
+    S.build_authored(src)
+    inst = "2" + "0" * 19 + "w2"
+    ok(src.run("family.place", {"id": inst, "family": "window.framed", "type_values": {"width": 1200, "height": 1200}, "host": F.W2, "offset": 2000, "elevation": 800}))
+    f = parse(src.export("a.ifc").read_text(encoding="utf-8"))
+    no_intent(f, inst)
+    w = load(tmp_path / "w", f)
+    ftype = next(x["id"] for x in ok(w.run("element.query", {"kind": "ftype"}))["items"])
+    before = model_hash(w)
+    ok(run_confirm(w, "element.delete", {"id": ftype}))
+    after = model_hash(w)
+    assert reopened(w) == after
+    ok(w.run("history.undo", {}))
+    assert model_hash(w) == before
+    assert reopened(w) == before
