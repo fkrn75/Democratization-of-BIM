@@ -129,8 +129,8 @@ def test_스키마_변환은_부른_쪽의_호출_깊이에_달리지_않는다(
         assert deep(n) == shallow
 
 
-def test_참조가_도는_파일은_부모가_가져온다(tmp_path, clean, monkeypatch):
-    """참조가 도는 파일은 대부분 확인에서 거절된다. 통과하는 것은 자식의 것을 넘겨받지 않는다(훑기 결과에 순환을 적어 흉내 낸다)."""
+def test_참조가_도는_파일도_자식이_재귀_한계에_닿지_않았으면_넘겨받는다(tmp_path, clean, monkeypatch):
+    """W2 백열세 번째 PR(baseline.md 172절): 참조가 도는 파일은 자식의 가져오기에서 RecursionError 가 없었을 때만 넘겨받는다(훑기 결과에 순환을 적어 흉내 낸다)."""
     real = II.scan
 
     def cyclic(f):
@@ -141,4 +141,50 @@ def test_참조가_도는_파일은_부모가_가져온다(tmp_path, clean, monk
     monkeypatch.setattr(II, "scan", cyclic)
     calls = parent_imports(monkeypatch)
     imported(tmp_path, defective(clean))
-    assert calls == [1]
+    assert calls == []
+
+
+@pytest.mark.parametrize("recursed,taken", [(False, True), (True, False), (None, False)])
+def test_순환_파일의_넘겨받기는_재귀_기록이_없으면_하지_않는다(tmp_path, recursed, taken):
+    source, project = b"source", b"project-bytes"
+    meta = {"result": {"rev": 0}, "source_sha256": hashlib.sha256(source).hexdigest(), "project_sha256": hashlib.sha256(project).hexdigest()}
+    if recursed is not None:
+        meta["recursed"] = recursed
+    (tmp_path / II.RESULT).write_text(json.dumps(meta), encoding="utf-8")
+    (tmp_path / II.HANDED).write_bytes(project)
+    got: dict = {}
+    II._collect(tmp_path, source, got, True)
+    assert ("project" in got) is taken
+
+
+def test_재귀_한계_감시는_삼킨_오류와_C_안의_오류도_센다():
+    def deep():
+        deep()
+
+    def nested():
+        x: list = []
+        for _ in range(100_000):
+            x = [x]
+        return repr(x)   # C 코드의 재귀
+
+    for fn in (deep, nested):
+        hit, stop = II._watch_recursion()
+        try:
+            assert hit == [False]
+            try:
+                fn()
+            except RecursionError:
+                pass
+        finally:
+            stop()
+        assert hit == [True], fn.__name__
+    hit, stop = II._watch_recursion()
+    try:
+        {}.get("x")
+        try:
+            int("x")
+        except ValueError:
+            pass
+    finally:
+        stop()
+    assert hit == [False]

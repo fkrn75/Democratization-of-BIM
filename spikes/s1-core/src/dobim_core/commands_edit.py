@@ -23,6 +23,7 @@ from dobim_core import fixture as F
 from dobim_core import hostfit as HF
 from dobim_core import kinds as K
 from dobim_core import xform as X
+from dobim_core.names import by_name, name_key
 from dobim_core.commands import (RAIL_SRC, RESERVED_PSET, A, Id, Name, Num, Pos, PropName, PropValue, PsetName, _apply_top_level, _follow_railings, _hosted_span, _in_split_history,
                                  _xcut_refs, command)
 from dobim_core.errors import DobimError
@@ -333,8 +334,8 @@ def _copy_set(ctx, sel: list, xf: X.Xf, level, ids: list, warn_top: list) -> lis
             if o in s:
                 ctx.rel("joins", min(nid, mp[o]), max(nid, mp[o]), True)
                 C.carry_join_order(ctx, e, o, nid, mp[o])
-        for pset, props in sorted(ctx.psets(e).items()):
-            for prop in sorted(props):
+        for pset, props in by_name(ctx.psets(e).items()):
+            for prop in sorted(props, key=name_key):
                 ctx.set_prop(nid, pset, prop, props[prop])
         ctx.set_material(nid, ctx.material(e))
     for e in sel:   # 보 시스템·트러스 복사본의 자식 보(레벨 관계가 선 뒤에 만든다)

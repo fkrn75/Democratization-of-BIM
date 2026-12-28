@@ -27,6 +27,7 @@ from dobim_core import fixture as F
 from dobim_core import hostfit as HF
 from dobim_core import limits, merge
 from dobim_core import queries as Q
+from dobim_core.names import by_name, name_key
 from dobim_core import registry
 from dobim_core import spacesep as SS
 from dobim_core.errors import DobimError
@@ -1346,8 +1347,8 @@ def wall_split(ctx, a: WallSplit):
         ctx.rel("succ", nid, nx, True)
     ctx.rel("succ", a.id, nid, True)
     _assert_succ_acyclic(ctx, a.id)
-    for pset, props in sorted(ctx.psets(a.id).items()):
-        for prop in sorted(props):
+    for pset, props in by_name(ctx.psets(a.id).items()):
+        for prop in sorted(props, key=name_key):
             ctx.set_prop(nid, pset, prop, props[prop])
     ctx.set_material(nid, ctx.material(a.id))
     if ctx.st.by_kind.get("foundation"):   # 줄 기초(W2 스물아홉 번째 PR)도 분할점에서 둘로 나눈다(시작 쪽 끝 연장은 W, 끝 쪽 끝 연장은 새 벽의 새 기초가 가진다). 기초가 없으면 아무 일도 없다
@@ -1451,8 +1452,8 @@ def _cascade_view_annots(ctx, vid) -> list:
 def _delete_one(ctx, eid):
     released = _release_railings(ctx, eid) if ctx.row(eid)["kind"] in ("stair", "slab") else []   # 이 원본이 낸 난간은 독립 난간으로 남는다
     ctx.attach(eid)   # 외래 부속(타입·수량 세트·분류·스타일 등)을 지우기 전에 효과로 남긴다: 실행 취소가 되살린다
-    for pset, props in sorted(ctx.psets(eid).items()):   # IFC 안의 삽입 순서에 기대지 않는다(로그 결정성)
-        for prop in sorted(props):
+    for pset, props in by_name(ctx.psets(eid).items()):   # IFC 안의 삽입 순서에 기대지 않는다(로그 결정성)
+        for prop in sorted(props, key=name_key):
             ctx.set_prop(eid, pset, prop, None)
     if not ctx.complex_material(eid):   # 층 구성 같은 복합 재료는 이름 하나로 되살릴 수 없어 부속 스냅숏이 맡는다
         ctx.set_material(eid, None)
@@ -4572,7 +4573,7 @@ def element_get(ctx, a: ElementGet):
                           "start_top": lv + gm["top"][0][2], "end_top": lv + gm["top"][-1][2], "posts": len(gm["posts"])}
     # 속성: (속성셋, 속성) 순서로 펼쳐 키셋 커서로 나눈다. 값이 길어 상한을 넘는 옛 값은 앞 255자만 보이고 clipped 에 적는다.
     psets = ctx.psets(a.id)
-    pairs = [[ps, pr, psets[ps][pr]] for ps in sorted(psets) for pr in sorted(psets[ps])]
+    pairs = [[ps, pr, psets[ps][pr]] for ps in sorted(psets, key=name_key) for pr in sorted(psets[ps], key=name_key)]
     after = _dec_cursor(a.cursor, "pair")
     start_i = 0 if after is None else next((i for i, t in enumerate(pairs) if [t[0], t[1]] > after), len(pairs))
     window, clipped = [], []

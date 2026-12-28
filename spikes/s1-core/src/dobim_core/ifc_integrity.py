@@ -13,6 +13,8 @@
 
 확인 자식은 부모와 같은 인자로 가져오므로, 부모는 확인을 통과한 자식의 프로젝트 파일을 그대로 쓰고 같은 파일을 다시 가져오지 않는다(handover,
 W2 백열한 번째 PR). 확인 범위(가져오기·검증·해시·내보내기)는 그대로다. 자식이 남긴 파일·원본의 해시가 맞지 않으면 부모가 이전처럼 직접 가져온다.
+참조가 도는 파일은 따라가는 코드가 재귀 한계에 닿으면 결과가 호출 깊이에 달릴 수 있다: 자식의 가져오기에서 RecursionError 가 한 번도 나지 않았을
+때만 넘겨받는다(W2 백열세 번째 PR, baseline.md 172절).
 
 참조 그래프에서 제품·타입 객체를 가리키는 올바른 참조는 의미 해시(ifc_model.make_norm)가 GlobalId 로 접으므로 담지 않고, 스키마상 서로 되돌아올
 수 없는 클래스 사이의 참조(돌출 -> 프로파일 등)도 담지 않는다(큰 파일의 메모리). 종류가 어긋난 참조가 하나라도 있으면 그 가정이 깨지므로
@@ -229,8 +231,6 @@ def proof(source: bytes, s: Scan) -> None:
     s.handover = {"args": 가져오기 인자, "source": 원본 바이트를 내는 함수(바뀌었으면 None)}: 자식은 source 대신 그 원본을 가져오고, 통과하면
     가져온 프로젝트 파일 바이트("project")와 응답("result")을 여기에 담는다(온전할 때만)."""
     handover = s.handover
-    if handover is not None and (s.cycle or s.loop):   # 참조가 도는 파일은 따라가는 코드의 결과가 호출 깊이에 달릴 수 있다: 부모가 직접 가져온다
-        handover = None
     if handover is not None:
         original = handover["source"]()   # 가져오기 앞 단계(GlobalId 되돌리기)가 바꾸기 전의 바이트: 자식이 같은 단계를 거친다
         if original is None:   # 그 사이 파일이 바뀌었다: 확인만 하고 넘겨받지 않는다
@@ -265,18 +265,20 @@ def proof(source: bytes, s: Scan) -> None:
         if not started.exists():
             _cannot_start(code, s)
         if handover is not None and not r.returncode:
-            _collect(Path(d), source, handover)
+            _collect(Path(d), source, handover, bool(s.cycle or s.loop))
     if r.returncode:
         _refuse(f"처리할 수 없다({code}). {s.why()}")
 
 
-def _collect(folder: Path, source: bytes, handover: dict) -> None:
+def _collect(folder: Path, source: bytes, handover: dict, cyclic: bool = False) -> None:
     """자식이 남긴 프로젝트 파일과 응답을 확인해 handover 에 담는다. 없거나(자식의 가져오기가 거절됨) 덜 쓰였거나 다른 원본의 것이면 아무것도 담지
-    않는다(부모가 직접 가져온다)."""
+    않는다(부모가 직접 가져온다). cyclic(참조가 도는 파일)이면 자식의 가져오기에서 재귀 한계에 닿지 않았다는 기록이 있어야 담는다."""
     try:
         meta = json.loads((folder / RESULT).read_text(encoding="utf-8"))
         project = (folder / HANDED).read_bytes()
         if meta["source_sha256"] != hashlib.sha256(source).hexdigest() or meta["project_sha256"] != hashlib.sha256(project).hexdigest():
+            return
+        if cyclic and meta.get("recursed") is not False:
             return
         handover["result"], handover["project"] = dict(meta["result"]), project
     except (OSError, ValueError, KeyError, TypeError):
@@ -387,6 +389,32 @@ def _watchdog() -> None:
         pass
 
 
+def _watch_recursion() -> tuple[list, object]:
+    """지금부터 RecursionError 가 나는지 지켜본다: ([났는가], 끝내는 함수). 잡아서 삼킨 것도 센다(sys.monitoring 의 RAISE 사건은 파이썬 프레임에서
+    예외가 날 때마다, C 코드가 낸 것도 부른 프레임에서 온다). 지켜볼 수 없으면 처음부터 "났다"로 둔다(넘겨받지 않는 쪽)."""
+    hit = [False]
+    mon = getattr(sys, "monitoring", None)
+    tid = next((i for i in (3, 4) if mon is not None and mon.get_tool(i) is None), None)
+    if tid is None:
+        hit[0] = True
+        return hit, lambda: None
+
+    def on_raise(code, offset, ex):
+        if isinstance(ex, RecursionError):
+            hit[0] = True
+
+    mon.use_tool_id(tid, "dobim-proof")
+    mon.register_callback(tid, mon.events.RAISE, on_raise)
+    mon.set_events(tid, mon.events.RAISE)
+
+    def stop():
+        mon.set_events(tid, 0)
+        mon.register_callback(tid, mon.events.RAISE, None)
+        mon.free_tool_id(tid)
+
+    return hit, stop
+
+
 def _proof_main(folder: str) -> int:
     """자식 프로세스: folder/s.ifc 를 가져와 검증·해시·내보내기까지 한다. 내부 오류가 있으면 1, 정상 거절(구조화 오류)은 0(부모가 같은 거절을 낸다)."""
     from dobim_core import dispatch
@@ -400,12 +428,16 @@ def _proof_main(folder: str) -> int:
         actor = args.pop("actor")
     env = dispatch.Env(Path(folder), actor)
     try:
-        r = dispatch.run(env, "ifc.import", {**args, "source": "s.ifc", "path": "p.dobim"})
+        recursed, stop = _watch_recursion() if handing else ([True], lambda: None)
+        try:
+            r = dispatch.run(env, "ifc.import", {**args, "source": "s.ifc", "path": "p.dobim"})
+        finally:
+            stop()
         if not r["ok"]:
             return int(r["error"]["code"] == "INTERNAL")
         env.close()
         if handing:
-            _leave_result(Path(folder), r["result"])
+            _leave_result(Path(folder), r["result"], recursed[0])
         env = dispatch.Env(Path(folder), "proof")   # 새로 연 상태에서 본다
         for name, args in (("model.validate", {}), ("model.hash", {}), ("ifc.export", {"path": "out.ifc"})):
             r = dispatch.run(env, name, args, project="p.dobim")
@@ -416,11 +448,11 @@ def _proof_main(folder: str) -> int:
         env.close()
 
 
-def _leave_result(folder: Path, result: dict) -> None:
+def _leave_result(folder: Path, result: dict, recursed: bool) -> None:
     """가져온 직후의 프로젝트 파일 사본과 응답을 남긴다. 남기지 못하면 부모가 직접 가져온다(확인 결과에는 영향 없다)."""
     try:
         shutil.copyfile(folder / "p.dobim", folder / HANDED)
-        meta = {"result": result, "source_sha256": hashlib.sha256((folder / "s.ifc").read_bytes()).hexdigest(),
+        meta = {"result": result, "recursed": recursed, "source_sha256": hashlib.sha256((folder / "s.ifc").read_bytes()).hexdigest(),
                 "project_sha256": hashlib.sha256((folder / HANDED).read_bytes()).hexdigest()}
         (folder / RESULT).write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     except (OSError, TypeError, ValueError):

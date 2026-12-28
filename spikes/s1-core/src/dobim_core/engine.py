@@ -40,6 +40,7 @@ from dobim_core import viewdefs as VD
 from dobim_core.errors import DobimError, internal_error
 from dobim_core.graph import Graph, RefGraph
 from dobim_core.ifc_model import CLOSURE_FORMAT, IfcModel
+from dobim_core.names import name_key
 from dobim_core import kinds as K
 from dobim_core.kinds import EFFECTS, ELEMENT_KINDS, PROJECTED_KINDS, REL_KINDS, layers_label
 from dobim_core.registry import Command
@@ -82,7 +83,21 @@ def invert(effects: list) -> list:
 
 
 def canon(obj: Any) -> str:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    try:
+        return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except TypeError:
+        # 결함 파일의 값은 사전 열쇠가 빈 값(이름 없는 속성셋·속성)과 글이 섞일 수 있어 정렬이 실패한다(W2 백열세 번째 PR, baseline.md 172절).
+        # 그때만 글이 아닌 열쇠를 글로 바꿔 다시 쓴다. 섞이지 않은 값은 위에서 이전과 같은 글이 된다
+        return json.dumps(_str_keys(obj), sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _str_keys(obj: Any) -> Any:
+    """사전 열쇠를 모두 글로 바꾼 사본. 글이 아닌 열쇠는 앞에 NUL 을 붙여 같은 모양의 글 열쇠(예: 이름이 "None" 인 속성셋)와 겹치지 않게 한다."""
+    if isinstance(obj, dict):
+        return {k if isinstance(k, str) else "\x00" + repr(k): _str_keys(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_str_keys(v) for v in obj]
+    return obj
 
 
 def log_args(model) -> str:
@@ -740,9 +755,10 @@ class Engine:
                 self._note_state(op, txn, seq)
                 self._note_entry(op, txn)
         self.has_base = base is not None
-        self._ifc_stale = None   # 되돌리기·다시 실행·롤백 뒤 살아 있는 IFC 투영이 다시 연 것과 다를 수 있다: None | "verify" | "reparse"(_mark_stale)
+        self._ifc_stale = None   # 되돌리기·다시 실행·롤백 뒤 살아 있는 IFC 투영이 다시 연 것과 다를 수 있다: None | True(_mark_stale)
         self._flush_mark = -1    # 마지막 flush 가 본 리비전(변경 커맨드 안의 flush 는 head+1). 열기 뒤 flush 가 없으면 -1
-        self._clean: dict[int, tuple] = {}   # 상태 번호 -> (낡지 않은 투영의 의미 해시, IFC 개체 수)
+        self._clean: dict[int, tuple] = {}   # 상태 번호 -> (낡지 않은 투영의 의미 해시, IFC 개체 수, 속성·재료를 직접 쓴 적이 없는 투영인가)
+        self._reset_direct()
         self._verify_off = False   # 살아 있는 투영이 한 번이라도 어긋난 세션은 견주지 않고 바로 다시 만든다
         self._verified = None      # 방금 flush 가 견주며 계산한 의미 해시(ifc_hash 가 다시 계산하지 않게)
         if base is not None and meta.get("closure_format") != CLOSURE_FORMAT:
@@ -993,9 +1009,18 @@ class Engine:
             owned = {e[1] for e in gen_eff if e[0] == "el" and e[3] is not None and e[3]["kind"] in VD.DEF_KINDS} if gen_eff is not None else set()
             self.ifc.adopt_defs(owned)
         self.ifc.set_appearance(self.appearance_map(), restyle=False)   # 재료를 만들기 전에 외관 정의 표를 놓는다(처음부터 맞는 스타일로 만든다)
+        self._write_values((psets, mats))
+
+    def _write_values(self, values: tuple[dict, dict]) -> None:
+        """접은 속성·재료 값을 IFC 에 쓴다. 다시 열기(_rebuild_ifc)와 살아 있는 투영의 견주기(_keeps_live)가 같은 길을 쓴다."""
+        psets, mats = values
+        if not psets and not mats:
+            return
+        base = self.ifc.base_mode
+        el = self.st.el
         # 속성 효과는 (요소, 속성셋) 단위로 묶어 쓴다. 새 속성셋은 일괄 쓰기기(IfcModel.pset_writer)가 같은 엔티티를 같은 순서로 직접 만들어
         # 속성 하나마다 API 를 도는 시간(위상 모델 열기 +16s)을 줄인다. 쓰기기가 맡지 못하는 묶음(측정 형식·템플릿 속성셋·이미 있는 속성셋·삭제 등)은 예전 경로 그대로다
-        items = sorted(psets.items(), key=lambda kv: kv[0])
+        items = sorted(psets.items(), key=lambda kv: (kv[0][0], name_key(kv[0][1]), name_key(kv[0][2])))   # 결함 파일: 이름 없는 속성셋·속성이 섞인다
         writer = self.ifc.pset_writer()
         n, i = len(items), 0
         while i < n:
@@ -1090,12 +1115,14 @@ class Engine:
                 else:
                     self._sql(f"관계 {kind}", "DELETE FROM relation WHERE kind=? AND src=? AND dst=?", (kind, src, dst))
         elif t == "pset":
+            self._direct = True
             try:   # 실패한 효과는 effects 에 들어가지 않아 롤백되지 않는다: 오염으로 표시해 로그에서 다시 만들게 한다
                 self.ifc.set_prop(e[1], e[2], e[3], e[5], measure=self.prop_measure(e[1], e[2], e[3]))
             except BaseException as ex:
                 self._taint(f"속성 {e[2]}/{e[3]}", ex)
                 raise
         elif t == "mat":
+            self._direct = True
             try:
                 self.ifc.set_material(e[1], e[3])
             except BaseException as ex:
@@ -1181,44 +1208,72 @@ class Engine:
                 return False
         return True
 
+    def _reset_direct(self) -> None:
+        """살아 있는 투영이 로그에서 만든 것과 같다고 본 때(열기·다시 만들기·견주기 통과)의 상태(W2 백열세 번째 PR, baseline.md 172절)."""
+        self._direct = False   # 그 뒤로 속성·재료 효과를 IFC 에 직접 썼는가
+        self._strict = False   # 낡음 표시의 원인에 속성·재료 효과가 있는가: 있으면 직접 쓴 적 없는 투영의 기록하고만 견준다
+        self._replay: dict[tuple, Any] = {}   # 되돌리기·다시 실행이 쓴 속성·재료의 마지막 값: ("pset", id, 속성셋, 속성) | ("mat", id) -> 값
+
     def _after_history(self, effects: list, since: int) -> None:
         """되돌리기·다시 실행 뒤(W2 백열두 번째 PR, baseline.md 171절). 뒤집는 대상이 적용된 뒤로 flush 가 없었고(_flush_mark <= since) 그 효과가 IFC 에 바로 쓰는 것이
         없으면, IFC 객체는 그 편집 전 그대로다(한 번도 건드리지 않았다): 그 상태의 투영이므로 표시하지 않는다.
-        속성·재료 효과가 있으면 다시 열 때 로그에서 그 값을 다시 써(_rebuild_ifc) 같은 상태라도 결과가 달라질 수 있어 늘 다시 만든다."""
-        if not self.has_base or (self._flush_mark <= since and self._ifc_untouched(effects)):
+        속성·재료 효과가 있으면 다시 열 때 로그에서 그 값을 다시 써(_rebuild_ifc) 같은 상태라도 결과가 달라질 수 있다: 그 값들을 모아 두었다가
+        살아 있는 투영에도 같은 방법으로 쓴 뒤에 견준다(_keeps_live, W2 백열세 번째 PR)."""
+        if not self.has_base:
             return
-        self._mark_stale("reparse" if any(e[0] in ("pset", "mat") for e in effects) else "verify")
+        for e in effects:
+            if e[0] == "pset":
+                self._replay[("pset", e[1], e[2], e[3])] = e[5]
+                self._strict = True
+            elif e[0] == "mat":
+                self._replay[("mat", e[1])] = e[3]
+                self._strict = True
+        if self._flush_mark <= since and self._ifc_untouched(effects):
+            return
+        self._mark_stale()
 
-    def _mark_stale(self, how: str = "reparse") -> None:
+    def _mark_stale(self) -> None:
         """가져온 프로젝트에서 되돌리기·다시 실행·롤백으로 살아 있는 투영이 다시 연 것과 달라졌을 수 있다고 적는다(W2 백열한 번째 PR, baseline.md 170절).
-
-        how="verify" 는 다시 연 결과의 의미 해시가 기록해 둔 그 상태의 해시와 같은 경우다: 다음 flush 가 살아 있는 투영을 먼저 견주고, 같으면 그대로 둔다.
 
         지운 요소를 되살리거나 다시 투영하면 새 IFC 개체가 만들어져, 파일에 있던 개체가 담은 것(분리된 벽과의 조인 관계, 덮개 형상, 개구부 분류,
         관계 이름 등)이 살아 있는 세션에서만 빠지거나 달라진다. 원본(foreign_base)과 로그는 온전해서 다시 열면 같아지므로, IFC 를 내놓기 전에
-        (flush_ifc: 해시·내보내기·검증) 로그에서 다시 만든다. 편집과 되돌리기 자체는 느려지지 않는다. 가져온 것이 없는 프로젝트는 해당 없다."""
-        if self.has_base and self._ifc_stale != "reparse":
-            self._ifc_stale = how
+        (flush_ifc: 해시·내보내기·검증) 살아 있는 투영을 기록해 둔 해시와 먼저 견주고, 다르면 로그에서 다시 만든다. 편집과 되돌리기 자체는 느려지지 않는다.
+        가져온 것이 없는 프로젝트는 해당 없다."""
+        if self.has_base:
+            self._ifc_stale = True
 
     def _keeps_live(self) -> bool:
-        """낡음 표시가 "verify" 인 살아 있는 투영을 밀린 투영까지 한 뒤 기록해 둔 그 상태의 (의미 해시, 개체 수)와 견준다. 같으면 원본을 다시 파싱하지 않는다
+        """낡음 표시가 있는 살아 있는 투영을 밀린 투영까지 한 뒤 기록해 둔 그 상태의 (의미 해시, 개체 수)와 견준다. 같으면 원본을 다시 파싱하지 않는다
         (라이브러리가 파싱한 파일의 메모리를 돌려주지 않는다). 개체 수까지 보는 것은 의미 해시가 읽지 않는 남은 개체(고아)를 놓치지 않으려는 것이다.
-        다르거나 투영이 실패하면 False(호출 쪽이 다시 만든다)."""
+        다르거나 투영이 실패하면 False(호출 쪽이 다시 만든다).
+
+        속성·재료 효과가 끼면(_strict) 두 가지를 더 한다(W2 백열세 번째 PR, baseline.md 172절). 기록은 속성·재료를 직접 쓴 적 없는 투영의 것만 쓰고(직접 쓴
+        투영은 다시 연 것과 같다고 볼 수 없다), 되돌리기가 로그에 남긴 값(_replay)은 다시 열 때처럼 살아 있는 투영에 한 번 더 쓴 뒤 견준다: 그 쓰기가
+        아무것도 바꾸지 않아야 기록(그 값을 쓰지 않고 만든 투영)이 다시 연 것과도 같다. 롤백은 로그를 바꾸지 않아 다시 쓰지 않는다."""
         want = self._clean.get(self._state)
-        if self._ifc_stale != "verify" or want is None or self._verify_off or self._in_mutate or self.ifc.detached_broken or self.conn.in_transaction:
+        if (not self._ifc_stale or want is None or self._verify_off or self._in_mutate or self.ifc.detached_broken or self.conn.in_transaction
+                or (self._strict and not want[2])):
             return False
         try:
+            self._write_values(self._replay_values())
             self._project_pass()
             got = (self.ifc.semantic_hash(), len(self.ifc.f.entity_names()))
         except Exception as ex:   # 어긋난 투영 위의 투영은 실패할 수 있다: 다시 만든 모델에서 다시 한다(투영 실패 경로가 이미 다시 읽었을 수 있다)
             internal_error(ex)
             got = None
-        if got != want or self.ifc.detached_broken:
+        if got != want[:2] or self.ifc.detached_broken or self.ifc.tainted:
             self._verify_off = True
             return False
         self._ifc_stale = None
         self._verified = got[0]
+        self._reset_direct()
         return True
+
+    def _replay_values(self) -> tuple[dict, dict]:
+        """모아 둔 값을 _write_values 의 모양(속성, 재료)으로."""
+        psets = {k[1:]: v for k, v in self._replay.items() if k[0] == "pset"}
+        mats = {k[1]: v for k, v in self._replay.items() if k[0] == "mat"}
+        return psets, mats
 
     def _refresh_projection(self) -> None:
         """되돌리기 뒤의 IFC 투영을 로그에서 다시 만든다. 상태·그래프(도면 캐시)는 두고 IFC 만 새로 만든다.
@@ -1246,6 +1301,7 @@ class Engine:
         self.ifc = ifc
         self._rebuild_ifc(log)
         ifc.detached_broken = False
+        self._reset_direct()
         store = getattr(old, FG._STORE, None)
         if store is not None:
             FG.attach(ifc, store)
@@ -1447,14 +1503,16 @@ class Engine:
     def _rollback(self, applied: list, flushes: int | None = None) -> None:
         """적용한 효과를 거꾸로 되돌린다. 도중에 실패하면 오염으로 표시하고 예외를 올린다. flushes = 커맨드를 시작할 때의 flush 횟수.
 
-        도중에 flush 가 없었고 효과가 IFC 에 바로 쓰는 것이 없으면 IFC 객체는 그대로라 낡음 표시를 하지 않는다. 아니면 "verify": 롤백은 상태·로그를
-        바꾸지 않아, 다시 연 결과의 해시는 기록해 둔 지금 상태의 해시 그대로다."""
+        도중에 flush 가 없었고 효과가 IFC 에 바로 쓰는 것이 없으면 IFC 객체는 그대로라 낡음 표시를 하지 않는다. 아니면 표시한다: 롤백은 상태·로그를
+        바꾸지 않아, 다시 연 결과의 해시는 기록해 둔 지금 상태의 해시 그대로다(속성·재료를 되돌렸으면 직접 쓴 적 없는 투영의 기록만 믿는다)."""
         try:
             for e in invert(applied):
                 self._apply_effect(e, persist=False)
             self._touch_pending()
             if applied and not (flushes == self._flushes and self._ifc_untouched(applied)):
-                self._mark_stale("verify")
+                if any(e[0] in ("pset", "mat") for e in applied):
+                    self._strict = True
+                self._mark_stale()
         except BaseException as rb:
             self._tainted = self._tainted or f"롤백 실패({type(rb).__name__})"
             raise
@@ -1803,11 +1861,25 @@ class Engine:
     def state_dump(self) -> dict:
         self.sync()
         ids = sorted(self.st.el)
+        real = [i for i in ids if self.st.el[i]["kind"] not in Q.NON_IFC_KINDS]
+        # 속성·재료는 관계를 한 번 훑는 일괄 읽기로 읽는다(값은 요소마다 get_psets·get_material 을 부른 것과 같다, W2 백열세 번째 PR).
+        # IFC 에 없는 요소는 요소마다 읽을 때 실패했으므로(투영이 어긋난 것) 일괄 읽기가 빈 값으로 감추지 않게 먼저 확인한다
+        for i in real:
+            self.ifc.ents[i]
+        layered = {i for i in real if self.st.el[i]["kind"] in ("wall", "slab", "roof") and "layers" in self.st.el[i]["params"]}
+        plain_ids = [i for i in real if i not in layered]
+        try:
+            psets = self.ifc.psets_bulk(real)
+            mats = self.ifc.materials_bulk(plain_ids)
+        except Exception:   # noqa: BLE001  결함 파일(관계 대상이 객체 목록이 아님 등): 일괄 훑기가 못 읽는 모양이면 요소마다 읽는다(이전과 같은 결과·같은 실패)
+            psets = {i: self.ifc.get_psets(i) for i in real}
+            mats = {i: self.ifc.get_material(i) for i in plain_ids}
+        mats.update((i, self._material_label(i)) for i in layered)
         return {
             "elements": [[i, self.st.el[i]] for i in ids],
             "relations": self.st.relations(),
-            "psets": {i: p for i in ids if self.st.el[i]["kind"] not in Q.NON_IFC_KINDS and (p := self.ifc.get_psets(i))},
-            "materials": {i: m for i in ids if self.st.el[i]["kind"] not in Q.NON_IFC_KINDS and (m := self._material_label(i)) is not None},
+            "psets": {i: p for i in real if (p := psets[i])},
+            "materials": {i: m for i in real if (m := mats[i]) is not None},
         }
 
     def _material_label(self, eid: str):
@@ -1834,7 +1906,9 @@ class Engine:
         self.flush_ifc()
         got, self._verified = self._verified or self.ifc.semantic_hash(), None
         if self.has_base and not (self._ifc_stale or self.ifc.detached_broken or self._in_mutate or self.conn.in_transaction):
-            self._clean[self._state] = (got, len(self.ifc.f.entity_names()))   # 되돌아온 투영을 견줄 기준(_keeps_live)
+            old = self._clean.get(self._state)
+            if old is None or not (old[2] and self._direct):   # 같은 상태의 직접 쓴 적 없는 기록은 직접 쓴 투영의 것으로 덮지 않는다
+                self._clean[self._state] = (got, len(self.ifc.f.entity_names()), not self._direct)   # 되돌아온 투영을 견줄 기준(_keeps_live)
         return got
 
     def hashes(self) -> dict:

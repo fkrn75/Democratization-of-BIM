@@ -71,7 +71,7 @@ def test_해시가_다르면_원본에서_다시_만든다(tmp_path, clean, monk
     run(w, "wall.set", {"id": F.W1, "height": 2700})
     ifc_hash(w)
     eng = w.env.engine("p.dobim")
-    eng._clean = {k: ("0" * 64, v[1]) for k, v in eng._clean.items()}
+    eng._clean = {k: ("0" * 64, *v[1:]) for k, v in eng._clean.items()}
     calls = reparses(monkeypatch)
     run(w, "history.undo")
     assert ifc_hash(w) == before
@@ -79,8 +79,8 @@ def test_해시가_다르면_원본에서_다시_만든다(tmp_path, clean, monk
     assert eng._verify_off
 
 
-def test_속성_효과의_되돌리기는_늘_다시_만든다(tmp_path, clean, monkeypatch):
-    """pset·재료·첨부 효과는 IFC 를 직접 고치고, 결함 파일에서는 라이브러리가 원본의 다른 객체까지 건드릴 수 있다: 투영 뒤에는 견주지 않고 다시 만든다."""
+def test_속성_효과의_되돌리기도_기록과_같으면_다시_만들지_않는다(tmp_path, clean, monkeypatch):
+    """pset·재료 효과는 IFC 를 직접 고친다: 되돌린 값을 다시 열 때처럼 한 번 더 쓴 뒤, 직접 쓴 적 없는 투영의 기록과 견줘 같을 때만 둔다(172절)."""
     w = imported(tmp_path, clean)
     before = ifc_hash(w)
     run(w, "pset.set", {"id": F.W1, "pset": "Note", "prop": "memo", "value": "x"})
@@ -88,5 +88,5 @@ def test_속성_효과의_되돌리기는_늘_다시_만든다(tmp_path, clean, 
     calls = reparses(monkeypatch)
     run(w, "history.undo")
     assert ifc_hash(w) == before
-    assert calls == [1]
+    assert calls == []
     assert reopened_hash(w) == before

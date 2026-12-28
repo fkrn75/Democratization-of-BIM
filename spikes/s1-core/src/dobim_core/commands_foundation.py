@@ -25,6 +25,7 @@ from dobim_core import kinds as K
 from dobim_core import queries as Q
 from dobim_core.commands import A, Id, Name, Num, command, row
 from dobim_core.errors import DobimError
+from dobim_core.names import by_name, name_key
 
 ANS_IDS = 100
 Form = Literal["isolated", "strip"]
@@ -619,8 +620,8 @@ def split_hosted(ctx, wall: str, new_wall: str) -> list:
         ctx.rel("on_level", nid, ctx.rels_out("on_level", f)[0], True)
         for t in ctx.rels_out("of_type", f):
             ctx.rel("of_type", nid, t, True)
-        for pset, props in sorted(ctx.psets(f).items()):
-            for prop in sorted(props):
+        for pset, props in by_name(ctx.psets(f).items()):
+            for prop in sorted(props, key=name_key):
                 ctx.set_prop(nid, pset, prop, props[prop])
         ctx.set_material(nid, ctx.material(f))
         out.append(nid)

@@ -51,9 +51,10 @@ def fresh(w) -> tuple:
 
 
 def edit_and_undo(w):
-    run(w, "pset.set", {"id": F.W3, "pset": "Note", "prop": "memo", "value": "x"})   # 속성 효과의 되돌리기는 늘 다시 만든다(171절)
+    run(w, "pset.set", {"id": F.W3, "pset": "Note", "prop": "memo", "value": "x"})
     linework(w)
     run(w, "history.undo")
+    w.env.engine("p.dobim")._clean.clear()   # 견줄 기록이 없으면 다시 만든다(172절부터 속성 되돌리기도 기록과 같으면 살아 있는 투영을 둔다)
 
 
 def test_되돌리기_뒤_해시해도_그래프와_도면_캐시와_외래_형상이_살아_있다(tmp_path, mixed_text):
