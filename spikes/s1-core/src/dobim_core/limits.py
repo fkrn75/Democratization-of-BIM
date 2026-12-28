@@ -251,7 +251,7 @@ def _is_int(x) -> bool:
 
 def dec_cursor(c: str | None, shape: str):
     """커서를 풀고 모양을 검사한다. 모양이 틀리거나 위조된 커서는 SCHEMA_INVALID 다.
-    shape: "id"(22자 GlobalId 문자열), "name"(문자열), "int"(0 이상 정수), "schedule"([레벨, 이름, id] 문자열 셋),
+    shape: "id"(22자 GlobalId 문자열), "name"(문자열), "text"(빈 글·긴 글도 되는 문자열), "int"(0 이상 정수), "schedule"([레벨, 이름, id] 문자열 셋),
            "relation"([종류 0~2, 방향 0~1, 상대 id]), "affected"([변경 종류 0~2, 처음 건드린 seq, id]),
            "pair"([속성셋 이름, 속성 이름])."""
     if c is None:
@@ -265,6 +265,8 @@ def dec_cursor(c: str | None, shape: str):
         ok = type(v) is str and len(v) == 22
     elif shape == "name":
         ok = type(v) is str and 0 < len(v) <= 128
+    elif shape == "text":
+        ok = type(v) is str
     elif shape == "int":
         ok = _is_int(v)
     elif shape == "schedule":
@@ -274,7 +276,7 @@ def dec_cursor(c: str | None, shape: str):
     elif shape == "relation":
         ok = type(v) is list and len(v) == 3 and _is_int(v[0]) and v[0] <= 2 and _is_int(v[1]) and v[1] <= 1 and type(v[2]) is str
     elif shape == "pair":
-        ok = type(v) is list and len(v) == 2 and all(type(x) is str for x in v)
+        ok = type(v) is list and len(v) == 2 and all(x is None or type(x) is str for x in v)   # 이름 없는 속성셋·속성은 None
     if not ok:
         raise _bad("모양이 맞지 않는다")
     return v

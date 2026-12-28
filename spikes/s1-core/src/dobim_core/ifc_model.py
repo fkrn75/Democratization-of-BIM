@@ -15,6 +15,7 @@ import binascii
 import functools
 import gc
 import hashlib
+import importlib
 import json
 import math
 import operator
@@ -37,6 +38,7 @@ import ifcopenshell.api.style as api_style
 import ifcopenshell.api.unit as api_unit
 import ifcopenshell.guid
 import ifcopenshell.util.element as ue
+import ifcopenshell.util.pset
 import ifcopenshell.util.unit as uunit
 import ifcopenshell.validate
 
@@ -72,6 +74,13 @@ def _rels_of(e, inv, attr: str, rel_cls: str, rel_attr: str) -> list:
     except AttributeError:
         return [r for r in inv if r.is_a(rel_cls) and e in getattr(r, rel_attr)]
     return [r for r in (rels or ()) if r.is_a(rel_cls)]
+
+
+_EditPset = importlib.import_module("ifcopenshell.api.pset.edit_pset").Usecase   # 값 형 변환을 edit_pset 과 같은 함수로 판정한다(check_prop_edit)
+
+
+def _value_word(value) -> str:
+    return "참거짓 값" if isinstance(value, bool) else "수 값" if isinstance(value, (int, float)) else "빈 글" if value == "" else "글 값"
 
 
 def check_value(value) -> None:
@@ -1011,6 +1020,7 @@ class IfcModel:
         # 복원까지 실패해 IFC 쪽이 로그와 어긋났을 수 있으면 그 이유가 들어간다. 엔진이 이 표시를 보고 로그에서
         # 투영을 다시 만든다(만들지 못하면 쓰기를 거부한다). 예외를 삼키고 넘어가는 일은 없어야 한다.
         self.tainted: str | None = None
+        self.empty_props: set = set()   # 값을 쓰기 전에 값이 비어 있던 속성 (요소, 속성셋, 이름): 되돌릴 때 빈 값으로 돌려놓는다
         self.detached_broken = False   # 깨진 지정 관계를 떼며 지웠다: 살아 있는 투영이 다시 연 것과 다를 수 있다(엔진이 IFC 를 내기 전에 다시 만든다)
         self.infra: set[str] = set()            # 코어가 만든 뼈대(site/building)의 GlobalId: 요소가 아니다
         self.base_ents: set[str] = set()        # 가져온 파일의 엔티티를 그대로 이어받은 요소 id (아직 이 세션에서 다시 만들지 않은 것)
@@ -1904,6 +1914,73 @@ class IfcModel:
                 self.f.remove(r)
         return api_pset.add_pset(self.f, product=e, name=name)
 
+    def _prop_type_for(self, ps_name: str, prop: str, value) -> str:
+        """edit_pset 이 새 속성을 만들 때 고르는 값 형식: 표준 속성셋의 템플릿이 먼저, 없으면 파이썬 값 종류."""
+        tpl = ifcopenshell.util.pset.get_template(self.f.schema_identifier).get_by_name(ps_name)
+        for t in (tpl.HasPropertyTemplates if tpl is not None else ()) or ():
+            if t.Name == prop:
+                return t.PrimaryMeasureType or "IfcLabel"
+        return "IfcBoolean" if isinstance(value, bool) else "IfcInteger" if isinstance(value, int) else "IfcReal" if isinstance(value, float) else "IfcLabel"
+
+    def _castable(self, measure_type: str, value) -> bool:
+        """edit_pset 이 값을 measure_type 으로 바꿔 만들 수 있는가. 파일을 건드리지 않고 빈 파일에 만들어 본다."""
+        scratch = self.__dict__.get("_scratch")
+        if scratch is None:
+            scratch = self._scratch = ifcopenshell.file(schema=self.f.schema_identifier)
+        if measure_type == "IfcLogical" and isinstance(value, bool):   # 라이브러리는 참거짓을 글로 바꿔 거절하지만 set_prop 이 직접 만든다
+            return True
+        try:
+            uc = _EditPset()
+            uc.file = scratch
+            scratch.create_entity(measure_type, uc.cast_value_to_primary_measure_type(value, measure_type))
+        except Exception:
+            return False
+        return True
+
+    def check_prop_edit(self, eid: str, pset: str, prop: str, value) -> None:
+        """속성 편집 커맨드가 IFC 를 건드리기 전에, 라이브러리가 처리하지 못하는 조합을 원인을 알 수 있는 오류로 거절한다
+        (W2 백열네 번째 PR, baseline.md 173절). 단일 값이 아닌 속성(열거·목록·범위·표·복합·참조)은 UNSUPPORTED,
+        값을 기존 형식이나 표준 템플릿의 형식으로 바꿀 수 없으면 CONSTRAINT 다. 판정은 set_prop + edit_pset 의 갈래를 그대로 따른다."""
+        e = self.ents[eid]
+        cur = ue.get_pset(e, pset, should_inherit=False)
+        ps = None if cur is None else self.f.by_id(cur["id"])
+        if ps is not None and not ps.is_a("IfcPropertySet"):
+            return
+        p = None if ps is None else next((x for x in ps.HasProperties or () if x.Name == prop), None)
+        old = None if cur is None else cur.get(prop)
+        shared = p is not None and self.f.get_total_inverses(p) > 1   # 다른 속성셋과 나눠 쓰는 속성: edit_pset 은 고치지 않고 새로 만든다
+        replaced = value is None or (old is not None and type(old) is not type(value))
+        if p is not None and not shared:
+            single = p.is_a("IfcPropertySingleValue")
+            if not single:
+                raise DobimError("UNSUPPORTED", f"단일 값이 아닌 속성은 바꾸거나 지울 수 없다: {pset}.{prop} 은 {p.is_a()} 다", path="/prop")
+            if not replaced and p.NominalValue is not None:
+                t = p.NominalValue.is_a()
+                if not self._castable(t, value):
+                    raise DobimError("CONSTRAINT", f"속성 {pset}.{prop} 의 형식 {t} 에 쓸 수 없는 값이다: {_value_word(value)}", path="/value")
+                return
+        if value is None:
+            return
+        t = self._prop_type_for(pset if ps is None else ps.Name, prop, value)
+        if not self._castable(t, value):
+            raise DobimError("CONSTRAINT", f"속성 {pset}.{prop} 의 형식 {t} 에 쓸 수 없는 값이다: {_value_word(value)}", path="/value",
+                             hint="표준 속성셋의 속성은 정해진 형식의 값만 받는다")
+
+    def check_props_removable(self, eid: str) -> None:
+        """요소를 지우기 전에, 지우는 길(속성을 하나씩 비운다)이 처리하지 못하는 속성(값이 있는 열거·목록·범위·표·복합)이 있으면
+        아무것도 바꾸기 전에 거절한다: 값 하나로 되살릴 수 없어 되돌리기가 되지 않는다(W2 백열네 번째 PR)."""
+        for name, values in ue.get_psets(self.ents[eid], psets_only=True, should_inherit=False).items():
+            if name == INTENT_PSET:
+                continue
+            ps = self.f.by_id(values["id"])
+            if not ps.is_a("IfcPropertySet"):
+                continue
+            for p in ps.HasProperties or ():
+                # 값이 None 으로 읽히는 속성(참조·빈 목록 등)은 지우는 길이 건드리지 않는다
+                if p.is_a("IfcPropertySingleValue") or values.get(p.Name) is None or self.f.get_total_inverses(p) > 1:
+                    continue
+                raise DobimError("UNSUPPORTED", f"단일 값이 아닌 속성이 있는 요소는 지울 수 없다: {name}.{p.Name} 은 {p.is_a()} 다", path="/id",
+                                 hint="원본 도구에서 그 속성을 단일 값으로 바꾸거나 지워 다시 가져오세요")
     def set_prop(self, eid: str, pset: str, prop: str, value, measure: str | None = None) -> None:
         """속성 하나를 쓴다. 실패하면 원래 값으로 복원하고 예외를 다시 던진다(삭제 뒤 실패해도 속성이 사라지지 않는다).
         복원마저 실패하면 삼키지 않고 self.tainted 에 남긴다(엔진이 로그에서 투영을 다시 만든다).
@@ -1926,10 +2003,31 @@ class IfcModel:
             if any(r.is_a("IfcRelDefinesByProperties") and len(r.RelatedObjects) > 1 for r in f.get_inverse(ps)):
                 raise DobimError("UNSUPPORTED", f"여러 요소가 공유하는 속성셋은 고칠 수 없다: {pset}", path="/pset")
             old = cur.get(prop)
+        # 값이 비어 있는($) 속성: 값을 썼다가 되돌리면 속성을 지우지 않고 빈 값으로 돌려놓는다(다시 연 세션·dry_run 과 같게). pset.delete 는 빈 값에 아무 일도 하지 않는다
+        empty = None if cur is None else next((p for p in (ps.HasProperties or ()) if p.Name == prop and p.is_a("IfcPropertySingleValue") and p.NominalValue is None), None)
+        if empty is not None:
+            if value is None:
+                return
+            self.empty_props.add((eid, pset, prop))
+        elif value is None and (eid, pset, prop) in self.empty_props:
+            for p in (ps.HasProperties or ()):
+                if p.Name == prop and p.is_a("IfcPropertySingleValue"):
+                    p.NominalValue = None
+                    return
         # edit_pset 은 기존 속성의 타입을 따라 값을 강제 변환한다(1 다음 2.5 가 2 로 저장). 타입이 바뀌면
         # 속성을 먼저 지우고 새로 만들어 저장값이 입력과 정확히 같게 한다.
         retype = wrapped is not None and any(p.is_a("IfcPropertySingleValue") and p.Name == prop and p.NominalValue is not None and p.NominalValue.is_a() != measure
                                              for p in (ps.HasProperties or ()))   # 이미 있는 속성의 형식이 다르면(예: IfcReal) 새로 만든다
+        if wrapped is None and value is not None and (old is None or type(old) is type(value)):
+            # 기존 형식을 잇는 길. 커맨드는 check_prop_edit 가 걸렀지만 다시 열기·되돌리기는 형식을 바꾼 이력의 마지막 값만 원본에 쓴다:
+            # 원본의 형식이 그 값을 받지 못하면(논리·이진) 새 속성으로 만든다. 논리 속성의 참거짓은 라이브러리가 글로 바꿔 죽으므로 직접 만든다
+            for p in (ps.HasProperties or ()):
+                if p.Name == prop and p.is_a("IfcPropertySingleValue") and p.NominalValue is not None:
+                    t = p.NominalValue.is_a()
+                    if t == "IfcLogical" and isinstance(value, bool):
+                        wrapped = f.create_entity(t, value)
+                    elif not self._castable(t, value):
+                        retype = True
         try:
             if (old is not None and value is not None and type(old) is not type(value)) or retype:
                 api_pset.edit_pset(f, pset=ps, properties={prop: None})

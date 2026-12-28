@@ -152,7 +152,7 @@ class MatList(A):
 def material_list(ctx, a: MatList):
     used = _usage(ctx)
     names = sorted(set(used) | {ctx.st.el[i]["params"]["name"] for i in ctx.st.by_kind.get("matdef", ())})
-    after = C._dec_cursor(a.cursor, "id")
+    after = C._dec_cursor(a.cursor, "text")   # 커서는 재료 이름이다(22자 id 가 아니다)
     start = 0 if after is None else next((k for k, n in enumerate(names) if n > after), len(names))
     rows = []
     for nm in names[start:start + a.limit]:
