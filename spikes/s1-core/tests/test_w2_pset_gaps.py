@@ -172,13 +172,13 @@ def test_논리_속성과_빈_속성의_쓰기는_되돌리면_원래와_같다(
     assert model_hash(w) == after
 
 
-def test_단일_값이_아닌_속성이_있는_요소의_삭제는_거절하고_바꾸지_않는다(tmp_path, clean):
+def test_단일_값이_아닌_속성이_있는_요소를_지우고_되돌린다(tmp_path, clean):
     f = parse(clean)
     add_raw(f, f.by_guid(F.W3), "Zz_Kinds", f.create_entity("IfcPropertyListValue", Name="list", ListValues=[f.create_entity("IfcLabel", "a")]))
     w = load(tmp_path, f)
     before = model_hash(w)
-    r = run_confirm(w, "element.delete", {"id": F.W3})
-    assert not r["ok"] and r["error"]["code"] == "UNSUPPORTED" and "Zz_Kinds" in r["error"]["message"], r
+    ok(run_confirm(w, "element.delete", {"id": F.W3}))   # 백열다섯 번째 PR(174절)부터 지우고 되돌릴 수 있다
+    ok(w.run("history.undo", {}))
     assert model_hash(w) == before
     assert reopened(w) == before
 

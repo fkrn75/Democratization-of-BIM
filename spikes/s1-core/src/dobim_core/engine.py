@@ -534,17 +534,24 @@ class Ctx:
         self.emit(["mat", eid, old, name])
         return True
 
-    def check_removable(self, eid: str) -> None:
-        """지울 요소의 속성 가운데 되돌릴 수 없는 것이 있으면 거절한다. 가져온 것이 없는 프로젝트는 단일 값 속성만 있어 확인하지 않는다."""
+    def held_psets(self, eid: str) -> list:
+        """지울 때 속성을 비우지 않고 두는 속성셋 이름(IfcModel.held_psets). 가져온 것이 없는 프로젝트는 단일 값을 홀로 쓰는 속성셋만 있어 없다.
+        타입 객체는 속성셋을 지정 관계 없이 직접 가져 이 길로 되살릴 수 없다: 값이 여럿인 속성이 있으면 아무것도 바꾸기 전에 거절한다."""
         row = self.eng.st.el.get(eid)
-        if self.eng.has_base and self._in_ifc(eid) and not (row is not None and row["kind"] == "opening"):
+        if not self.eng.has_base or not self._in_ifc(eid) or (row is not None and row["kind"] == "opening"):
+            return []
+        if self.eng.ifc.ents[eid].is_a("IfcTypeObject"):
             self.eng.ifc.check_props_removable(eid)
+        return self.eng.ifc.held_psets(eid)
 
-    def attach(self, eid: str) -> None:
-        """지울 요소의 외래 부속을 스냅숏 효과로 남긴다(외래 기반 프로젝트만). 없으면 아무것도 하지 않는다."""
+    def attach(self, eid: str, held: list = ()) -> None:
+        """지울 요소의 외래 부속을 스냅숏 효과로 남긴다(외래 기반 프로젝트만). 없으면 아무것도 하지 않는다.
+        held 가 있으면 되돌릴 때 투영을 다시 만들라는 표시를 함께 남긴다(IfcModel.restore_attachments)."""
         if not self.eng.has_base or not self._in_ifc(eid):   # 뷰·치수·태그 같은 비 IFC 요소는 IFC 신원이 없어 부속도 없다(종류 레지스트리로 판단)
             return
         blob = self.eng.ifc.capture_attachments(eid)
+        if held:
+            blob = dict(blob or {}, held=True)
         if blob:
             self.emit(["att", eid, blob, None])
 

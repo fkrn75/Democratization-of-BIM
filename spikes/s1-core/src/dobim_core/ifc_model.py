@@ -1202,6 +1202,7 @@ class IfcModel:
                     rels.append((r.id(), [k for k in _single_attrs(f.schema_identifier, r.is_a()) if getattr(r, k) == e]))   # 집합 속성은 읽지 않는다(대상이 수만 개인 관계도 있다)
         named = _named_profiles(e)
         self._drop_foreign_history(e)
+        self._leave_shared_psets(e)
         try:
             api_root.remove_product(f, product=e)
         except (RuntimeError, AttributeError) as ex:   # 결함 파일: 속성셋·재료 값이 틀리거나 비었으면 라이브러리가 그것을 치우다 멈춘다. 그 지정만 먼저 떼고 다시 지운다
@@ -1228,6 +1229,22 @@ class IfcModel:
             if (any(isinstance(v, tuple) and not v and k.startswith("Related") for k, v in info.items())
                     or any(info.get(k) is None and not _attr_optional(f.schema_identifier, r.is_a(), k) for k in held)):
                 ue.remove_deep2(f, r)
+
+    def _leave_shared_psets(self, e) -> None:
+        """지우는 제품만 담은 속성 관계가 다른 관계·타입도 쓰는 속성셋을 가리키면 그 관계만 먼저 지운다(W2 백열다섯 번째 PR, baseline.md 174절).
+        라이브러리의 remove_pset 은 관계마다의 대상 수만 보아, 관계를 나눠 둔 공유 속성셋을 통째로 지워 다른 요소의 속성까지 없앤다."""
+        if not self.base_mode:
+            return
+        f = self.f
+        for r in list(getattr(e, "IsDefinedBy", None) or ()):
+            if not r.is_a("IfcRelDefinesByProperties") or len(r.RelatedObjects or ()) != 1:
+                continue
+            ps = r.RelatingPropertyDefinition
+            if isinstance(ps, ifcopenshell.entity_instance) and ps.is_a("IfcPropertySet") and f.get_total_inverses(ps) > 1:
+                history = r.OwnerHistory
+                f.remove(r)
+                if isinstance(history, ifcopenshell.entity_instance) and history.is_a("IfcOwnerHistory") and not f.get_total_inverses(history):
+                    ue.remove_deep2(f, history)
 
     def _drop_foreign_history(self, e) -> None:
         """결함 파일: 속성·재료 지정 관계의 OwnerHistory 자리에 다른 개체가 들어 있으면 그 자리를 비운다. 라이브러리는 대상이 비게 된 관계의 '이력'을
@@ -1637,6 +1654,8 @@ class IfcModel:
             self.pending_styles[eid] = blob["styles"]
         if blob.get("opening_gid"):
             self._opening_gid[eid] = blob["opening_gid"]
+        if blob.get("held"):   # 값 하나로 되살릴 수 없는 속성셋(held_psets): 여기서 만들지 않고 다음 flush 가 원본과 로그에서 투영을 다시 만든다
+            self.detached_broken = True
 
     def _restore_rel(self, rs, e, t: dict) -> None:
         f = self.f
@@ -1984,6 +2003,25 @@ class IfcModel:
         if not self._castable(t, value):
             raise DobimError("CONSTRAINT", f"속성 {pset}.{prop} 의 형식 {t} 에 쓸 수 없는 값이다: {_value_word(value)}", path="/value",
                              hint="표준 속성셋의 속성은 정해진 형식의 값만 받는다")
+
+    def held_psets(self, eid: str) -> list:
+        """지우기가 속성을 하나씩 비우지 않고 통째로 두어야 하는 속성셋의 이름(W2 백열다섯 번째 PR, baseline.md 174절): 단일 값이 아닌 속성(열거·목록·범위·표·복합·참조)이
+        있거나, 다른 요소·타입과 나눠 쓰는 속성셋이다. 속성을 비우면 되살릴 수 없거나 함께 쓰는 쪽까지 바뀐다. 요소를 지우면 라이브러리가 지정째 치우고,
+        되돌리면 원본과 로그에서 투영을 다시 만들어(restore_attachments) 다시 연 것과 같은 속성이 돌아온다. 타입 객체는 속성셋을 직접 가져 대상이 아니다."""
+        e = self.ents[eid]
+        if e.is_a("IfcTypeObject"):
+            return []
+        out = []
+        for r in getattr(e, "IsDefinedBy", None) or ():
+            if not r.is_a("IfcRelDefinesByProperties"):
+                continue
+            ps = r.RelatingPropertyDefinition
+            if not isinstance(ps, ifcopenshell.entity_instance) or not ps.is_a("IfcPropertySet") or ps.Name == INTENT_PSET:
+                continue
+            if (len(r.RelatedObjects or ()) > 1 or self.f.get_total_inverses(ps) > 1
+                    or any(isinstance(p, ifcopenshell.entity_instance) and not p.is_a("IfcPropertySingleValue") for p in ps.HasProperties or ())):
+                out.append(ps.Name)
+        return out
 
     def check_props_removable(self, eid: str) -> None:
         """요소를 지우기 전에, 지우는 길(속성을 하나씩 비운다)이 처리하지 못하는 속성(값이 있는 열거·목록·범위·표·복합)이 있으면
