@@ -1231,6 +1231,7 @@ class Engine:
         self._strict = False   # 낡음 표시의 원인에 속성·재료 효과가 있는가: 있으면 직접 쓴 적 없는 투영의 기록하고만 견준다
         self._replay: dict[tuple, Any] = {}   # 되돌리기·다시 실행이 쓴 속성·재료의 마지막 값: ("pset", id, 속성셋, 속성) | ("mat", id) -> 값
         self._reborn = False   # 그 뒤로 되돌리기·다시 실행·롤백이 IFC 개체를 새로 만들거나 지웠는가(_settle)
+        self._settled = None   # _settle 이 견주며 계산해 둔 (head, 의미 해시): 그 뒤 편집이 없으면 ifc_hash 가 다시 계산하지 않는다
 
     def _after_history(self, effects: list, since: int) -> None:
         """되돌리기·다시 실행 뒤(W2 백열두 번째 PR, baseline.md 171절). 뒤집는 대상이 적용된 뒤로 flush 가 없었고(_flush_mark <= since) 그 효과가 IFC 에 바로 쓰는 것이
@@ -1265,7 +1266,11 @@ class Engine:
         if self.conn.in_transaction:
             return
         if self.ifc.detached_broken or (self._ifc_stale and (self._strict or self._reborn)):
+            self._verified = None
             self.flush_ifc()
+            got, self._verified = self._verified, None
+            if got:
+                self._settled = (self.head, got)
 
     def _mark_stale(self) -> None:
         """가져온 프로젝트에서 되돌리기·다시 실행·롤백으로 살아 있는 투영이 다시 연 것과 달라졌을 수 있다고 적는다(W2 백열한 번째 PR, baseline.md 170절).
@@ -1274,6 +1279,7 @@ class Engine:
         관계 이름 등)이 살아 있는 세션에서만 빠지거나 달라진다. 원본(foreign_base)과 로그는 온전해서 다시 열면 같아지므로, IFC 를 내놓기 전에
         (flush_ifc: 해시·내보내기·검증) 살아 있는 투영을 기록해 둔 해시와 먼저 견주고, 다르면 로그에서 다시 만든다. 편집과 되돌리기 자체는 느려지지 않는다.
         가져온 것이 없는 프로젝트는 해당 없다."""
+        self._settled = None
         if self.has_base:
             self._ifc_stale = True
 
@@ -1423,7 +1429,8 @@ class Engine:
     def read(self, cmd: Command, model) -> tuple[Any, list[str]]:
         """조회 커맨드. 다른 프로세스의 쓰기를 먼저 따라잡고 스냅숏 위에서 계산한다."""
         self.sync()
-        self._settle()
+        if cmd.name != "model.hash":   # hashes() 는 flush 부터 한다: 여기서 먼저 하면 견주기의 의미 해시를 두 번 계산한다
+            self._settle()
         self._touch_pending()
         ctx = Ctx(self, self.head + 1, self.actor, True)
         result = cmd.func(ctx, model)
@@ -1438,6 +1445,7 @@ class Engine:
         if not all(cmd.name.startswith("history.") for cmd, _ in cmds):   # 되돌리기·다시 실행은 로그만 읽는다: 잇달아 되돌릴 때 매번 다시 만들지 않는다
             self.sync()
             self._settle()   # 편집이 속성·재료를 읽어 로그에 남기기 전에(트랜잭션 밖에서만 다시 만들 수 있다)
+        self._settled = None
         if not dry_run:
             try:
                 c.execute("BEGIN IMMEDIATE")
@@ -1954,7 +1962,10 @@ class Engine:
     def ifc_hash(self) -> str:
         self._verified = None
         self.flush_ifc()
-        got, self._verified = self._verified or self.ifc.semantic_hash(), None
+        got, self._verified = self._verified, None
+        if not got and self._settled and self._settled[0] == self.head and not (self._ifc_stale or self.ifc.detached_broken or self._in_mutate):
+            got = self._settled[1]
+        got = got or self.ifc.semantic_hash()
         if self.has_base and not (self._ifc_stale or self.ifc.detached_broken or self._in_mutate or self.conn.in_transaction):
             old = self._clean.get(self._state)
             if old is None or not (old[2] and self._direct):   # 같은 상태의 직접 쓴 적 없는 기록은 직접 쓴 투영의 것으로 덮지 않는다
