@@ -294,13 +294,71 @@ def derived_guid(project_guid: str, label: str) -> str:
     return ifcopenshell.guid.compress(uuid.uuid5(_NS, f"{project_guid}/{label}").hex)
 
 
+# IfcRoot 의 둘째 자리(OwnerHistory)에 쓴 값: 첫 자리가 22자 문자열(GlobalId)인 줄에서 뽑는다
+_HISTORY_SLOT = re.compile(rb"\('[0-9A-Za-z_$]{22}',\s*([^,)\s]*)")
+_HISTORY_ATTRS = (("IfcPersonAndOrganization", None), ("IfcApplication", None), (None, ("READWRITE", "READONLY", "LOCKED", "READWRITELOCKED", "READONLYLOCKED", "NOTDEFINED")),
+                  (None, ("NOCHANGE", "MODIFIED", "ADDED", "DELETED", "MODIFIEDADDED", "MODIFIEDDELETED", "NOTDEFINED")), (int, None),
+                  ("IfcPersonAndOrganization", None), ("IfcApplication", None), (int, None))
+
+
+def _odd_history_slot(f, data: bytes) -> bool:
+    """어느 OwnerHistory 자리에 $ 나 IfcOwnerHistory 참조가 아닌 것이 적혀 있을 수 있는가(원본 글자만 훑는다: 온전한 파일에서는 값이 몇 가지뿐이다)."""
+    for v in set(_HISTORY_SLOT.findall(data)):
+        if v in (b"$", b"*"):
+            continue
+        if not v.startswith(b"#") or not v[1:].isdigit():
+            return True
+        try:
+            if not f.by_id(int(v[1:])).is_a("IfcOwnerHistory"):
+                return True
+        except RuntimeError:   # 가리키는 개체가 없다: 라이브러리도 빈 값으로 읽는다
+            pass
+    return False
+
+
+def _bad_history_attr(h, i: int) -> bool:
+    kind, values = _HISTORY_ATTRS[i]
+    try:
+        v = h[i]
+    except RuntimeError:
+        return True
+    if v is None:
+        return False
+    if values is not None:
+        return v not in values
+    if kind is int:
+        return not isinstance(v, int)
+    return not (isinstance(v, ifcopenshell.entity_instance) and v.is_a(kind))
+
+
+def _clean_histories(f, data: bytes) -> None:
+    """결함 파일의 OwnerHistory 를 읽어 들이는 자리에서 비운다(W2 백열다섯 번째 PR, baseline.md 174절). 라이브러리는 편집·지우기 때 그 자리에 든 것을
+    이력으로 알고 고치거나 깊게 지워, 내부 오류·다른 개체 훼손·스택 넘침이 난다. 가져오기와 다시 열기가 같은 자리를 지나므로 두 쪽이 같다.
+    자리에 다른 것이 든 IfcRoot 는 그 자리를, 이력 안의 종류가 틀린 속성은 그 속성만 비운다. 온전한 파일은 바뀌지 않는다."""
+    for h in f.by_type("IfcOwnerHistory"):
+        for i in range(min(len(h), len(_HISTORY_ATTRS))):
+            if _bad_history_attr(h, i):
+                h[i] = None
+    if not _odd_history_slot(f, data):
+        return
+    for e in f.by_type("IfcRoot"):
+        try:
+            owner = e[1]
+        except RuntimeError:
+            owner = False
+        if owner is not None and not (isinstance(owner, ifcopenshell.entity_instance) and owner.is_a("IfcOwnerHistory")):
+            e[1] = None
+
+
 def open_ifc_bytes(data: bytes):
     """IFC 바이트를 파일로 연다. 임시 파일은 열자마자 지운다(외래 파일은 비공개일 수 있다)."""
     fd, name = tempfile.mkstemp(suffix=".ifc")
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
-        return ifcopenshell.open(name)
+        f = ifcopenshell.open(name)
+        _clean_histories(f, data)
+        return f
     finally:
         try:
             os.unlink(name)
