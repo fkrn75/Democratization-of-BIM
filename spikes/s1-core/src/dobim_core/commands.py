@@ -1451,6 +1451,7 @@ def _cascade_view_annots(ctx, vid) -> list:
 
 def _delete_one(ctx, eid):
     released = _release_railings(ctx, eid) if ctx.row(eid)["kind"] in ("stair", "slab") else []   # 이 원본이 낸 난간은 독립 난간으로 남는다
+    ctx.check_removable(eid)   # 지우기를 되돌릴 수 없는 속성(열거·목록 등)이 있으면 아무것도 바꾸기 전에 거절한다
     ctx.attach(eid)   # 외래 부속(타입·수량 세트·분류·스타일 등)을 지우기 전에 효과로 남긴다: 실행 취소가 되살린다
     for pset, props in by_name(ctx.psets(eid).items()):   # IFC 안의 삽입 순서에 기대지 않는다(로그 결정성)
         for prop in sorted(props, key=name_key):
@@ -4575,7 +4576,7 @@ def element_get(ctx, a: ElementGet):
     psets = ctx.psets(a.id)
     pairs = [[ps, pr, psets[ps][pr]] for ps in sorted(psets, key=name_key) for pr in sorted(psets[ps], key=name_key)]
     after = _dec_cursor(a.cursor, "pair")
-    start_i = 0 if after is None else next((i for i, t in enumerate(pairs) if [t[0], t[1]] > after), len(pairs))
+    start_i = 0 if after is None else next((i for i, t in enumerate(pairs) if (name_key(t[0]), name_key(t[1])) > (name_key(after[0]), name_key(after[1]))), len(pairs))   # 정렬과 같은 키로 견준다(이름 없는 속성셋·속성)
     window, clipped = [], []
     for ps, pr, v in pairs[start_i:start_i + a.limit]:
         if isinstance(v, str):

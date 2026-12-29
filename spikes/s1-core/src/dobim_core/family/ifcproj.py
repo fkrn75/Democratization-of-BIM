@@ -310,12 +310,14 @@ def _clear_type_maps(model, t) -> None:
             ue.remove_deep2(f, origin)
 
 
-def unproject_type(model, eid: str) -> None:
+def unproject_type(model, eid: str, keep_maps: bool = False) -> None:
+    """keep_maps: 표현 지도를 여기서 지우지 않는다(부른 쪽이 타입을 지우는 라이브러리 길로 함께 치운다)."""
     t = model.ents.get(eid)
     if t is None:
         return
     model.type_maps.pop(eid, None)
-    _clear_type_maps(model, t)
+    if not keep_maps:
+        _clear_type_maps(model, t)
     _project_panels(model, eid, t, ())
     model.typerels.pop(eid, None)   # 관계의 GlobalId(_typerel_gid)는 남겨 둔다: 지운 타입을 되돌리면 같은 값으로 다시 만든다
     gc_plan_context(model)

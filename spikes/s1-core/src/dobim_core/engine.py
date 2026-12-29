@@ -499,6 +499,10 @@ class Ctx:
         old = self.eng.ifc.get_psets(eid).get(pset, {}).get(prop)
         if old == value and type(old) is type(value):
             return False
+        if value is not None:
+            from dobim_core.ifc_model import check_value
+            check_value(value)
+        self.eng.ifc.check_prop_edit(eid, pset, prop, value)   # 라이브러리가 처리하지 못하는 조합은 IFC 를 건드리기 전에 거절한다
         self.emit(["pset", eid, pset, prop, old, value])
         return True
 
@@ -529,6 +533,12 @@ class Ctx:
         self._frozen_check(eid, self.row(eid), "재료")   # 재료는 형상과 같이 동결된다(속성셋만 편집할 수 있다)
         self.emit(["mat", eid, old, name])
         return True
+
+    def check_removable(self, eid: str) -> None:
+        """지울 요소의 속성 가운데 되돌릴 수 없는 것이 있으면 거절한다. 가져온 것이 없는 프로젝트는 단일 값 속성만 있어 확인하지 않는다."""
+        row = self.eng.st.el.get(eid)
+        if self.eng.has_base and self._in_ifc(eid) and not (row is not None and row["kind"] == "opening"):
+            self.eng.ifc.check_props_removable(eid)
 
     def attach(self, eid: str) -> None:
         """지울 요소의 외래 부속을 스냅숏 효과로 남긴다(외래 기반 프로젝트만). 없으면 아무것도 하지 않는다."""
