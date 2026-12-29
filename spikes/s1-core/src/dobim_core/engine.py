@@ -1223,6 +1223,7 @@ class Engine:
         self._direct = False   # 그 뒤로 속성·재료 효과를 IFC 에 직접 썼는가
         self._strict = False   # 낡음 표시의 원인에 속성·재료 효과가 있는가: 있으면 직접 쓴 적 없는 투영의 기록하고만 견준다
         self._replay: dict[tuple, Any] = {}   # 되돌리기·다시 실행이 쓴 속성·재료의 마지막 값: ("pset", id, 속성셋, 속성) | ("mat", id) -> 값
+        self._reborn = False   # 그 뒤로 되돌리기·다시 실행·롤백이 IFC 개체를 새로 만들거나 지웠는가(_settle)
 
     def _after_history(self, effects: list, since: int) -> None:
         """되돌리기·다시 실행 뒤(W2 백열두 번째 PR, baseline.md 171절). 뒤집는 대상이 적용된 뒤로 flush 가 없었고(_flush_mark <= since) 그 효과가 IFC 에 바로 쓰는 것이
@@ -1231,6 +1232,7 @@ class Engine:
         살아 있는 투영에도 같은 방법으로 쓴 뒤에 견준다(_keeps_live, W2 백열세 번째 PR)."""
         if not self.has_base:
             return
+        self._note_reborn(effects)
         for e in effects:
             if e[0] == "pset":
                 self._replay[("pset", e[1], e[2], e[3])] = e[5]
@@ -1241,6 +1243,22 @@ class Engine:
         if self._flush_mark <= since and self._ifc_untouched(effects):
             return
         self._mark_stale()
+
+    def _note_reborn(self, effects: list) -> None:
+        """효과가 IFC 개체를 만들거나 지우는가(되살린 요소의 새 개체는 다시 연 것의 개체와 담은 것이 다를 수 있다)."""
+        if any(e[0] == "el" and (e[2] is None or e[3] is None) and (e[2] or e[3])["kind"] not in Q.NON_IFC_KINDS for e in effects):
+            self._reborn = True
+
+    def _settle(self) -> None:
+        """IFC 를 읽기 전에 되돌리기·다시 실행·롤백 뒤에 밀린 견주기·다시 만들기를 마친다(W2 백열다섯 번째 PR, baseline.md 174절).
+
+        살아 있는 투영은 flush_ifc 가 돌기 전까지 다시 연 것과 다를 수 있다(빈 값 속성의 되살리기, 결함 파일의 재료 떼기 등). 그 사이에 조회나 편집이
+        속성·재료를 읽으면 부른 순서에 따라 다른 값이 나오고, 편집은 그 값을 로그에 남긴다. 속성·재료를 직접 썼거나 개체를 새로 만든 낡음일 때만 돈다:
+        값만 바꾼 편집을 되돌린 것은 IFC 의 속성·재료가 그대로라 여기서 비용을 치르지 않는다. 트랜잭션 안에서는 하지 않는다."""
+        if self.conn.in_transaction:
+            return
+        if self.ifc.detached_broken or (self._ifc_stale and (self._strict or self._reborn)):
+            self.flush_ifc()
 
     def _mark_stale(self) -> None:
         """가져온 프로젝트에서 되돌리기·다시 실행·롤백으로 살아 있는 투영이 다시 연 것과 달라졌을 수 있다고 적는다(W2 백열한 번째 PR, baseline.md 170절).
@@ -1274,10 +1292,20 @@ class Engine:
         if got != want[:2] or self.ifc.detached_broken or self.ifc.tainted:
             self._verify_off = True
             return False
+        self._retouch_replayed()   # 다시 쓰기 전의 값으로 계산해 둔 그래프 입력이 남지 않게
         self._ifc_stale = None
         self._verified = got[0]
         self._reset_direct()
         return True
+
+    def _retouch_replayed(self) -> None:
+        """다시 쓴 속성·재료의 그래프 입력 가운데 값이 달라진 것만 알린다."""
+        nodes = self.g.nodes
+        for tag, read in (("pset", self.ifc.get_psets), ("mat", self.ifc.get_material)):
+            for eid in {k[1] for k in self._replay if k[0] == tag}:
+                k = (tag, eid)
+                if k in nodes and eid in self.ifc.ents and read(eid) != nodes[k].value:
+                    self.g.touch(k)
 
     def _replay_values(self) -> tuple[dict, dict]:
         """모아 둔 값을 _write_values 의 모양(속성, 재료)으로."""
@@ -1388,6 +1416,7 @@ class Engine:
     def read(self, cmd: Command, model) -> tuple[Any, list[str]]:
         """조회 커맨드. 다른 프로세스의 쓰기를 먼저 따라잡고 스냅숏 위에서 계산한다."""
         self.sync()
+        self._settle()
         self._touch_pending()
         ctx = Ctx(self, self.head + 1, self.actor, True)
         result = cmd.func(ctx, model)
@@ -1399,6 +1428,9 @@ class Engine:
         t_start = time.perf_counter()
         c = self.conn
         self._heal()   # 이전 실패로 오염됐으면 쓰기 전에 로그에서 다시 만든다(못 하면 ENGINE_TAINTED 로 거부)
+        if not all(cmd.name.startswith("history.") for cmd, _ in cmds):   # 되돌리기·다시 실행은 로그만 읽는다: 잇달아 되돌릴 때 매번 다시 만들지 않는다
+            self.sync()
+            self._settle()   # 편집이 속성·재료를 읽어 로그에 남기기 전에(트랜잭션 밖에서만 다시 만들 수 있다)
         if not dry_run:
             try:
                 c.execute("BEGIN IMMEDIATE")
@@ -1522,6 +1554,7 @@ class Engine:
             if applied and not (flushes == self._flushes and self._ifc_untouched(applied)):
                 if any(e[0] in ("pset", "mat") for e in applied):
                     self._strict = True
+                self._note_reborn(applied)
                 self._mark_stale()
         except BaseException as rb:
             self._tainted = self._tainted or f"롤백 실패({type(rb).__name__})"
@@ -1922,8 +1955,9 @@ class Engine:
         return got
 
     def hashes(self) -> dict:
-        return {"rev": self.head, "state": self.state_hash(), "derived": self.derived_hash(),
-                "ifc": self.ifc_hash()}
+        # IFC 해시를 먼저: 밀린 투영(flush_ifc)을 마친 뒤의 IFC 에서 state(속성·재료)와 derived(그 값을 읽는 그래프)를 구해야 부른 횟수와 무관하다
+        ifc = self.ifc_hash()
+        return {"rev": self.head, "state": self.state_hash(), "derived": self.derived_hash(), "ifc": ifc}
 
     def intent_consistency(self) -> list[str]:
         """IFC 에 복제된 DoBIM_Intent 가 의도 저장소와 일치하는지 (S0 발견 8: 낡은 의도 방지)."""

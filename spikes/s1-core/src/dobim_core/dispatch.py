@@ -214,6 +214,7 @@ def run(env: Env, name: str, args: dict | None = None, *, project: str | None = 
 
 def _run_destructive(eng, cmd, model, confirm, dry_run) -> dict:
     eng.sync()
+    eng._settle()   # 미리보기도 IFC 를 읽는다
     args_json = json.dumps(model.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
     if confirm is None or dry_run:
         from dobim_core.engine import Ctx

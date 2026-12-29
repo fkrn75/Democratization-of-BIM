@@ -61,11 +61,11 @@ def test_되돌리기_뒤_해시해도_그래프와_도면_캐시와_외래_형�
     w, eng = opened(tmp_path, mixed_text)
     before = run(w, "model.hash")["ifc"]
     edit_and_undo(w)
-    drawn = linework(w)
     graph, old, store, count = eng.g, eng.ifc, getattr(eng.ifc, FG._STORE), eng.g.recomputes
-    assert run(w, "model.hash")["ifc"] == before
+    drawn = linework(w)   # 속성을 되돌린 뒤의 첫 조회가 투영을 다시 만든다(백열다섯 번째 PR, baseline.md 174절: 조회가 속성을 읽기 전에)
     assert eng.ifc is not old and eng.g is graph
     assert getattr(eng.ifc, FG._STORE) is store   # 정리 메시는 새 모델에 이어 붙인다
+    assert run(w, "model.hash")["ifc"] == before
     after = eng.g.recomputes
     assert linework(w) == drawn
     assert eng.g.recomputes == after   # 다시 투영한 뒤의 도면은 캐시에서 나온다
