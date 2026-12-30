@@ -1079,6 +1079,7 @@ class IfcModel:
         # 투영을 다시 만든다(만들지 못하면 쓰기를 거부한다). 예외를 삼키고 넘어가는 일은 없어야 한다.
         self.tainted: str | None = None
         self.empty_props: set = set()   # 값을 쓰기 전에 값이 비어 있던 속성 (요소, 속성셋, 이름): 되돌릴 때 빈 값으로 돌려놓는다
+        self.defs_detached = False   # 그 가운데 결함 파일의 관계 떼기(_detach_defs)를 했는가
         self.detached_broken = False   # 깨진 지정 관계를 떼며 지웠다: 살아 있는 투영이 다시 연 것과 다를 수 있다(엔진이 IFC 를 내기 전에 다시 만든다)
         self.infra: set[str] = set()            # 코어가 만든 뼈대(site/building)의 GlobalId: 요소가 아니다
         self.base_ents: set[str] = set()        # 가져온 파일의 엔티티를 그대로 이어받은 요소 id (아직 이 세션에서 다시 만들지 않은 것)
@@ -1316,6 +1317,7 @@ class IfcModel:
         """요소를 속성 정의·재료 지정 관계에서만 뺀다(대상이 비면 관계를 지운다). 속성셋·재료 개체는 읽지 않는다(값이 깨져 있을 수 있다)."""
         f = self.f
         self.detached_broken = True
+        self.defs_detached = True   # 결함 파일: 어느 요소의 읽기가 달라지는지 좁힐 수 없다(Engine._settle)
         for r in list(f.get_inverse(e)):
             # GlobalId 자리에 다른 개체·값이 든 관계는 라이브러리가 지우지 못한다: 요청받은 지우기에 걸린 것만 번호에서 만든 값으로 바꾼다
             if r.is_a("IfcRelationship") and not isinstance(r.GlobalId, str):
@@ -2081,6 +2083,49 @@ class IfcModel:
                 out.append(ps.Name)
         return out
 
+    def read_sig(self, eid: str) -> tuple | None:
+        """요소의 속성·재료가 지금 어떻게 읽히는가(W2 백열다섯 번째 PR, baseline.md 174절): (get_psets, get_material, 쓰기가 보는 것).
+        지우기·속성 쓰기 전과 되돌린 뒤를 견줘, 같은 것은 다시 만들지 않고 읽는다. 읽지 못하면 None(같다고 보지 않는다).
+        쓰기가 보는 것 = 속성셋마다 함께 쓰는 수와 속성의 클래스·값 형식·값·설명·단위(값이 같아도 형식이 다르면 판정이 달라진다),
+        재료 지정, 지우기가 로그에 뜨는 부속(capture_attachments). 모두 같으면 새 개체가 됐어도 쓰기가 같은 것을 남긴다. 투영이 채우는 것
+        (이름·배치·몸체, DoBIM_Intent)은 쓰기가 읽지 않고 되살린 직후에는 아직 비어 있어 견주지 않는다."""
+        try:
+            e = self.ents[eid]
+            shape = []
+            for r in getattr(e, "IsDefinedBy", None) or ():
+                if r.is_a("IfcRelDefinesByProperties"):
+                    ps = r.RelatingPropertyDefinition
+                    if ps.is_a("IfcPropertySet") and ps.Name != "DoBIM_Intent":
+                        shape.append(repr((ps.Name, len(r.RelatedObjects or ()), self.f.get_total_inverses(ps),
+                                           [p.get_info(recursive=True, include_identifier=False) for p in ps.HasProperties or ()])))
+            mats = [(r.is_a(), r.RelatingMaterial.is_a()) for r in getattr(e, "HasAssociations", None) or () if r.is_a("IfcRelAssociatesMaterial")]
+            write = (tuple(sorted(shape)), tuple(sorted(mats)), json.dumps(self.capture_attachments(eid), sort_keys=True))
+            return repr(self.get_psets(eid)), repr(self.get_material(eid)), write
+        except Exception:   # noqa: BLE001  결함 파일: 읽지 못하면 안전한 쪽(다시 만들기)으로
+            return None
+
+    def shared_with(self, eid: str) -> set | None:
+        """이 요소와 속성셋(또는 속성 개체)을 함께 쓰는 다른 요소·타입의 GlobalId. 좁힐 수 없으면 None."""
+        try:
+            f, e = self.f, self.ents[eid]
+            sets = [r.RelatingPropertyDefinition for r in getattr(e, "IsDefinedBy", None) or () if r.is_a("IfcRelDefinesByProperties")]
+            sets += list(getattr(e, "HasPropertySets", None) or ())
+            for ps in list(sets):
+                for p in getattr(ps, "HasProperties", None) or ():
+                    if f.get_total_inverses(p) > 1:
+                        sets += [o for o in f.get_inverse(p) if o.is_a("IfcPropertySet")]
+            out = set()
+            for ps in sets:
+                for o in f.get_inverse(ps):
+                    if o.is_a("IfcRelDefinesByProperties"):
+                        out.update(x.GlobalId for x in o.RelatedObjects or ())
+                    elif o.is_a("IfcTypeObject"):
+                        out.add(o.GlobalId)
+            out.discard(eid)
+            return out
+        except Exception:   # noqa: BLE001
+            return None
+
     def check_props_removable(self, eid: str) -> None:
         """요소를 지우기 전에, 지우는 길(속성을 하나씩 비운다)이 처리하지 못하는 속성(값이 있는 열거·목록·범위·표·복합)이 있으면
         아무것도 바꾸기 전에 거절한다: 값 하나로 되살릴 수 없어 되돌리기가 되지 않는다(W2 백열네 번째 PR)."""
@@ -2116,6 +2161,11 @@ class IfcModel:
         else:
             ps = f.by_id(cur["id"])
             if any(r.is_a("IfcRelDefinesByProperties") and len(r.RelatedObjects) > 1 for r in f.get_inverse(ps)):
+                # 값이 지금과 같으면 쓸 것이 없다. 함께 쓰던 요소를 지운 동안 고치고 모두 되돌린 이력은, 다시 열 때 원래 값을 공유 속성셋에 다시 쓴다:
+                # 여기서 거절하면 그 프로젝트가 열리지 않는다(W2 백열다섯 번째 PR, baseline.md 174절)
+                now = cur.get(prop)
+                if now == value and type(now) is type(value):
+                    return
                 raise DobimError("UNSUPPORTED", f"여러 요소가 공유하는 속성셋은 고칠 수 없다: {pset}", path="/pset")
             old = cur.get(prop)
         # 값이 비어 있는($) 속성: 값을 썼다가 되돌리면 속성을 지우지 않고 빈 값으로 돌려놓는다(다시 연 세션·dry_run 과 같게). pset.delete 는 빈 값에 아무 일도 하지 않는다

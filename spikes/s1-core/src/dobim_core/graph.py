@@ -54,9 +54,28 @@ class Graph:
             node.state = CLEAN
             node.changed = node.verified = self.clock
             self.nodes[key] = node
+        elif node.state != CLEAN:   # expire 로 표시한 입력: 읽는 지금 다시 읽는다
+            self._reload(node)
         if self._stack:
             self._stack[-1].append(node)
         return node.value
+
+    def _reload(self, node: Node) -> None:
+        value = self.inputs.load(node.key)   # 예외면 표시가 남아 다음 읽기가 다시 읽는다
+        if value != node.value:
+            self.clock += 1
+            node.value = value
+            node.changed = self.clock
+        node.state = CLEAN
+        node.verified = self.clock
+
+    def expire(self, keys) -> None:
+        """입력이 낡았을 수 있다는 알림. 지금은 읽지 않고, 그 값을 실제로 읽는 질의가 있을 때 다시 읽는다(값이 같으면 전파가 멈춘다)."""
+        for key in keys:
+            node = self.nodes.get(key)
+            if node is not None and node.state == CLEAN:
+                node.state = MAYBE
+                self._mark(node)
 
     def seed(self, key: tuple, value: Any) -> bool:
         """입력 노드를 값과 함께 미리 만든다(입력 로더가 한 번에 읽어 온 값을 나눠 심는 일괄 읽기용).
@@ -145,6 +164,9 @@ class Graph:
         return node.value
 
     def _pull(self, node: Node) -> None:
+        if node.fn is None:
+            self._reload(node)
+            return
         if node.running:
             raise CycleError(f"순환 의존: {node.key[0].__name__}{node.key[1:]}")
         if node.state == MAYBE:

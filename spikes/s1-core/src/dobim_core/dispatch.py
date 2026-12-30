@@ -214,17 +214,18 @@ def run(env: Env, name: str, args: dict | None = None, *, project: str | None = 
 
 def _run_destructive(eng, cmd, model, confirm, dry_run) -> dict:
     eng.sync()
-    eng._settle()   # 미리보기도 IFC 를 읽는다
+    eng._settle()
     args_json = json.dumps(model.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
     if confirm is None or dry_run:
         from dobim_core.engine import Ctx
-        preview = cmd.preview(Ctx(eng, eng.rev + 1, eng.actor, True), model) if cmd.preview else {}
+        preview = eng.preview(cmd, model) if cmd.preview else {}
         exp = int(time.time()) + CONFIRM_TTL_S
         raise DobimError("CONFIRM_REQUIRED", f"{cmd.name} 은 되돌릴 수 없는 커맨드라 확인이 필요하다",
                          path="/confirm", hint="details.confirm_token 을 confirm 인자로 다시 호출하세요",
                          details={"preview": _clean(preview), "confirm_token": _issue_token(eng, cmd.name, args_json, eng.rev, exp),
                                   "expires_in_s": CONFIRM_TTL_S, "rev": eng.rev})
     _check_token(eng, cmd.name, args_json, eng.rev, confirm)
+    eng._settle(force=eng._doubt_any)   # 내보내기·복원은 파일을 쓰는 도중에 다시 시작할 수 없다: 먼저 마친다
     result, warns = eng.read(cmd, model)
     return ok_env(eng.rev, _clean(result), warnings=warns)
 
