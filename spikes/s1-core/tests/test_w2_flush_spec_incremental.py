@@ -44,9 +44,11 @@ def mkwall(s, wid, axis, **kw):
 def projlog(monkeypatch):
     """IfcModel.project 호출을 (엔진별) 순서대로 적는다: 전체 순회와 증분이 같은 요소를 같은 순서로 투영하는지 본다."""
     log: dict = {}
+    alive: dict = {}   # 적은 모델을 붙잡아 둔다: 읽히지 않은 기록이 남은 채 모델이 사라지면 새 모델이 같은 주소(id)를 받아 남의 기록이 섞였다
     orig = IfcModel.project
 
     def spy(self, eid, spec):
+        alive[id(self)] = self
         log.setdefault(id(self), []).append(eid)
         return orig(self, eid, spec)
     monkeypatch.setattr(IfcModel, "project", spy)
