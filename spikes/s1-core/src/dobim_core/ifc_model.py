@@ -1313,16 +1313,19 @@ class IfcModel:
             if (r.is_a("IfcRelDefinesByProperties") or r.is_a("IfcRelAssociatesMaterial")) and _foreign_history(r):
                 r.OwnerHistory = None
 
-    def _detach_defs(self, e) -> None:
-        """요소를 속성 정의·재료 지정 관계에서만 뺀다(대상이 비면 관계를 지운다). 속성셋·재료 개체는 읽지 않는다(값이 깨져 있을 수 있다)."""
+    def _detach_defs(self, e, removing: bool = True) -> None:
+        """요소를 속성 정의·재료 지정 관계에서만 뺀다(대상이 비면 관계를 지운다). 속성셋·재료 개체는 읽지 않는다(값이 깨져 있을 수 있다).
+        removing=False(재료만 바꾸거나 뗄 때)는 재료 관계만 건드린다: 요청받지 않은 속성 지정은 그대로 둔다(W2 백열여섯 번째 PR, baseline.md 175절)."""
         f = self.f
+        kinds = ("IfcRelDefinesByProperties", "IfcRelAssociatesMaterial") if removing else ("IfcRelAssociatesMaterial",)
         self.detached_broken = True
         self.defs_detached = True   # 결함 파일: 어느 요소의 읽기가 달라지는지 좁힐 수 없다(Engine._settle)
         for r in list(f.get_inverse(e)):
-            # GlobalId 자리에 다른 개체·값이 든 관계는 라이브러리가 지우지 못한다: 요청받은 지우기에 걸린 것만 번호에서 만든 값으로 바꾼다
-            if r.is_a("IfcRelationship") and not isinstance(r.GlobalId, str):
+            mine = any(r.is_a(k) for k in kinds)
+            # GlobalId 자리에 다른 개체·값이 든 관계는 라이브러리가 지우지 못한다: 요청받은 일에 걸린 것만 번호에서 만든 값으로 바꾼다
+            if (mine or removing and r.is_a("IfcRelationship")) and not isinstance(r.GlobalId, str):
                 r.GlobalId = part_guid(str(e.GlobalId), f"guid:{r.id()}")
-            if r.is_a("IfcRelDefinesByProperties") or r.is_a("IfcRelAssociatesMaterial"):
+            if mine:
                 rest = [x for x in (r.RelatedObjects or ()) if x != e]
                 if rest:
                     r.RelatedObjects = rest
@@ -2222,7 +2225,7 @@ class IfcModel:
         except (RuntimeError, AttributeError) as ex:   # 결함 파일: 기존 재료 지정·값이 깨져 라이브러리가 떼다 멈춘다. 지정만 먼저 떼고 다시 한다
             if not _broken_value(ex):
                 raise
-            self._detach_defs(self.ents[eid])
+            self._detach_defs(self.ents[eid], removing=False)
             self._set_material(eid, name)
 
     def _set_material(self, eid: str, name: str | None) -> None:
