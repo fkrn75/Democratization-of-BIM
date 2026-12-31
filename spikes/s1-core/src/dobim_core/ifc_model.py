@@ -37,6 +37,7 @@ import ifcopenshell.api.spatial as api_spatial
 import ifcopenshell.api.style as api_style
 import ifcopenshell.api.unit as api_unit
 import ifcopenshell.guid
+import ifcopenshell.ifcopenshell_wrapper as W
 import ifcopenshell.util.element as ue
 import ifcopenshell.util.pset
 import ifcopenshell.util.unit as uunit
@@ -47,6 +48,7 @@ from dobim_core import arcgeom as AG
 from dobim_core import spacesep as SS
 from dobim_core import wallcut as WC
 from dobim_core.errors import DobimError
+from dobim_core.ifc_refs import RefClass
 from dobim_core.kinds import FIXED_IFC_CLASS, SLAB_OPENINGS_MAX, STAIR_LANDINGS_MAX, parapet_ring, roof_geom, stair_layout
 from dobim_core import roofeaves as RE
 from dobim_core.solids import OPENINGS_MAX
@@ -348,6 +350,77 @@ def _clean_histories(f, data: bytes) -> None:
             owner = False
         if owner is not None and not (isinstance(owner, ifcopenshell.entity_instance) and owner.is_a("IfcOwnerHistory")):
             e[1] = None
+
+
+# IfcRoot 의 첫 자리에 적힌 GlobalId
+_ROOT_GUIDS = re.compile(rb"\(\s*'([0-9A-Za-z_$]{22})'\s*,")
+# 대상의 종류를 확인하는 지정·연결 관계(W2 백열여섯 번째 PR, baseline.md 175절)
+_CHECKED_RELS = ("IfcRelDefinesByProperties", "IfcRelAssociatesMaterial", "IfcRelDefinesByType", "IfcRelAssociatesClassification",
+                 "IfcRelContainedInSpatialStructure", "IfcRelConnectsPathElements")
+
+
+def _unshare_guids(f, data: bytes) -> None:
+    """관계의 GlobalId 가 객체의 것과 같으면(파일 결함) by_guid 가 관계를 내어 가져오기가 내부 오류가 된다. 관계 쪽을 번호에서 만든 값으로 바꾼다."""
+    seen = _ROOT_GUIDS.findall(data)
+    if len(seen) == len(set(seen)):   # 원본 글자에 겹치는 GlobalId 가 없으면(온전한 파일) 개체를 읽지 않는다
+        return
+    rels: dict = {}
+    for r in f.by_type("IfcRelationship"):
+        g = r[0]
+        if isinstance(g, str):
+            rels.setdefault(g, []).append(r)
+    for o in f.by_type("IfcObjectDefinition"):
+        g = o[0]
+        if isinstance(g, str) and g in rels:
+            for r in rels.pop(g):
+                r.GlobalId = _guid5(f"dup:{r.id()}")
+            o.GlobalId = g   # 색인이 다시 객체를 가리키게 한다
+
+
+def clean_relations(f, data: bytes) -> None:
+    """속성·재료·타입·분류·공간 담기·벽 조인 관계의 대상 자리에 스키마가 정한 종류가 아닌 개체가 든 것(파일 결함)을 읽어 들이는 자리에서 뺀다.
+    라이브러리는 그 개체를 속성셋·재료·타입으로 알고 읽어 편집·지우기·되돌리기·해시에서 내부 오류가 난다. 빼서 필수 자리가 비거나 목록이 비면
+    아무것도 잇지 않는 관계라 관계를 지운다(대상 개체는 그대로 둔다). 가져오기와 다시 열기가 같이 부르므로 두 쪽이 같고, 온전한 파일은 바뀌지 않는다.
+    빈 값($)·빈 목록은 건드리지 않는다(이전과 같다). 가져오기의 깨진 파일 훑기(ifc_integrity) 뒤에 부른다: 먼저 빼면 확인 프로세스를 건너뛴다."""
+    _unshare_guids(f, data)
+    schema = W.schema_by_name(f.schema_identifier)
+    entity = ifcopenshell.entity_instance
+    for cls in _CHECKED_RELS:
+        rels = f.by_type(cls)
+        if not rels:
+            continue
+        attrs = [(i, optional, names) for i, _n, optional, names, _low, _u in RefClass(schema, cls).attrs if names]
+        fits: dict = {}   # (자리, 클래스 이름) -> 받는 종류인가(클래스마다 한 번만 묻는다)
+
+        def ok(i, names, x) -> bool:
+            if not isinstance(x, entity):
+                return False
+            key = (i, x.is_a())
+            v = fits.get(key)
+            if v is None:
+                v = fits[key] = any(x.is_a(n) for n in names)
+            return v
+
+        for r in rels:
+            drop = False
+            for i, optional, names in attrs:
+                try:
+                    v = r[i]
+                    if v is None:
+                        continue
+                    if isinstance(v, tuple):
+                        keep = [x for x in v if ok(i, names, x)]
+                        if len(keep) == len(v):
+                            continue
+                        r[i] = keep or None
+                        drop = drop or not keep and not optional
+                    elif isinstance(v, entity) and v.id() and not ok(i, names, v):
+                        r[i] = None
+                        drop = drop or not optional
+                except (RuntimeError, TypeError, ValueError):   # 읽을 수도 고칠 수도 없는 자리: 관계째 버린다
+                    drop = True
+            if drop:
+                f.remove(r)
 
 
 def open_ifc_bytes(data: bytes):
@@ -1126,6 +1199,7 @@ class IfcModel:
     def _open_base(self, data: bytes) -> None:
         """가져온 파일을 작업 사본으로 연다. 요소는 GlobalId 로 찾아 쓰고(create_identity), 파일 자체는 건드리지 않는다."""
         self.f = open_ifc_bytes(data)
+        clean_relations(self.f, data)
         self._body = None
         sk = detect_skeleton(self.f)
         if sk is not None:
@@ -1713,6 +1787,8 @@ class IfcModel:
                 self._restore_rel(rs, e, t)
             except _Missing:
                 continue   # 가리키는 제품이 아직 없다: 그 제품의 부속이 되살아날 때 이 관계가 함께 만들어진다
+            except (RuntimeError, TypeError, ValueError, AttributeError):   # 결함 파일의 관계: 스냅숏의 값을 그 자리에 다시 쓸 수 없다. 원본에서 다시 만든다
+                self.detached_broken = self.defs_detached = True
         if blob.get("styles"):
             self.pending_styles[eid] = blob["styles"]
         if blob.get("opening_gid"):
@@ -2217,6 +2293,9 @@ class IfcModel:
     def _drop_empty_pset(self, e, pset: str, ps) -> None:
         remain = ue.get_pset(e, pset, should_inherit=False)
         if remain is not None and not [k for k in remain if k != "id"]:
+            for r in getattr(e, "IsDefinedBy", None) or ():   # 결함 파일: GlobalId 자리에 다른 값이 든 관계는 라이브러리가 지우지 못한다
+                if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition == ps and not isinstance(r.GlobalId, str):
+                    r.GlobalId = part_guid(str(e.GlobalId), f"guid:{r.id()}")
             api_pset.remove_pset(self.f, product=e, pset=ps)
 
     def set_material(self, eid: str, name: str | None) -> None:

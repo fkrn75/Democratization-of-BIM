@@ -39,7 +39,7 @@ from dobim_core import kinds as K
 from dobim_core import solids as SO
 from dobim_core import viewdefs as VD
 from dobim_core.kinds import ELEMENT_KINDS, FAMILY_OF_KIND, IMPORTABLE_BY_CLASS
-from dobim_core.ifc_model import (INTENT_PSET, Closure, IfcModel, closure_diff, open_ifc_bytes, skeleton_check)
+from dobim_core.ifc_model import (INTENT_PSET, Closure, IfcModel, clean_relations, closure_diff, open_ifc_bytes, skeleton_check)
 
 MAX_IMPORT_BYTES = 256 * 1024 * 1024
 MAX_MM = 1e9   # 의도 숫자의 상한(1000 km). 이보다 큰 값은 제곱하는 계산이 넘치므로 해석하지 않고 외래로 둔다
@@ -1329,6 +1329,7 @@ def plan_import(data: bytes, strict: frozenset = frozenset(), check_voids: bool 
                          hint="IFC2x3·IFC4X3 은 S2 범위 밖이다: IFC4 로 다시 내보내세요")
     if on_open is not None:   # 가져오기 커맨드의 깨진 파일 훑기(ifc_integrity.scan): 따로 한 번 더 읽지 않게 여기서 연 파일을 넘긴다
         on_open(f)
+    clean_relations(f, data)   # 다시 열 때(IfcModel._open_base)와 같은 파일을 본다
     plan = ImportPlan(schema=schema)
     from dobim_core import validate_fast as VF
     plan.index_ok = VF.index_consistent(f)

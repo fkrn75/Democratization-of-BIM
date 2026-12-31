@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""W2 백열여섯 번째 PR(baseline.md 175절): 지정 관계가 깨진 파일에서 재료를 바꿔도 다른 지정이 남는다.
+"""W2 백열여섯 번째 PR(baseline.md 175절): 지정 관계가 깨진 파일에서 재료를 바꿔도 다른 지정이 남고, 편집·지우기·되돌리기가 내부 오류 없이 된다.
 
 합성 좌표만 쓴다. 깨진 파일은 저작 모델을 내보낸 글의 관계 한 줄을 바꿔 만든다."""
 import re
@@ -126,7 +126,7 @@ def bad_guid(text: str, mode: str) -> str:
 
 
 @pytest.mark.parametrize("schema", ["IFC4", "IFC2X3"])
-@pytest.mark.parametrize("mode", ["$", "enum", "number", "entity"])
+@pytest.mark.parametrize("mode", ["$", "enum", "number", "entity", "duplicate"])
 @pytest.mark.parametrize("name", ["다른 재료", None], ids=["set", "remove"])
 def test_깨진_재료_관계에서_재료를_바꿔도_다른_지정은_남는다(tmp_path, clean, schema, mode, name):
     """고치기 전에는 GlobalId 가 글이 아니면 material.set 이 속성 관계까지 떼어 가져온 속성이 사라졌다."""
@@ -163,3 +163,121 @@ def test_깨진_재료_관계의_요소를_지우고_되돌려도_속성이_남�
     assert w.exported(W1)["psets"] == before["psets"]
     w.same_as_reopened()
     assert w.exported(W2)["psets"] == {"Pset_Sh": "s"}
+
+
+# 관계 -> (클래스, 대상 자리들)
+RELATIONS = {"속성": ("IFCRELDEFINESBYPROPERTIES", (4, 5)), "재료": ("IFCRELASSOCIATESMATERIAL", (4, 5)), "유형": ("IFCRELDEFINESBYTYPE", (4, 5)),
+             "분류": ("IFCRELASSOCIATESCLASSIFICATION", (4, 5)), "담기": ("IFCRELCONTAINEDINSPATIALSTRUCTURE", (4, 5)),
+             "조인": ("IFCRELCONNECTSPATHELEMENTS", (5, 6))}
+STEPS = [("wall.set", {"id": W1, "name": "n"}), ("pset.set", {"id": W1, "pset": "Note", "prop": "memo", "value": "x"}),
+         ("pset.set", {"id": W1, "pset": "Pset_X", "prop": "a", "value": "y"}), ("pset.delete", {"id": W1, "pset": "Pset_X", "prop": "a"}),
+         ("material.set", {"id": W1, "name": "m"}), ("material.set", {"id": W1, "name": None}), ("level.set", {"id": LV, "elevation": 100}),
+         ("element.copy", {"ids": [W1], "dx": 0, "dy": 15000}), ("element.delete", {"id": W2}), ("element.delete", {"id": D1}),
+         ("element.delete", {"id": W1})]
+
+
+def break_target(text: str, kind: str, slot: int, mode: str) -> str:
+    cls, _ = RELATIONS[kind]
+    m = rel_line(text, cls, pset="Pset_X" if kind == "속성" else None) if kind != "담기" else rel_line(text, cls)
+    old = args_of(m[2])[slot]
+    wrap = (lambda v: f"({v})") if old.startswith("(") else (lambda v: v)
+    if mode == "wrong":
+        return change(text, m, slot, wrap("#" + re.search(r"^#(\d+)=IFCCARTESIANPOINT\(", text, re.M)[1]))
+    if mode == "self":
+        return change(text, m, slot, wrap("#" + m[1]))
+    if mode == "swapclass":   # 대상 개체의 클래스만 바뀐 파일(속성셋 자리가 IfcDirection)
+        ref = re.search(r"#(\d+)", old)[1]
+        return re.sub(rf"^#{ref}=\w+\(", f"#{ref}=IFCDIRECTION(", text, flags=re.M)
+    return change(text, m, slot, {"$": "$", "missing": wrap("#999999"), "empty": "()"}[mode])
+
+
+def exercise(w: Bench):
+    """대표 변경 명령과 되돌리기·다시 실행. 내부 오류는 Bench.run 이 잡는다."""
+    w.same_as_reopened()
+    done = 0
+    for n, (name, args) in enumerate(STEPS):
+        r = w.run(name, args)
+        done += bool(r["ok"] and any(r["affected"]["counts"].values()))
+        if n in (3, 5):
+            w.same_as_reopened()
+    w.same_as_reopened()
+    for k in range(done):
+        ok(w.run("history.undo"))
+        if k in (0, 2, done - 1):
+            w.same_as_reopened()
+    for _ in range(done):
+        ok(w.run("history.redo"))
+    w.same_as_reopened()
+    if done:
+        ok(w.run("history.undo"))
+    ok(w.run("ifc.export", {"path": "end.ifc"}))
+
+
+@pytest.mark.parametrize("schema", ["IFC4", "IFC2X3"])
+@pytest.mark.parametrize("mode", ["wrong", "self", "swapclass"])
+@pytest.mark.parametrize("kind", list(RELATIONS))
+def test_대상의_종류가_틀린_관계의_파일(tmp_path, clean, kind, mode, schema):
+    """고치기 전에는 속성셋 자리에 다른 개체가 있으면 pset.set·되돌리기가, 자기를 가리키는 조인은 model.hash 가 INTERNAL 이었다."""
+    for slot in RELATIONS[kind][1]:
+        d = tmp_path / str(slot)
+        d.mkdir()
+        w = Bench(d, break_target(clean[schema], kind, slot, mode))
+        if not w.imported["ok"]:
+            assert w.imported["error"]["code"] == "IMPORT_INVALID", w.imported
+            continue
+        exercise(w)
+        w.env.close()
+
+
+@pytest.mark.parametrize("mode", ["$", "missing", "empty"])
+@pytest.mark.parametrize("kind", list(RELATIONS))
+def test_대상이_빈_관계의_파일(tmp_path, clean, kind, mode):
+    for slot in RELATIONS[kind][1]:
+        d = tmp_path / str(slot)
+        d.mkdir()
+        text = clean["IFC4"]
+        old = args_of(rel_line(text, RELATIONS[kind][0], pset="Pset_X" if kind == "속성" else None)[2])[slot]
+        if mode == "empty" and not old.startswith("("):
+            continue
+        w = Bench(d, break_target(text, kind, slot, mode))
+        if not w.imported["ok"]:
+            assert w.imported["error"]["code"] == "IMPORT_INVALID", w.imported
+            continue
+        exercise(w)
+        w.env.close()
+
+
+@pytest.mark.parametrize("schema", ["IFC4", "IFC2X3"])
+def test_조인_관계의_설명에_다른_형의_값이_있어도_지우기를_되돌린다(tmp_path, clean, schema):
+    """고치기 전에는 되돌리기가 스냅숏의 값을 다시 쓰다 INTERNAL 이었다."""
+    text = clean[schema]
+    w = Bench(tmp_path, change(text, rel_line(text, "IFCRELCONNECTSPATHELEMENTS"), 3, "IFCLABEL('x')"))
+    if not w.imported["ok"]:
+        assert w.imported["error"]["code"] == "IMPORT_INVALID", w.imported
+        return
+    for wall in (W1, W2):
+        ok(w.run("element.delete", {"id": wall}))
+        ok(w.run("history.undo"))
+        w.same_as_reopened()
+        ok(w.run("history.redo"))
+        ok(w.run("history.undo"))
+        w.same_as_reopened()
+    dry = w.run("element.delete", {"id": W1}, dry_run=True)
+    assert dry["ok"], dry
+    w.same_as_reopened()
+
+
+@pytest.mark.parametrize("value", ["1.5", ".T.", "entity"])
+@pytest.mark.parametrize("name,args", [("pset.delete", {"id": W1, "pset": "Pset_X", "prop": "a"}), ("element.delete", {"id": W1})], ids=["pset", "element"])
+def test_깨진_속성_관계의_속성셋을_지우고_되돌린다(tmp_path, clean, name, args, value):
+    """고치기 전에는 GlobalId 가 글이 아닌 속성 관계의 속성셋을 비우면 INTERNAL 이었다."""
+    text = clean["IFC4"]
+    if value == "entity":
+        value = "#" + re.search(r"^#(\d+)=IFCCARTESIANPOINT\(", text, re.M)[1]
+    w = Bench(tmp_path, change(text, rel_line(text, "IFCRELDEFINESBYPROPERTIES", pset="Pset_X"), 0, value))
+    assert w.imported["ok"], w.imported
+    ok(w.run(name, args))
+    w.same_as_reopened()
+    ok(w.run("history.undo"))
+    assert w.exported(W1)["psets"] == {"Pset_X": "x1", "Pset_Sh": "s"}
+    w.same_as_reopened()
