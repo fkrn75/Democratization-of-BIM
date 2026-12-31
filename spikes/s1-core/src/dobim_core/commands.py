@@ -1451,9 +1451,11 @@ def _cascade_view_annots(ctx, vid) -> list:
 
 def _delete_one(ctx, eid):
     released = _release_railings(ctx, eid) if ctx.row(eid)["kind"] in ("stair", "slab") else []   # 이 원본이 낸 난간은 독립 난간으로 남는다
-    ctx.check_removable(eid)   # 지우기를 되돌릴 수 없는 속성(열거·목록 등)이 있으면 아무것도 바꾸기 전에 거절한다
-    ctx.attach(eid)   # 외래 부속(타입·수량 세트·분류·스타일 등)을 지우기 전에 효과로 남긴다: 실행 취소가 되살린다
+    held = ctx.held_psets(eid)   # 값이 여럿인 속성·나눠 쓰는 속성셋: 비우지 않는다(되돌리면 원본에서 다시 만든다)
+    ctx.attach(eid, held)   # 외래 부속(타입·수량 세트·분류·스타일 등)을 지우기 전에 효과로 남긴다: 실행 취소가 되살린다
     for pset, props in by_name(ctx.psets(eid).items()):   # IFC 안의 삽입 순서에 기대지 않는다(로그 결정성)
+        if pset in held:
+            continue
         for prop in sorted(props, key=name_key):
             ctx.set_prop(eid, pset, prop, None)
     if not ctx.complex_material(eid):   # 층 구성 같은 복합 재료는 이름 하나로 되살릴 수 없어 부속 스냅숏이 맡는다

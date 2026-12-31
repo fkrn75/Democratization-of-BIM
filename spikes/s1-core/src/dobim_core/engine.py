@@ -71,6 +71,54 @@ FMESH_DDL = """CREATE TABLE IF NOT EXISTS foreign_mesh (id INTEGER PRIMARY KEY C
 DDL += FMESH_DDL + ";\n"
 
 
+# ---------------------------------------------------------------- 되돌린 뒤의 읽기 확인
+class NeedSettle(BaseException):
+    """되돌린 뒤 달라졌을 수 있는 것을 읽으려 했다(W2 백열다섯 번째 PR, baseline.md 174절). 커맨드를 버리고, 투영을 마친 뒤 처음부터 다시 실행한다.
+    BaseException 이라 커맨드 안의 `except Exception` 이 삼키지 않는다. 밖으로는 나가지 않는다(Engine.read·mutate 가 받는다)."""
+
+
+class _Doubted:
+    """달라졌을 수 있는 요소가 있는 동안 커맨드가 보는 IfcModel. 요소 하나를 읽는 메서드는 그 요소가 해당될 때만 NeedSettle 을 올리고,
+    여기에 적지 않은 이름(모델 전체를 읽는 것)은 늘 올린다: 빠뜨린 읽기는 느려질 뿐 틀리지 않는다."""
+
+    _FREE = frozenset(("ents", "kinds", "base_mode", "base_ents", "index_ok", "openings", "site_root", "CW_MATERIALS", "tainted",
+                       "detached_broken", "defs_detached", "require_authoring", "create_identity", "measure_unit_ok"))
+    _ONE = {"get_psets": "_doubt_pset", "get_material": "_doubt_mat", "has_complex_material": "_doubt_mat",
+            **dict.fromkeys(("set_prop", "set_material", "remove_identity", "capture_attachments", "held_psets", "check_prop_edit",
+                             "check_props_removable", "foreign_voids", "foreign_typed", "has_ext_def"), "_doubt_write")}
+
+    def __init__(self, model, eng):
+        self._m, self._eng = model, eng
+
+    def __getattr__(self, name):
+        m, eng = self._m, self._eng
+        if name in self._FREE:
+            return getattr(m, name)
+        which = self._ONE.get(name)
+        if which is not None:
+            doubt, fn = getattr(eng, which), getattr(m, name)
+
+            def one(eid, *a, **kw):
+                if eid in doubt:
+                    raise NeedSettle
+                return fn(eid, *a, **kw)
+
+            return one
+        if name in ("psets_bulk", "materials_bulk"):
+            doubt, fn = eng._doubt_pset if name == "psets_bulk" else eng._doubt_mat, getattr(m, name)
+
+            def bulk(eids):
+                eids = list(eids)
+                if not doubt.isdisjoint(eids):
+                    raise NeedSettle
+                return fn(eids)
+
+            return bulk
+        if name == "prop_map" and not eng._doubt_pset:
+            return m.prop_map
+        raise NeedSettle
+
+
 # ---------------------------------------------------------------- 효과
 def invert_effect(e: list) -> list:
     """효과를 뒤집는다. 어느 태그가 값 교환형인지는 kinds.EFFECTS 가 정한다(병합·키 계산과 같은 표).
@@ -304,7 +352,7 @@ class _Inputs:
             return tuple(sorted(w for w in st.by_kind.get("wall", ()) if "top_level" in st.el[w]["params"]))
         if t == "arc_walls":   # 곡선(원호) 벽(W2 ARC-04) id 집합: 비어 있으면 조인·도면 계산은 직선 벽 경로 그대로다
             return frozenset(w for w in st.by_kind.get("wall", ()) if "arc" in st.el[w]["params"])
-        ifc = self.eng.ifc
+        ifc = self.eng._ifc if t in ("fgeom", "fopen") else self.eng.ifc   # 외래 형상은 되돌리기가 바꾸지 않는다
         if t == "pset":
             return ifc.get_psets(key[1]) if key[1] in ifc.ents else {}
         if t == "phasing":   # 위상 속성이 있는 요소의 표(W2 예순 번째 PR, VIEW-22): 위상 속성을 쓰는 효과(kinds.EFFECTS)가 있을 때만 바뀐다
@@ -534,17 +582,24 @@ class Ctx:
         self.emit(["mat", eid, old, name])
         return True
 
-    def check_removable(self, eid: str) -> None:
-        """지울 요소의 속성 가운데 되돌릴 수 없는 것이 있으면 거절한다. 가져온 것이 없는 프로젝트는 단일 값 속성만 있어 확인하지 않는다."""
+    def held_psets(self, eid: str) -> list:
+        """지울 때 속성을 비우지 않고 두는 속성셋 이름(IfcModel.held_psets). 가져온 것이 없는 프로젝트는 단일 값을 홀로 쓰는 속성셋만 있어 없다.
+        타입 객체는 속성셋을 지정 관계 없이 직접 가져 이 길로 되살릴 수 없다: 값이 여럿인 속성이 있으면 아무것도 바꾸기 전에 거절한다."""
         row = self.eng.st.el.get(eid)
-        if self.eng.has_base and self._in_ifc(eid) and not (row is not None and row["kind"] == "opening"):
+        if not self.eng.has_base or not self._in_ifc(eid) or (row is not None and row["kind"] == "opening"):
+            return []
+        if self.eng.ifc.ents[eid].is_a("IfcTypeObject"):
             self.eng.ifc.check_props_removable(eid)
+        return self.eng.ifc.held_psets(eid)
 
-    def attach(self, eid: str) -> None:
-        """지울 요소의 외래 부속을 스냅숏 효과로 남긴다(외래 기반 프로젝트만). 없으면 아무것도 하지 않는다."""
+    def attach(self, eid: str, held: list = ()) -> None:
+        """지울 요소의 외래 부속을 스냅숏 효과로 남긴다(외래 기반 프로젝트만). 없으면 아무것도 하지 않는다.
+        held 가 있으면 되돌릴 때 투영을 다시 만들라는 표시를 함께 남긴다(IfcModel.restore_attachments)."""
         if not self.eng.has_base or not self._in_ifc(eid):   # 뷰·치수·태그 같은 비 IFC 요소는 IFC 신원이 없어 부속도 없다(종류 레지스트리로 판단)
             return
         blob = self.eng.ifc.capture_attachments(eid)
+        if held:
+            blob = dict(blob or {}, held=True)
         if blob:
             self.emit(["att", eid, blob, None])
 
@@ -776,7 +831,9 @@ class Engine:
         self.ifc = IfcModel(self.project_guid_uuid, base)
         self.ifc.index_ok = meta.get("base_index") != "stale"   # 표시가 없는(이 확인 전에 가져온) 프로젝트는 이전처럼 색인을 믿는다
         self._rebuild_ifc(log)
-        self.ifc.detached_broken = False   # 로그에서 만든 것이 기준이다(다시 열기 중의 떼기는 다시 만들 이유가 아니다)
+        self.ifc.detached_broken = self.ifc.defs_detached = False   # 로그에서 만든 것이 기준이다(다시 열기 중의 떼기는 다시 만들 이유가 아니다)
+        self._seen: dict = {}      # (상태 번호, 요소) -> 그 상태에서 고치기 전의 읽기(IfcModel.read_sig)
+        self._sharers: dict = {}   # 요소 -> 속성셋을 함께 쓰던 요소(좁힐 수 없으면 None)
         self._pending: set = set()
         self._dead_views: set = set()   # 지워진 뷰: 그래프에 남은 그 뷰의 노드를 다음 갱신 때 정리한다
         self._reset_projection()
@@ -786,6 +843,9 @@ class Engine:
         inputs.graph = self.g   # 일괄로 읽은 입력을 이 그래프에 심는다(_Inputs.warm_rows)
 
     _in_mutate = False   # 변경 커맨드(mutate) 안인가
+    _guard = False       # 커맨드 함수를 실행하는 중인가: 달라졌을 수 있는 것을 읽으면 NeedSettle(_Doubted)
+    _capturing = 0       # 변경 커맨드의 효과를 적용하는 중이면 앞으로 읽기를 적어 둘 수 있는 요소 수
+    _doubt_any = False   # 되돌리기·다시 실행·롤백 뒤 살아 있는 투영을 아직 마치지 않았고 다시 연 것과 다를 수 있다
     _flushes = 0         # flush 횟수: dry_run·실패 롤백 도중에 투영이 있었는지 본다(복구로 다시 읽어도 이어 센다)
 
     def _reset_projection(self) -> None:
@@ -827,11 +887,11 @@ class Engine:
         key = FG.cache_key(self._base_sha or "")
         store = self._fmesh_read(key)
         if store is not None:
-            FG.attach(self.ifc, store)
+            FG.attach(self._ifc, store)
             self.fmesh_source = "stored"
         else:
-            meshes = FG.compute_all(self.ifc, sorted(self.st.by_kind.get("foreign", ())))
-            FG.attach(self.ifc, meshes)
+            meshes = FG.compute_all(self._ifc, sorted(self.st.by_kind.get("foreign", ())))
+            FG.attach(self._ifc, meshes)
             self.fmesh_source = "computed"
             self.fmesh_write(key, meshes, wait=wait)
         self.timing["fmesh"] = time.perf_counter() - t0
@@ -1059,6 +1119,15 @@ class Engine:
     def close(self):
         self.conn.close()
 
+    # ------------------------------------------------------------ IFC 모델
+    @property
+    def ifc(self):
+        return _Doubted(self._ifc, self) if self._guard and self._doubt_any else self._ifc
+
+    @ifc.setter
+    def ifc(self, model) -> None:
+        self._ifc = model
+
     # ------------------------------------------------------------ 이력 스택
     def _note_entry(self, op: str, txn: str) -> None:
         if op == "history.undo":
@@ -1079,6 +1148,8 @@ class Engine:
         t = e[0]
         if t not in EFFECTS:
             raise DobimError("INTERNAL", f"알 수 없는 효과: {t}")
+        if self._capturing and self.has_base and (t in ("pset", "mat", "att") or (t == "el" and e[3] is None)):
+            self._capture(e[1])
         # 건드린 그래프 입력 키는 input_keys_of 와 같은 표(kinds.EFFECTS)에서 얻는다: 따로 적으면 태그마다 어긋난다(att 가 그랬다)
         self._pending |= EFFECTS[t].keys(e)
         if t == "el":
@@ -1161,7 +1232,7 @@ class Engine:
         """IFC 호출이 예외를 던졌다: 호출이 어디까지 적용됐는지 알 수 없다(고아 재료·중복 재료·반쯤 지워진 요소).
         그래서 제자리 복원을 믿지 않고 오염으로 표시한다. 호출 쪽 실패 경로가 로그에서 상태와 투영을 다시 만든다.
         DobimError 는 IFC 를 건드리기 전의 검증 실패이므로 오염이 아니다."""
-        if isinstance(ex, DobimError):
+        if isinstance(ex, (DobimError, NeedSettle)):
             return
         self._tainted = self._tainted or f"{what}: IFC 호출 실패({type(ex).__name__})"
 
@@ -1176,6 +1247,7 @@ class Engine:
         reason = self.tainted
         if reason is None:
             return
+        self._guard = False
         self._tainted = reason   # 다시 만드는 도중 실패해도 오염 표시가 남아야 한다
         try:
             self._load()
@@ -1223,6 +1295,12 @@ class Engine:
         self._direct = False   # 그 뒤로 속성·재료 효과를 IFC 에 직접 썼는가
         self._strict = False   # 낡음 표시의 원인에 속성·재료 효과가 있는가: 있으면 직접 쓴 적 없는 투영의 기록하고만 견준다
         self._replay: dict[tuple, Any] = {}   # 되돌리기·다시 실행이 쓴 속성·재료의 마지막 값: ("pset", id, 속성셋, 속성) | ("mat", id) -> 값
+        self._reborn = False   # 그 뒤로 되돌리기·다시 실행·롤백이 IFC 개체를 새로 만들거나 지웠는가(_settle)
+        self._settled = None   # _settle 이 견주며 계산해 둔 (head, 의미 해시): 그 뒤 편집이 없으면 ifc_hash 가 다시 계산하지 않는다
+        self._doubt_any = self._doubt_all = False
+        self._doubt_pset: set = set()    # 속성 읽기가 다시 연 것과 다를 수 있는 요소
+        self._doubt_mat: set = set()     # 재료 읽기
+        self._doubt_write: set = set()   # 쓰기·부속 읽기(새 개체가 됐거나 생김새가 달라졌거나 속성셋을 함께 쓴다)
 
     def _after_history(self, effects: list, since: int) -> None:
         """되돌리기·다시 실행 뒤(W2 백열두 번째 PR, baseline.md 171절). 뒤집는 대상이 적용된 뒤로 flush 가 없었고(_flush_mark <= since) 그 효과가 IFC 에 바로 쓰는 것이
@@ -1231,6 +1309,7 @@ class Engine:
         살아 있는 투영에도 같은 방법으로 쓴 뒤에 견준다(_keeps_live, W2 백열세 번째 PR)."""
         if not self.has_base:
             return
+        self._note_reborn(effects)
         for e in effects:
             if e[0] == "pset":
                 self._replay[("pset", e[1], e[2], e[3])] = e[5]
@@ -1241,6 +1320,97 @@ class Engine:
         if self._flush_mark <= since and self._ifc_untouched(effects):
             return
         self._mark_stale()
+        self._doubt(effects)
+
+    def _note_reborn(self, effects: list) -> None:
+        """효과가 IFC 개체를 만들거나 지우는가(되살린 요소의 새 개체는 다시 연 것의 개체와 담은 것이 다를 수 있다)."""
+        if any(e[0] == "el" and (e[2] is None or e[3] is None) and (e[2] or e[3])["kind"] not in Q.NON_IFC_KINDS for e in effects):
+            self._reborn = True
+
+    def _capture(self, eid: str) -> None:
+        """고치거나 지우기 전의 읽기를 적어 둔다: 되돌린 뒤 같으면 다시 만들지 않고 읽는다(_doubt). 상태 번호마다 처음 한 번, 커맨드마다 몇 요소까지만
+        (요소 하나를 고치고 되돌리는 흐름을 위한 것이다. 적어 두지 않은 요소는 읽을 때 마친다)."""
+        key = (self._state, eid)
+        if key in self._seen or eid in self._doubt_pset or eid in self._doubt_mat or eid in self._doubt_write:
+            return
+        row = self.st.el.get(eid)
+        if row is None or row["kind"] in Q.NON_IFC_KINDS or eid not in self._ifc.ents:
+            return
+        self._capturing -= 1
+        if len(self._seen) >= 4096:
+            self._seen.clear()
+        self._seen[key] = self._ifc.read_sig(eid)
+        others = self._ifc.shared_with(eid)
+        old = self._sharers.get(eid, set())
+        self._sharers[eid] = None if others is None or old is None else old | others
+
+    def _doubt(self, effects: list) -> None:
+        """되돌리기·다시 실행·롤백의 효과 뒤에, 다시 연 것과 다르게 읽힐 수 있는 요소를 적는다(W2 백열다섯 번째 PR, baseline.md 174절).
+
+        속성·재료를 직접 썼거나 개체를 새로 만든 낡음만 해당한다(값만 바꾼 편집을 되돌린 것은 IFC 의 속성·재료가 그대로다). 효과가 닿은 요소마다
+        고치기 전에 적어 둔 읽기(_capture)와 견줘 같으면 새 개체가 됐어도 그대로 읽고 쓴다. 다른 것이 있는 요소와 함께 쓰던 속성셋의 다른 요소의 쓰기는
+        마친 뒤에 한다. 지워진 요소는 읽을 것이 없고 다른 요소의 읽기를 바꾸지 않는다. 그래프에 읽어 둔 값은 다시 읽게 표시한다."""
+        if not self.has_base or not (self._strict or self._reborn):
+            return
+        self._doubt_any = True
+        ids: set = set()
+        for e in effects:
+            if e[0] in ("pset", "mat"):
+                ids.add(e[1])
+            elif e[0] == "att":
+                ids.add(e[1])
+                if (e[2] or e[3] or {}).get("held"):
+                    others = self._sharers.get(e[1])
+                    if others is None:
+                        self._doubt_all = True
+                    else:
+                        self._doubt_write |= others
+            elif e[0] == "el" and (e[2] is None or e[3] is None) and (e[2] or e[3])["kind"] not in Q.NON_IFC_KINDS:
+                ids.add(e[1])
+        for eid in sorted(ids):
+            row = self.st.el.get(eid)
+            if row is None or row["kind"] in Q.NON_IFC_KINDS or eid not in self._ifc.ents:
+                for s in (self._doubt_pset, self._doubt_mat, self._doubt_write):
+                    s.discard(eid)
+                continue
+            was = self._seen.get((self._state, eid))
+            now = None if was is None else self._ifc.read_sig(eid)
+            if was is None or now is None or was[0] != now[0]:
+                self._doubt_pset.add(eid)
+            if was is None or now is None or was[1] != now[1]:
+                self._doubt_mat.add(eid)
+            if was is None or was != now:
+                self._doubt_write.add(eid)
+        self._expire_doubted()
+
+    def _expire_doubted(self) -> None:
+        keys = [("pset", e) for e in self._doubt_pset] + [("mat", e) for e in self._doubt_mat]
+        if self._doubt_pset:
+            keys += [("phasing",), ("dopts",)]
+        self.g.expire(keys)
+
+    def _settle(self, force: bool = False) -> None:
+        """되돌리기·다시 실행·롤백 뒤에 밀린 견주기·다시 만들기를 마친다(W2 백열다섯 번째 PR, baseline.md 174절).
+
+        살아 있는 투영은 flush_ifc 가 돌기 전까지 다시 연 것과 다를 수 있다(빈 값 속성의 되살리기, 결함 파일의 재료 떼기 등). 마치는 데는 큰 모델에서
+        수 초가 걸려, 달라졌을 수 있는 것을 커맨드가 실제로 읽거나 쓸 때만(force: NeedSettle) 한다. 어느 요소인지 좁힐 수 없으면(결함 파일의 관계를
+        떼었다, 다른 연결이 공유 속성셋의 요소를 되살렸다) 다음 커맨드 앞에서 한다. 트랜잭션 안에서는 하지 않는다."""
+        if self.conn.in_transaction:
+            return
+        if force or (self._doubt_any and self._doubt_all) or self._ifc.defs_detached:
+            self._verified = None
+            self.flush_ifc()
+            got, self._verified = self._verified, None
+            if got:
+                self._settled = (self.head, got)
+
+    def _guarded(self, fn, *args):
+        """커맨드 함수를 실행한다: 그 안에서 달라졌을 수 있는 것을 읽으면 NeedSettle."""
+        was, self._guard = self._guard, True
+        try:
+            return fn(*args)
+        finally:
+            self._guard = was
 
     def _mark_stale(self) -> None:
         """가져온 프로젝트에서 되돌리기·다시 실행·롤백으로 살아 있는 투영이 다시 연 것과 달라졌을 수 있다고 적는다(W2 백열한 번째 PR, baseline.md 170절).
@@ -1249,6 +1419,7 @@ class Engine:
         관계 이름 등)이 살아 있는 세션에서만 빠지거나 달라진다. 원본(foreign_base)과 로그는 온전해서 다시 열면 같아지므로, IFC 를 내놓기 전에
         (flush_ifc: 해시·내보내기·검증) 살아 있는 투영을 기록해 둔 해시와 먼저 견주고, 다르면 로그에서 다시 만든다. 편집과 되돌리기 자체는 느려지지 않는다.
         가져온 것이 없는 프로젝트는 해당 없다."""
+        self._settled = None
         if self.has_base:
             self._ifc_stale = True
 
@@ -1274,10 +1445,20 @@ class Engine:
         if got != want[:2] or self.ifc.detached_broken or self.ifc.tainted:
             self._verify_off = True
             return False
+        self._retouch_replayed()   # 다시 쓰기 전의 값으로 계산해 둔 그래프 입력이 남지 않게
         self._ifc_stale = None
         self._verified = got[0]
         self._reset_direct()
         return True
+
+    def _retouch_replayed(self) -> None:
+        """다시 쓴 속성·재료의 그래프 입력 가운데 값이 달라진 것만 알린다."""
+        nodes = self.g.nodes
+        for tag, read in (("pset", self.ifc.get_psets), ("mat", self.ifc.get_material)):
+            for eid in {k[1] for k in self._replay if k[0] == tag}:
+                k = (tag, eid)
+                if k in nodes and eid in self.ifc.ents and read(eid) != nodes[k].value:
+                    self.g.touch(k)
 
     def _replay_values(self) -> tuple[dict, dict]:
         """모아 둔 값을 _write_values 의 모양(속성, 재료)으로."""
@@ -1310,7 +1491,7 @@ class Engine:
         ifc.index_ok = old.index_ok
         self.ifc = ifc
         self._rebuild_ifc(log)
-        ifc.detached_broken = False
+        ifc.detached_broken = ifc.defs_detached = False
         self._reset_direct()
         store = getattr(old, FG._STORE, None)
         if store is not None:
@@ -1335,6 +1516,10 @@ class Engine:
 
     def _touch_pending(self) -> None:
         keys, self._pending = self._pending, set()
+        if self._doubt_pset or self._doubt_mat:   # 달라졌을 수 있는 입력은 지금 읽지 않고 다시 읽게 표시만 한다
+            keys = {k for k in keys if not (k[0] == "pset" and k[1] in self._doubt_pset or k[0] == "mat" and k[1] in self._doubt_mat
+                                            or self._doubt_pset and k[0] in ("phasing", "dopts"))}
+            self._expire_doubted()
         for k in keys:
             self.g.touch(k)
         if self._dead_views:   # 삭제·생성 취소된 뷰의 낡은 노드를 치운다(되살리면 처음부터 다시 계산한다)
@@ -1348,6 +1533,7 @@ class Engine:
             self._heal()   # 이전 실패로 오염됐으면 먼저 로그에서 다시 만든다(못 하면 ENGINE_TAINTED)
         rows = self.conn.execute(
             "SELECT seq, txn_id, op, inverse FROM op_log WHERE seq > ? ORDER BY seq", (self.head,)).fetchall()
+        guard, self._guard = self._guard, False
         try:
             for seq, txn, op, inv in rows:
                 effects = invert(json.loads(inv))
@@ -1363,6 +1549,8 @@ class Engine:
                 self._heal()   # 다시 만들었으면 디스크 기준으로 최신이다
                 return len(rows)
             raise   # 트랜잭션 안이면 mutate 의 실패 경로가 롤백한 뒤 복구한다
+        finally:
+            self._guard = guard
         if rows:
             self._touch_pending()
         return len(rows)
@@ -1388,17 +1576,47 @@ class Engine:
     def read(self, cmd: Command, model) -> tuple[Any, list[str]]:
         """조회 커맨드. 다른 프로세스의 쓰기를 먼저 따라잡고 스냅숏 위에서 계산한다."""
         self.sync()
+        if cmd.name != "model.hash":   # hashes() 는 flush 부터 한다: 여기서 먼저 하면 견주기의 의미 해시를 두 번 계산한다
+            self._settle()
         self._touch_pending()
         ctx = Ctx(self, self.head + 1, self.actor, True)
-        result = cmd.func(ctx, model)
+        try:
+            result = self._guarded(cmd.func, ctx, model)
+        except NeedSettle:   # 조회는 읽기만 한다: 마치고 처음부터 다시 실행한다
+            self._settle(force=True)
+            self._touch_pending()
+            ctx = Ctx(self, self.head + 1, self.actor, True)
+            result = self._guarded(cmd.func, ctx, model)
         return result, ctx.warnings
+
+    def preview(self, cmd: Command, model) -> Any:
+        """확인이 필요한 커맨드의 미리보기(읽기만 한다)."""
+        try:
+            return self._guarded(cmd.preview, Ctx(self, self.rev + 1, self.actor, True), model)
+        except NeedSettle:
+            self._settle(force=True)
+            return self._guarded(cmd.preview, Ctx(self, self.rev + 1, self.actor, True), model)
 
     def mutate(self, cmds: list[tuple[Command, Any]], *, expected_rev: int | None = None,
                dry_run: bool = False, label: str | None = None) -> dict:
-        """변경 커맨드 1개 이상을 하나의 트랜잭션으로 실행한다. 실패하면 전체를 되돌린다."""
+        """변경 커맨드 1개 이상을 하나의 트랜잭션으로 실행한다. 실패하면 전체를 되돌린다.
+
+        편집이 무엇을 읽을지는 미리 알 수 없다: 되돌린 뒤 달라졌을 수 있는 것을 읽으면 그 시도를 통째로 되돌리고(NeedSettle), 트랜잭션 밖에서
+        투영을 마친 뒤 처음부터 다시 한다(트랜잭션 안에서는 다시 만들 수 없다)."""
+        while True:
+            try:
+                return self._mutate(cmds, expected_rev=expected_rev, dry_run=dry_run)
+            except NeedSettle:
+                self._settle(force=True)
+
+    def _mutate(self, cmds: list, *, expected_rev: int | None, dry_run: bool) -> dict:
         t_start = time.perf_counter()
         c = self.conn
         self._heal()   # 이전 실패로 오염됐으면 쓰기 전에 로그에서 다시 만든다(못 하면 ENGINE_TAINTED 로 거부)
+        if not all(cmd.name.startswith("history.") for cmd, _ in cmds):   # 되돌리기·다시 실행은 로그만 읽는다: 잇달아 되돌릴 때 매번 다시 만들지 않는다
+            self.sync()
+            self._settle()
+        self._settled = None
         if not dry_run:
             try:
                 c.execute("BEGIN IMMEDIATE")
@@ -1422,6 +1640,8 @@ class Engine:
                     raise DobimError("USAGE", "history.* 는 배치에 섞을 수 없다")
                 seq = base + len(entries) + 1
                 ctx = Ctx(self, seq, self.actor, dry_run)
+                self._guard = not cmd.name.startswith("history.")   # 되돌리기·다시 실행은 로그만 읽는다
+                self._capturing = 32
                 try:
                     res = cmd.func(ctx, model)
                     if self.st.cons:   # 치수 잠금·균등 구속(W2 서른일곱 번째 PR): 구속이 없는 프로젝트는 이 분기를 타지 않는다
@@ -1446,6 +1666,7 @@ class Engine:
                         ex.path = f"/commands/{i}{ex.path or ''}"
                     raise
                 finally:
+                    self._guard, self._capturing = False, 0
                     applied.extend(ctx.effects)  # 중간에 실패해도 적용된 효과는 되돌려야 한다
                 results.append(res)
                 warnings.extend(ctx.warnings)
@@ -1456,7 +1677,10 @@ class Engine:
                     seqs.append(None)
                     warnings.append(f"{cmd.name}: 변경 없음")
             t_apply = time.perf_counter()
-            self._t0()
+            if self._doubt_pset or self._doubt_mat:   # 일람표 값을 미리 계산하면 마치지 않은 속성·재료를 읽는다: 읽는 조회가 있을 때 계산한다
+                self._touch_pending()
+            else:
+                self._t0()
             t_t0 = time.perf_counter()
             aff = affected_of(applied)
             if dry_run:
@@ -1493,7 +1717,7 @@ class Engine:
                     self._heal()   # 복원 실패로 IFC 가 로그와 어긋났다: 로그에서 다시 만든다
                 except DobimError as healing_failed:
                     raise healing_failed from ex   # 다시 만들 수 없으면 이후 쓰기는 ENGINE_TAINTED 로 거부된다
-            if isinstance(ex, (DobimError, KeyboardInterrupt)):
+            if isinstance(ex, (DobimError, KeyboardInterrupt, NeedSettle)):
                 raise
             if isinstance(ex, sqlite3.OperationalError) and "locked" in str(ex):
                 raise DobimError("LOCKED", f"프로젝트가 잠겨 있다: {ex}") from ex
@@ -1518,11 +1742,13 @@ class Engine:
         try:
             for e in invert(applied):
                 self._apply_effect(e, persist=False)
-            self._touch_pending()
             if applied and not (flushes == self._flushes and self._ifc_untouched(applied)):
                 if any(e[0] in ("pset", "mat") for e in applied):
                     self._strict = True
+                self._note_reborn(applied)
                 self._mark_stale()
+                self._doubt(applied)
+            self._touch_pending()
         except BaseException as rb:
             self._tainted = self._tainted or f"롤백 실패({type(rb).__name__})"
             raise
@@ -1534,12 +1760,16 @@ class Engine:
         투영하는 동안 파이썬 순환 쓰레기 수집(gc)을 멈추고 끝나면 원래대로 되돌린다(W2 백 번째 PR, baseline.md 159절). 5만 요소 모델은 살아 있는 파이썬 객체가
         수백만 개라 전체 수집(gen2) 한 번이 0.5~4초이고 투영은 그 객체를 쉼 없이 만들어 flush 하나에 여러 번 불린다. 언제 불리는지는 그때까지의 할당 이력에 달려 있어
         0.7초짜리 편집 flush 에 4초 정지가 얹히기도 했다(bench: 벽 200개를 옮긴 뒤 flush). flush 안에서는 멈춰 두면 정지가 flush 시간에 끼지 않는다."""
+        if self._doubt_any and self._in_mutate and self._guard:
+            raise NeedSettle   # 커맨드 안에서는 다시 만들 수 없다
         gc_on = gc.isenabled()
         gc.disable()
         self._flushes += 1
+        guard, self._guard = self._guard, False
         try:
             return self._flush_ifc()
         finally:
+            self._guard = guard
             if gc_on:
                 gc.enable()
 
@@ -1914,7 +2144,10 @@ class Engine:
     def ifc_hash(self) -> str:
         self._verified = None
         self.flush_ifc()
-        got, self._verified = self._verified or self.ifc.semantic_hash(), None
+        got, self._verified = self._verified, None
+        if not got and self._settled and self._settled[0] == self.head and not (self._ifc_stale or self.ifc.detached_broken or self._in_mutate):
+            got = self._settled[1]
+        got = got or self.ifc.semantic_hash()
         if self.has_base and not (self._ifc_stale or self.ifc.detached_broken or self._in_mutate or self.conn.in_transaction):
             old = self._clean.get(self._state)
             if old is None or not (old[2] and self._direct):   # 같은 상태의 직접 쓴 적 없는 기록은 직접 쓴 투영의 것으로 덮지 않는다
@@ -1922,8 +2155,9 @@ class Engine:
         return got
 
     def hashes(self) -> dict:
-        return {"rev": self.head, "state": self.state_hash(), "derived": self.derived_hash(),
-                "ifc": self.ifc_hash()}
+        # IFC 해시를 먼저: 밀린 투영(flush_ifc)을 마친 뒤의 IFC 에서 state(속성·재료)와 derived(그 값을 읽는 그래프)를 구해야 부른 횟수와 무관하다
+        ifc = self.ifc_hash()
+        return {"rev": self.head, "state": self.state_hash(), "derived": self.derived_hash(), "ifc": ifc}
 
     def intent_consistency(self) -> list[str]:
         """IFC 에 복제된 DoBIM_Intent 가 의도 저장소와 일치하는지 (S0 발견 8: 낡은 의도 방지)."""
