@@ -359,7 +359,40 @@ _CHECKED_RELS = ("IfcRelDefinesByProperties", "IfcRelAssociatesMaterial", "IfcRe
                  "IfcRelContainedInSpatialStructure", "IfcRelConnectsPathElements")
 
 
-def _unshare_guids(f, data: bytes) -> None:
+def _rel_elements(r) -> list:
+    """관계의 자리에 걸린 객체(요소·타입·공간)의 GlobalId. 경고에 적는다."""
+    got = []
+    for i in range(4, len(r)):
+        try:
+            v = r[i]
+        except (RuntimeError, TypeError, ValueError):
+            continue
+        for x in v if isinstance(v, tuple) else (v,):
+            if isinstance(x, ifcopenshell.entity_instance) and x.id() and x.is_a("IfcObjectDefinition") and isinstance(x[0], str):
+                got.append(x[0])
+    return got
+
+
+_BAD_GUID = re.compile(rb"IFCREL[A-Z]*\s*\(\s*(?![\s'$])")   # 첫 자리가 글도 빈 값($)도 아닌 관계 줄
+_RECORD_ID = re.compile(rb"#(\d+)\s*=\s*$")
+
+
+def _fix_guids(f, data: bytes, notes: list) -> None:
+    """GlobalId 자리에 글이 아닌 것(참조·수·진릿값 등)이 든 관계는 지우지 못해 그 요소를 지우는 편집이 내부 오류로 끝난다: 번호에서 만든 GlobalId 로 바꾼다."""
+    for m in _BAD_GUID.finditer(data):
+        head = _RECORD_ID.search(data, max(0, m.start() - 40), m.start())
+        if head is None:   # 줄 머리가 아니다(글 안의 같은 모양)
+            continue
+        try:
+            r = f.by_id(int(head.group(1)))
+        except RuntimeError:
+            continue
+        if r.is_a("IfcRelationship"):
+            r.GlobalId = _guid5(f"gid:{r.id()}")
+            notes.append(("badguid", r.is_a(), _rel_elements(r)))
+
+
+def _unshare_guids(f, data: bytes, notes: list) -> None:
     """관계의 GlobalId 가 객체의 것과 같으면(파일 결함) by_guid 가 관계를 내어 가져오기가 내부 오류가 된다. 관계 쪽을 번호에서 만든 값으로 바꾼다."""
     seen = _ROOT_GUIDS.findall(data)
     if len(seen) == len(set(seen)):   # 원본 글자에 겹치는 GlobalId 가 없으면(온전한 파일) 개체를 읽지 않는다
@@ -374,15 +407,20 @@ def _unshare_guids(f, data: bytes) -> None:
         if isinstance(g, str) and g in rels:
             for r in rels.pop(g):
                 r.GlobalId = _guid5(f"dup:{r.id()}")
+                notes.append(("guid", r.is_a(), _rel_elements(r)))
             o.GlobalId = g   # 색인이 다시 객체를 가리키게 한다
 
 
-def clean_relations(f, data: bytes) -> None:
+def clean_relations(f, data: bytes, probe=None) -> list:
     """속성·재료·타입·분류·공간 담기·벽 조인 관계의 대상 자리에 스키마가 정한 종류가 아닌 개체가 든 것(파일 결함)을 읽어 들이는 자리에서 뺀다.
     라이브러리는 그 개체를 속성셋·재료·타입으로 알고 읽어 편집·지우기·되돌리기·해시에서 내부 오류가 난다. 빼서 필수 자리가 비거나 목록이 비면
     아무것도 잇지 않는 관계라 관계를 지운다(대상 개체는 그대로 둔다). 가져오기와 다시 열기가 같이 부르므로 두 쪽이 같고, 온전한 파일은 바뀌지 않는다.
-    빈 값($)·빈 목록은 건드리지 않는다(이전과 같다). 가져오기의 깨진 파일 훑기(ifc_integrity) 뒤에 부른다: 먼저 빼면 확인 프로세스를 건너뛴다."""
-    _unshare_guids(f, data)
+    빈 값($)·빈 목록은 건드리지 않는다(이전과 같다). 가져오기의 깨진 파일 훑기(ifc_integrity) 뒤에 부른다: 먼저 빼면 확인 프로세스를 건너뛴다.
+    고친 것을 [(removed|trimmed|guid|badguid, 관계 클래스, 걸린 객체 GlobalId)] 로 돌려준다(가져오기 경고). probe 는 속성 관계를 고치기 전에 걸린 객체마다 부른다:
+    고치기 전 상태로만 알 수 있는 판정(속성을 읽을 수 없는 요소)을 가져오기가 남기게 한다."""
+    notes: list = []
+    _fix_guids(f, data, notes)
+    _unshare_guids(f, data, notes)
     schema = W.schema_by_name(f.schema_identifier)
     entity = ifcopenshell.entity_instance
     for cls in _CHECKED_RELS:
@@ -403,6 +441,11 @@ def clean_relations(f, data: bytes) -> None:
 
         for r in rels:
             drop = False
+            if probe is not None and cls == "IfcRelDefinesByProperties" and any(_misfit(r, i, ok, names) for i, _o, names in attrs):
+                for x in r[4] or ():   # 아직 아무것도 고치지 않은 상태에서 묻는다
+                    if isinstance(x, entity) and x.id() and x.is_a("IfcObjectDefinition"):
+                        probe(x)
+            changed, elements = False, None
             for i, optional, names in attrs:
                 try:
                     v = r[i]
@@ -412,15 +455,33 @@ def clean_relations(f, data: bytes) -> None:
                         keep = [x for x in v if ok(i, names, x)]
                         if len(keep) == len(v):
                             continue
+                        elements = _rel_elements(r) if elements is None else elements   # 빼기 전의 요소
+                        changed = True
                         r[i] = keep or None
                         drop = drop or not keep and not optional
                     elif isinstance(v, entity) and v.id() and not ok(i, names, v):
+                        elements = _rel_elements(r) if elements is None else elements
+                        changed = True
                         r[i] = None
                         drop = drop or not optional
                 except (RuntimeError, TypeError, ValueError):   # 읽을 수도 고칠 수도 없는 자리: 관계째 버린다
                     drop = True
+            if changed or drop:
+                notes.append(("removed" if drop else "trimmed", cls, _rel_elements(r) if elements is None else elements))
             if drop:
                 f.remove(r)
+    return notes
+
+
+def _misfit(r, i, ok, names) -> bool:
+    """관계의 i 번째 자리에 받지 않는 종류가 들었는가(읽을 수 없는 자리도 그렇게 본다)."""
+    try:
+        v = r[i]
+        if isinstance(v, tuple):
+            return not all(ok(i, names, x) for x in v)
+        return isinstance(v, ifcopenshell.entity_instance) and bool(v.id()) and not ok(i, names, v)
+    except (RuntimeError, TypeError, ValueError):
+        return True
 
 
 def open_ifc_bytes(data: bytes):

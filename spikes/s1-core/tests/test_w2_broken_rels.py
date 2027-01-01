@@ -281,3 +281,107 @@ def test_깨진_속성_관계의_속성셋을_지우고_되돌린다(tmp_path, c
     ok(w.run("history.undo"))
     assert w.exported(W1)["psets"] == {"Pset_X": "x1", "Pset_Sh": "s"}
     w.same_as_reopened()
+
+
+# ---------------------------------------------------------------- 고친 관계를 가져오기 경고로 알린다
+NOTE = re.compile(r"^IfcRel\w+ 관계 (\d+)건: ")
+BLOCKED = "속성셋 관계가 깨져 DoBIM_Intent 를 읽을 수 없어 외래로 둔다"
+CLASSES = {"속성": "IfcRelDefinesByProperties", "재료": "IfcRelAssociatesMaterial", "유형": "IfcRelDefinesByType",
+           "분류": "IfcRelAssociatesClassification", "담기": "IfcRelContainedInSpatialStructure", "조인": "IfcRelConnectsPathElements"}
+
+
+def point(text: str) -> str:
+    return "#" + re.search(r"^#(\d+)=IFCCARTESIANPOINT\(", text, re.M)[1]
+
+
+def imported_warnings(tmp_path, text: str) -> tuple:
+    w = Bench(tmp_path, text)
+    assert w.imported["ok"], w.imported
+    return w, w.imported["result"]["warnings"], w.imported["result"]["warnings_total"]
+
+
+def notes_of(warnings: list, cls: str) -> list:
+    return [x for x in warnings if x.startswith(cls + " 관계 ")]
+
+
+def test_온전한_파일은_관계_경고가_없고_다시_열어도_같다(tmp_path, clean):
+    for schema in ("IFC4", "IFC2X3"):
+        d = tmp_path / schema
+        d.mkdir()
+        w, warnings, _ = imported_warnings(d, clean[schema])
+        assert not [x for x in warnings if NOTE.match(x) or BLOCKED in x], warnings
+        w.same_as_reopened()
+        w.env.close()
+
+
+@pytest.mark.parametrize("kind", list(RELATIONS))
+def test_대상의_종류가_틀려_뺀_관계를_경고한다(tmp_path, clean, kind):
+    for slot in RELATIONS[kind][1]:
+        d = tmp_path / str(slot)
+        d.mkdir()
+        text = clean["IFC4"]
+        line = rel_line(text, RELATIONS[kind][0], pset="Pset_X" if kind == "속성" else None)
+        ids = [x.strip("()") for x in args_of(line[2])[slot].split(",")]
+        w, warnings, total = imported_warnings(d, break_target(text, kind, slot, "wrong"))
+        got = notes_of(warnings, CLASSES[kind])
+        assert len(got) == 1 and got[0].startswith(f"{CLASSES[kind]} 관계 1건: 대상의 종류가 틀려 관계를 뺐다"), warnings
+        assert total == len(warnings)
+        assert (W1 in got[0]) or (W2 in got[0]) or "걸린 객체" in got[0], (ids, got)
+        w.same_as_reopened()
+        w.env.close()
+
+
+@pytest.mark.parametrize("kind", ["속성", "재료", "분류", "담기"])
+def test_대상_일부를_뺀_관계를_경고한다(tmp_path, clean, kind):
+    text = clean["IFC4"]
+    m = rel_line(text, RELATIONS[kind][0], pset="Pset_X" if kind == "속성" else None)
+    old = args_of(m[2])[4]
+    w, warnings, _ = imported_warnings(tmp_path, change(text, m, 4, old[:-1] + "," + point(text) + ")"))
+    got = notes_of(warnings, CLASSES[kind])
+    assert len(got) == 1 and "관계 1건: 종류가 틀린 대상을 관계에서 뺐다" in got[0] and W1 in got[0], warnings
+
+
+def test_관계_경고는_건수를_모두_세고_요소_id_는_몇_개만_적는다(tmp_path, clean):
+    text = clean["IFC4"]
+    bad = point(text)
+    extra = "".join(f"#{900000 + n}=IFCRELASSOCIATESMATERIAL('{ifcopenshell.guid.new()}',$,$,$,({bad}),{bad});\n" for n in range(40))
+    head, tail = text.rsplit("ENDSEC;", 1)
+    walls = f"#{900100}=IFCRELASSOCIATESCLASSIFICATION('{ifcopenshell.guid.new()}',$,$,$,({rel_ids(text, (W1, W2))}),{bad});\n"
+    _, warnings, total = imported_warnings(tmp_path, head + extra + walls + "ENDSEC;" + tail)
+    material = notes_of(warnings, "IfcRelAssociatesMaterial")
+    assert len(material) == 1 and "관계 40건" in material[0] and "걸린 객체를 가릴 수 없다" in material[0], warnings
+    classification = notes_of(warnings, "IfcRelAssociatesClassification")
+    assert len(classification) == 1 and "걸린 객체 2개" in classification[0] and W1 in classification[0] and W2 in classification[0], warnings
+    assert total == len(warnings) and all(len(x) <= 240 for x in warnings)
+
+
+def rel_ids(text: str, guids: tuple) -> str:
+    return ",".join("#" + re.search(rf"^#(\d+)=IFC\w+\('{re.escape(g)}'", text, re.M)[1] for g in guids)
+
+
+@pytest.mark.parametrize("value", ["entity", ".T.", "1.5"])
+@pytest.mark.parametrize("cls", ["IFCRELVOIDSELEMENT", "IFCRELFILLSELEMENT"])
+def test_개구부_관계의_GlobalId_가_글이_아니어도_지우고_되돌린다(tmp_path, clean, cls, value):
+    """고치기 전에는 벽·문 element.delete 가 INTERNAL 이었다."""
+    text = clean["IFC4"]
+    m = next(re.finditer(rf"^#(\d+)={cls}\((.*)\);[ \t]*$", text, re.M))
+    w, warnings, _ = imported_warnings(tmp_path, change(text, m, 0, point(text) if value == "entity" else value))
+    name = {"IFCRELVOIDSELEMENT": "IfcRelVoidsElement", "IFCRELFILLSELEMENT": "IfcRelFillsElement"}[cls]
+    assert [x for x in notes_of(warnings, name) if "GlobalId 가 글이 아니라" in x], warnings
+    for eid in (D1, W1):
+        ok(w.run("element.delete", {"id": eid}))
+        w.same_as_reopened()
+        ok(w.run("history.undo"))
+        w.same_as_reopened()
+
+@pytest.mark.parametrize("target", ["IFCCARTESIANPOINT", "IFCDIRECTION", "IFCPOLYLINE", "IFCLOCALPLACEMENT"])
+def test_의도_속성_관계가_깨진_요소의_경고는_이전처럼_난다(tmp_path, clean, target):
+    """관계를 먼저 빼면 "속성셋 관계가 깨져" 경고가 사라지고 그 요소가 말없이 외래가 되었다."""
+    text = clean["IFC4"]
+    m = rel_line(text, "IFCRELDEFINESBYPROPERTIES", pset="DoBIM_Intent")
+    w, warnings, total = imported_warnings(tmp_path, change(text, m, 5, "#" + re.search(rf"^#(\d+)={target}\(", text, re.M)[1]))
+    assert f"{W1}: {BLOCKED}" in warnings, warnings
+    assert notes_of(warnings, "IfcRelDefinesByProperties")[0].endswith(f"(걸린 객체 1개: {W1})"), warnings
+    assert total == len(warnings)
+    assert ok(w.run("element.get", {"id": W1}))["origin"] == "foreign"
+    w.same_as_reopened()
