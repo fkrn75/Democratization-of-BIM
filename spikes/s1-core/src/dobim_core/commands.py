@@ -7148,7 +7148,7 @@ def ifc_import(env, a: IfcImport):
         warns = [*plan.warnings, *gwarn, *pwarn]
         out = {"path": dst.name, "rev": eng.rev, "project_uuid": eng.project_guid_uuid, "schema": src_schema if converted is not None else plan.schema, "bytes": n_bytes,
                "elements": counts, "skeleton": plan.skeleton, "detached": shown, "detached_total": len(plan.detached),
-               "warnings": [w[:240] for w in warns[:20]], "warnings_total": len(warns)}
+               "warnings": [w[:240] for w in [*warns[:20], *plan.relation_notes]], "warnings_total": len(warns) + len(plan.relation_notes)}
         if georef is not None:
             out["georef"] = georef
         if phases is not None:

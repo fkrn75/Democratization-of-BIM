@@ -1298,6 +1298,7 @@ class Engine:
         self._reborn = False   # 그 뒤로 되돌리기·다시 실행·롤백이 IFC 개체를 새로 만들거나 지웠는가(_settle)
         self._settled = None   # _settle 이 견주며 계산해 둔 (head, 의미 해시): 그 뒤 편집이 없으면 ifc_hash 가 다시 계산하지 않는다
         self._doubt_any = self._doubt_all = False
+        self._differs = False   # 되살린 요소의 읽기가 고치기 전과 다르다: 살아 있는 투영은 견줘도 맞지 않는다(W2 백열여섯 번째 PR, baseline.md 175절)
         self._doubt_pset: set = set()    # 속성 읽기가 다시 연 것과 다를 수 있는 요소
         self._doubt_mat: set = set()     # 재료 읽기
         self._doubt_write: set = set()   # 쓰기·부속 읽기(새 개체가 됐거나 생김새가 달라졌거나 속성셋을 함께 쓴다)
@@ -1381,6 +1382,8 @@ class Engine:
                 self._doubt_mat.add(eid)
             if was is None or was != now:
                 self._doubt_write.add(eid)
+            if not self._strict and was is not None and now is not None and was[:2] != now[:2]:   # 다시 쓸 속성·재료 값이 없어 그대로 남는 차이
+                self._differs = True
         self._expire_doubted()
 
     def _expire_doubted(self) -> None:
@@ -1432,7 +1435,7 @@ class Engine:
         투영은 다시 연 것과 같다고 볼 수 없다), 되돌리기가 로그에 남긴 값(_replay)은 다시 열 때처럼 살아 있는 투영에 한 번 더 쓴 뒤 견준다: 그 쓰기가
         아무것도 바꾸지 않아야 기록(그 값을 쓰지 않고 만든 투영)이 다시 연 것과도 같다. 롤백은 로그를 바꾸지 않아 다시 쓰지 않는다."""
         want = self._clean.get(self._state)
-        if (not self._ifc_stale or want is None or self._verify_off or self._in_mutate or self.ifc.detached_broken or self.conn.in_transaction
+        if (not self._ifc_stale or want is None or self._verify_off or self._differs or self._in_mutate or self.ifc.detached_broken or self.conn.in_transaction
                 or (self._strict and not want[2])):
             return False
         try:

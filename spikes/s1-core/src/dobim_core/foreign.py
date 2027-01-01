@@ -39,7 +39,7 @@ from dobim_core import kinds as K
 from dobim_core import solids as SO
 from dobim_core import viewdefs as VD
 from dobim_core.kinds import ELEMENT_KINDS, FAMILY_OF_KIND, IMPORTABLE_BY_CLASS
-from dobim_core.ifc_model import (INTENT_PSET, Closure, IfcModel, closure_diff, open_ifc_bytes, skeleton_check)
+from dobim_core.ifc_model import (INTENT_PSET, Closure, IfcModel, clean_relations, closure_diff, open_ifc_bytes, skeleton_check)
 
 MAX_IMPORT_BYTES = 256 * 1024 * 1024
 MAX_MM = 1e9   # 의도 숫자의 상한(1000 km). 이보다 큰 값은 제곱하는 계산이 넘치므로 해석하지 않고 외래로 둔다
@@ -63,6 +63,7 @@ class ImportPlan:
     skeleton: bool = False
     skipped: int = 0                                      # 요소로 세지 않은 제품 수(저작 문의 개구부)
     index_ok: bool = True                                 # 원본의 역참조 색인에 실제로는 가리키지 않는 항목이 없는가
+    relation_notes: list[str] = field(default_factory=list)   # 읽어 들일 때 고친 깨진 관계(clean_relations). warnings 뒤에 상한 없이 붙인다
 
     def counts(self) -> dict:
         c = {"authored": 0, "foreign": 0, "detached": 0}
@@ -1311,6 +1312,26 @@ def _void_signatures(cl: Closure, e, rows: dict) -> list:
 _CLAIMABLE = ("ftype", "finst", "solid", "stackwall", "beamsys", "truss", "foundation", "spacesep", "beam")
 
 
+_RELATION_NOTE = {"removed": "대상의 종류가 틀려 관계를 뺐다", "trimmed": "종류가 틀린 대상을 관계에서 뺐다",
+                  "guid": "GlobalId 가 객체의 것과 같아 새로 만들었다", "badguid": "GlobalId 가 글이 아니라 새로 만들었다"}
+_NOTE_IDS = 5   # 경고 한 줄에 적는 요소 수
+
+
+def _relation_warnings(notes: list) -> list:
+    """고친 관계를 (한 일, 관계 클래스)마다 한 줄로 묶는다. 건수는 전부 세고 요소 id 는 몇 개만 적는다."""
+    groups: dict = {}
+    for action, cls, ids in notes:
+        g = groups.setdefault((action, cls), [0, {}])
+        g[0] += 1
+        g[1].update(dict.fromkeys(ids))
+    out = []
+    for (action, cls), (n, ids) in groups.items():
+        shown = ", ".join(i[:22] for i in list(ids)[:_NOTE_IDS]) + (f" 외 {len(ids) - _NOTE_IDS}개" if len(ids) > _NOTE_IDS else "")
+        who = f"걸린 객체 {len(ids)}개: {shown}" if ids else "걸린 객체를 가릴 수 없다"
+        out.append(f"{cls} 관계 {n}건: {_RELATION_NOTE[action]}({who})")
+    return out
+
+
 def plan_import(data: bytes, strict: frozenset = frozenset(), check_voids: bool = True, on_open=None) -> ImportPlan:
     """strict = 벽 높이 밖 개구부를 받지 않을 벽 id(되살려 보니 형상이 의도와 달랐던 벽: 이전처럼 외래로 둔다).
     check_voids = 채우는 요소가 없는 개구부(모양 개구부·독립 개구·리빌 등)의 형상·배치를 의도의 투영과 대조한다. 클로저 해시에는 넣지 않는다:
@@ -1329,7 +1350,16 @@ def plan_import(data: bytes, strict: frozenset = frozenset(), check_voids: bool 
                          hint="IFC2x3·IFC4X3 은 S2 범위 밖이다: IFC4 로 다시 내보내세요")
     if on_open is not None:   # 가져오기 커맨드의 깨진 파일 훑기(ifc_integrity.scan): 따로 한 번 더 읽지 않게 여기서 연 파일을 넘긴다
         on_open(f)
-    plan = ImportPlan(schema=schema)
+    blocked: set = set()   # 속성 관계가 깨져 의도를 읽을 수 없는 객체: 고친 뒤에도 외래로 둔다
+
+    def probe(p) -> None:
+        try:
+            ue.get_pset(p, INTENT_PSET, should_inherit=False)
+        except Exception:   # 아래 의도 읽기가 같은 요소에 같은 경고를 낸다
+            blocked.add(p.id())
+
+    notes = clean_relations(f, data, probe)   # 다시 열 때(IfcModel._open_base)와 같은 파일을 본다
+    plan = ImportPlan(schema=schema, relation_notes=_relation_warnings(notes))
     from dobim_core import validate_fast as VF
     plan.index_ok = VF.index_consistent(f)
     sk, sk_warning = skeleton_check(f)
@@ -1361,6 +1391,8 @@ def plan_import(data: bytes, strict: frozenset = frozenset(), check_voids: bool 
     for p in [*prods, *types]:
         is_type = p.is_a("IfcTypeObject")
         try:
+            if p.id() in blocked:
+                raise AttributeError
             pset = ue.get_pset(p, INTENT_PSET, should_inherit=False)
         except (AttributeError, TypeError, RuntimeError):   # 속성 관계가 깨진 요소(정의가 비었거나 다른 객체를 가리킨다): 그 요소만 외래로 둔다
             plan.warnings.append(f"{p.GlobalId}: 속성셋 관계가 깨져 DoBIM_Intent 를 읽을 수 없어 외래로 둔다")
